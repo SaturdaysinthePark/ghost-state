@@ -65,7 +65,10 @@ public actor JobManager {
         records[id] = record
         order.append(id)
         trim()
-        let report: @Sendable (Double) -> Void = { [weak self] p in Task { await self?.setProgress(id, p) } }
+        let report: @Sendable (Double) -> Void = { [weak self] p in
+            guard let manager = self else { return }
+            Task { await manager.setProgress(id, p) }
+        }
         Task.detached { [weak self] in
             do {
                 let value = try await operation(report)

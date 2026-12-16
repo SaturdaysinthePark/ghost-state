@@ -166,7 +166,9 @@ public actor Supervisor {
             var status: Int32 = 0
             waitpid(pid, &status, 0)   // reap: no zombies
             let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-            Task { await self?.recordExit(key: key, pid: pid, code: code) }
+            // Take a strong reference first: Swift 6.1 rejects sending a captured weak var into a Task.
+            guard let supervisor = self else { return }
+            Task { await supervisor.recordExit(key: key, pid: pid, code: code) }
         }
         exitSources[pid] = source
         source.resume()
