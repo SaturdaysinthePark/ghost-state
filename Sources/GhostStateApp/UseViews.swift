@@ -90,129 +90,42 @@ struct ConnectView: View {
     }
 }
 
-// MARK: - Chat
-
-struct ChatTurn: Identifiable, Hashable {
-    let id = UUID()
-    var role: String
-    var text: String
-    var thinking = ""
-    var stats: RouterChat.Stats?
-    var error: String?
-}
-
-/// A quick chat with any model, through the router (so it starts the model if needed).
-struct ChatView: View {
-    @Environment(AppModel.self) private var app
-    @State private var modelName = ""
-    @State private var system = ""
-    @State private var input = ""
-    @State private var turns: [ChatTurn] = []
-    @State private var task: Task<Void, Never>?
-
+/// The two answers side by side in numbers, the better one in each row marked.
+struct ResultStrip: View {
+    let left: (String, RouterChat.Stats)
+    let right: (String, RouterChat.Stats)
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Picker("Model", selection: $modelName) {
-                    ForEach(app.textModels) { Text($0.name).tag($0.name) }
-                }
-                .frame(maxWidth: 420)
-                TextField("System prompt (optional)", text: $system).textFieldStyle(.roundedBorder)
-                Button("Clear") { turns = [] }.disabled(turns.isEmpty || task != nil)
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+            GridRow {
+                Text("")
+                Text(left.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                Text(right.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
             }
-            .padding(12)
-            Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if turns.isEmpty {
-                            EmptyState(title: "Chat with a local model", systemImage: "bubble.left.and.bubble.right",
-                                       message: "Pick a model and send a message. If it is not running, Ghost State starts it first.")
-                                .padding(.top, 60)
-                        }
-                        ForEach(turns) { TurnView(turn: $0).id($0.id) }
-                    }
-                    .padding(16)
-                }
-                .onChange(of: turns.last?.text) { if let id = turns.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
-            }
-            Divider()
-            HStack(alignment: .bottom) {
-                TextField("Message", text: $input, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...8)
-                    .onSubmit(send)
-                    .padding(8)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-                if task != nil {
-                    Button("Stop", systemImage: "stop.fill") { task?.cancel(); task = nil }
-                } else {
-                    Button("Send", systemImage: "arrow.up.circle.fill", action: send)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || modelName.isEmpty)
-                }
-            }
-            .padding(12)
+            row("Speed", left.1.tokensPerSecond, right.1.tokensPerSecond, higherIsBetter: true) { Fmt.tps($0) }
+            row("First token", left.1.timeToFirstToken, right.1.timeToFirstToken, higherIsBetter: false) { String(format: "%.2f s", $0) }
+            row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
+            row("Answer length", left.1.completionTokens.map(Double.init), right.1.completionTokens.map(Double.init), higherIsBetter: nil) { "\(Int($0)) tokens" }
         }
-        .navigationTitle("Chat")
-        .onAppear { if modelName.isEmpty { modelName = app.runningEngine?.run?.modelName ?? app.textModels.first?.name ?? "" } }
+        .font(.callout)
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 
-    private func send() {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, task == nil, !modelName.isEmpty else { return }
-        input = ""
-        turns.append(ChatTurn(role: "user", text: text))
-        var history: [RouterChat.Message] = system.isEmpty ? [] : [.init(role: "system", content: system)]
-        history += turns.filter { $0.error == nil }.map { .init(role: $0.role, content: $0.text) }
-        turns.append(ChatTurn(role: "assistant", text: ""))
-        let index = turns.count - 1
-        let model = modelName, port = app.routerPort
-        task = Task {
-            do {
-                for try await event in RouterChat.stream(model: model, messages: history, port: port) {
-                    switch event {
-                    case .thinking(let t): turns[index].thinking += t
-                    case .text(let t): turns[index].text += t
-                    case .done(let s): turns[index].stats = s
-                    }
-                }
-            } catch is CancellationError {
-            } catch {
-                turns[index].error = error.localizedDescription
-            }
-            task = nil
+    @ViewBuilder private func row(_ title: String, _ a: Double?, _ b: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(.secondary)
+            cell(a, other: b, higherIsBetter: higherIsBetter, f)
+            cell(b, other: a, higherIsBetter: higherIsBetter, f)
         }
     }
-}
 
-struct TurnView: View {
-    let turn: ChatTurn
-    @State private var showThinking = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(turn.role == "user" ? "You" : "Model").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            if !turn.thinking.isEmpty {
-                DisclosureGroup(isExpanded: $showThinking) {
-                    Text(turn.thinking).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                } label: {
-                    Label(turn.text.isEmpty && turn.stats == nil ? "Thinking…" : "Thought for a while", systemImage: "brain")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+    @ViewBuilder private func cell(_ v: Double?, other: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
+        if let v {
+            let wins = higherIsBetter.flatMap { h in other.map { h ? v > $0 * 1.05 : v < $0 * 0.95 } } ?? false
+            HStack(spacing: 4) {
+                Text(f(v)).monospacedDigit()
+                if wins { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.mint) }
             }
-            if turn.text.isEmpty && turn.thinking.isEmpty && turn.error == nil && turn.role == "assistant" {
-                HStack { ProgressView().controlSize(.small); Text("Waiting for the model (it may be loading)…").foregroundStyle(.secondary) }
-            }
-            if !turn.text.isEmpty {
-                Text(LocalizedStringKey(turn.text)).textSelection(.enabled)
-            }
-            if let e = turn.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.red).textSelection(.enabled) }
-            if let s = turn.stats { StatsLine(stats: s) }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(turn.role == "user" ? AnyShapeStyle(.tint.opacity(0.10)) : AnyShapeStyle(.quaternary.opacity(0.35)),
-                    in: RoundedRectangle(cornerRadius: 12))
+        } else { Text("—").foregroundStyle(.tertiary) }
     }
 }
 
@@ -254,6 +167,9 @@ struct CompareView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(left.isEmpty || right.isEmpty || left == right || prompt.isEmpty)
                 }
+            }
+            if let a = results[left]?.stats, let b = results[right]?.stats, running == nil {
+                ResultStrip(left: (left, a), right: (right, b))
             }
             HStack(alignment: .top, spacing: 12) {
                 column(selection: $left)

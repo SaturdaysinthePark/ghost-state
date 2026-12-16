@@ -6,13 +6,18 @@ struct WelcomeView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @AppStorage("welcomed") private var welcomed = false
+    var onDiscover: () -> Void = {}
+
+    /// The smallest runnable language model that fits: the one-click first start.
+    private var firstModel: ModelRecord? {
+        app.textModels.filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict == .fits }
+            .min { $0.sizeBytes < $1.sizeBytes }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
-                if let icon = NSImage(named: "AppIcon") ?? NSApp.applicationIconImage {
-                    Image(nsImage: icon).resizable().frame(width: 64, height: 64)
-                }
+                GhostOrb(mode: .idle, size: 72)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to Ghost State").font(.title.weight(.semibold))
                     Text("Every local model and engine on this Mac, in one place.").foregroundStyle(.secondary)
@@ -46,9 +51,18 @@ struct WelcomeView: View {
             HStack {
                 Text("Ghost State runs on this Mac only. No account, no telemetry.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Get Started") { welcomed = true; dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                if let m = firstModel, let engine = m.engines.first {
+                    Button("Later") { welcomed = true; dismiss() }
+                    Button("Start \(m.name)") { app.start(m, on: engine); welcomed = true; dismiss() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .help("Starts the smallest model that fits comfortably, so you can try it in Chat or from a tool")
+                } else {
+                    Button("Later") { welcomed = true; dismiss() }
+                    Button("Find a Model") { welcomed = true; dismiss(); onDiscover() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(28)

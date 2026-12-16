@@ -107,7 +107,7 @@ struct MainView: View {
             case .activity: ActivityView()
             }
         }
-        .sheet(isPresented: $showWelcome) { WelcomeView() }
+        .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
         .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") { showWelcome = true } }
         .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             Button("OK") { app.alert = nil }
