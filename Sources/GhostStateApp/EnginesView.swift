@@ -1,0 +1,161 @@
+import GhostCore
+import SwiftUI
+
+/// Installed engines, their state, and their live log.
+struct EnginesView: View {
+    @Environment(AppModel.self) private var app
+    @State private var selection: String?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            List(app.engines, selection: $selection) { e in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(e.name).font(.headline)
+                        Text(e.installed ? (e.executablePath ?? "") : "Not installed")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                    }
+                    Spacer()
+                    if e.installed { StatusPill(text: e.status.label, color: e.status.color) }
+                }
+                .padding(.vertical, 4)
+                .tag(e.id)
+            }
+            .frame(width: 280)
+            Divider()
+
+            Group {
+                if let id = selection, let e = app.engines.first(where: { $0.id == id }) {
+                    EngineDetail(engine: e)
+                } else {
+                    EmptyState(title: "Select an engine", systemImage: "gearshape.2", message: "See its status and live output.")
+                }
+            }
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle("Engines")
+        .onAppear { if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id } }
+    }
+}
+
+struct EngineDetail: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    @State private var log = ""
+    @State private var follow = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(engine.name).font(.title2.weight(.semibold))
+                StatusPill(text: engine.status.label, color: engine.status.color)
+                Spacer()
+                if engine.run != nil {
+                    if engine.api == .openAI {
+                        Button("Benchmark", systemImage: "speedometer") { app.benchmark(engine.id) }
+                            .disabled(engine.status != .running || app.isBusy)
+                    }
+                    Button("Stop", systemImage: "stop.fill", role: .destructive) { app.stop(engine.id) }
+                }
+            }
+            if !engine.installed { InstallPanel(engine: engine) }
+            if let web = engine.webURL, let url = URL(string: web) {
+                Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }
+                    .buttonStyle(.borderedProminent)
+            }
+            if let run = engine.run {
+                Text("\(run.modelName) · port \(run.port)\(engine.footprintBytes.map { " · " + Fmt.bytes($0) } ?? "")")
+                    .foregroundStyle(.secondary)
+            }
+            if let why = engine.lastExit {
+                Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            HStack {
+                Text("Output").font(.headline)
+                Spacer()
+                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(log.isEmpty ? "No output yet." : log)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(log.isEmpty ? .secondary : .primary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                .onChange(of: log) { if follow { proxy.scrollTo("end", anchor: .bottom) } }
+            }
+        }
+        .padding(16)
+        .task(id: engine.id) {
+            while !Task.isCancelled {
+                let new = await app.logs(engine.id)
+                if new != log { log = new }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+}
+
+/// How to get a missing engine: run its Homebrew or uv command (after confirming), or open its site.
+struct InstallPanel: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("\(engine.name) is not installed", systemImage: "arrow.down.circle").font(.headline)
+            if let recipe = engine.install {
+                if let command = recipe.command {
+                    Text("Ghost State can install it for you with this command:").foregroundStyle(.secondary)
+                    HStack {
+                        Text(command.joined(separator: " ")).font(.callout.monospaced()).textSelection(.enabled)
+                        CopyButton(text: command.joined(separator: " "))
+                    }
+                    HStack {
+                        Button("Install \(engine.name)…") { confirming = true }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(app.runningJobs.contains { $0.kind == "install" })
+                        if let url = URL(string: recipe.url) { Link("About \(engine.name)", destination: url) }
+                        if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(engine.name) }) {
+                            ProgressView().controlSize(.small)
+                            Text("Installing…").foregroundStyle(.secondary)
+                        }
+                    }
+                } else if let url = URL(string: recipe.url) {
+                    Text("\(engine.name) is a separate Mac app. Download it, open it once, and Ghost State finds it.")
+                        .foregroundStyle(.secondary)
+                    Link(destination: url) { Label("Download \(engine.name)", systemImage: "arrow.down.app") }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .glassCard(cornerRadius: 14, padding: 14)
+        .alert("Install \(engine.name)?", isPresented: $confirming) {
+            Button("Install") { app.install(engine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ghost State will run:\n\(engine.install?.command?.joined(separator: " ") ?? "")\n\nThis downloads the engine from its official source and can take a few minutes.")
+        }
+    }
+}
+
+struct ActivityView: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        List {
+            ForEach(app.state?.jobs ?? []) { JobRow(job: $0).padding(.vertical, 3) }
+        }
+        .overlay {
+            if (app.state?.jobs ?? []).isEmpty {
+                EmptyState(title: "No activity yet", systemImage: "clock", message: "Starts, stops and benchmarks show up here.")
+            }
+        }
+        .navigationTitle("Activity")
+    }
+}

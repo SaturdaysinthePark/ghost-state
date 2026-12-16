@@ -1,0 +1,530 @@
+import Foundation
+
+/// A model being served by an engine that Ghost State started.
+public struct EngineRun: Codable, Sendable, Hashable {
+    public var engineID: String
+    public var modelID: String
+    public var modelName: String
+    public var modelPath: String
+    public var port: Int
+    public var servedModelName: String
+    public var options: LaunchOptions
+    public var pid: Int32
+    public var startedAt: Date
+    /// Bytes of model files the engine loaded (model, engram, vision projector, draft).
+    public var weightsBytes: Int64? = nil
+
+    public init(engineID: String, modelID: String, modelName: String, modelPath: String, port: Int,
+                servedModelName: String, options: LaunchOptions, pid: Int32, startedAt: Date) {
+        self.engineID = engineID; self.modelID = modelID; self.modelName = modelName; self.modelPath = modelPath
+        self.port = port; self.servedModelName = servedModelName; self.options = options; self.pid = pid; self.startedAt = startedAt
+    }
+    public var baseURL: String { "http://127.0.0.1:\(port)/v1" }
+
+    // Key names that survive the snake_case round trip ("modelID" would come back as "modelId").
+    enum CodingKeys: String, CodingKey {
+        case engineID = "engineId", modelID = "modelId"
+        case modelName, modelPath, port, servedModelName, options, pid, startedAt, weightsBytes
+    }
+}
+
+public enum EngineRunStatus: String, Codable, Sendable {
+    /// Not running.
+    case stopped
+    case starting
+    case running
+    case stopping
+    /// Something is listening on the engine's port, but Ghost State did not start it.
+    case external
+}
+
+public struct EngineState: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var installed: Bool
+    public var executablePath: String?
+    public var status: EngineRunStatus
+    public var run: EngineRun?
+    /// Memory the engine uses: its weights plus its working memory (see `EngineMemory`).
+    public var footprintBytes: UInt64?
+    public var weightsBytes: UInt64?
+    public var workingBytes: UInt64?
+    /// Generation speed over the last few seconds, when the engine reports its counters.
+    public var liveTokensPerSecond: Double?
+    /// When the engine last worked on a request (or was started), when it reports counters.
+    public var lastActive: Date?
+    /// Whether this engine reports activity, so idle unloading can work for it.
+    public var reportsActivity: Bool?
+    /// Set when the last run ended on its own (crash or exit), with the reason.
+    public var lastExit: String?
+    /// How to install the engine when it is missing.
+    public var install: InstallRecipe?
+    public var api: EngineAPI
+    /// Server engines (Ollama, LM Studio) load models on request instead of being launched per model.
+    public var isService: Bool
+    /// The engine's own page when it is a web app (ComfyUI), while running.
+    public var webURL: String?
+}
+
+public struct BenchmarkResult: Codable, Sendable, Hashable {
+    public var engineID: String
+    public var modelID: String
+    public var tokensPerSecond: Double
+    public var tokens: Int
+    public var seconds: Double
+    public var date: Date
+    /// Seconds until the first generated token arrived (reading the prompt, mostly).
+    public var timeToFirstToken: Double?
+    public var promptTokens: Int?
+    /// How fast the prompt was read, from the time to first token.
+    public var promptTokensPerSecond: Double?
+
+    public init(engineID: String, modelID: String, tokensPerSecond: Double, tokens: Int, seconds: Double, date: Date,
+                timeToFirstToken: Double? = nil, promptTokens: Int? = nil, promptTokensPerSecond: Double? = nil) {
+        self.engineID = engineID; self.modelID = modelID; self.tokensPerSecond = tokensPerSecond
+        self.tokens = tokens; self.seconds = seconds; self.date = date
+        self.timeToFirstToken = timeToFirstToken; self.promptTokens = promptTokens; self.promptTokensPerSecond = promptTokensPerSecond
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case engineID = "engineId", modelID = "modelId"
+        case tokensPerSecond, tokens, seconds, date, timeToFirstToken, promptTokens, promptTokensPerSecond
+    }
+}
+
+/// Starts, stops and switches engines. One engine runs at a time by default, so starting a model
+/// first stops whatever Ghost State is already running (memory is the scarce resource on a Mac).
+public actor EngineManager {
+    public let adapters: [any EngineAdapter]
+    private let supervisor: Supervisor
+    private let runsFile: URL
+    private var runs: [String: EngineRun] = [:]
+    private var transitions: [String: EngineRunStatus] = [:]
+    private var lastExit: [String: String] = [:]
+    /// Live activity per engine, from the engine's own counters.
+    private var activity: [String: Activity] = [:]
+    struct Activity {
+        var counters: LiveCounters
+        var at: Date
+        var tokensPerSecond: Double
+        var lastActive: Date
+    }
+
+    /// Server engines whose server Ghost State started through the engine's own tool (LM Studio),
+    /// so stopping the model also stops the server. A server the user started is left running.
+    private var serversStartedHere: Set<String> = []
+    private let healthInterval: UInt64
+
+    public init(adapters: [any EngineAdapter], supervisor: Supervisor, stateDirectory: URL, healthInterval: Double = 0.5) {
+        self.adapters = adapters
+        self.supervisor = supervisor
+        self.runsFile = stateDirectory.appendingPathComponent("runs.json")
+        self.healthInterval = UInt64(healthInterval * 1e9)
+    }
+
+    public static func standardAdapters() -> [any EngineAdapter] {
+        [LlamaCppAdapter(), SplashAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter()]
+    }
+
+    static func key(_ engineID: String) -> String { "engine.\(engineID)" }
+
+    /// Re-adopts engines started before the helper restarted.
+    public func restore() async {
+        let adopted = Set(await supervisor.adoptPrevious().map(\.key))
+        if let data = try? Data(contentsOf: runsFile),
+           let saved = try? GhostJSON.decoder().decode([String: EngineRun].self, from: data) {
+            // Process engines must still be running; server engines are checked against the server in `states`.
+            runs = saved.filter { adopted.contains(Self.key($0.key)) || adapter($0.key) is any ServiceEngineAdapter }
+        }
+        save()
+    }
+
+    public func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
+
+    public func states() async -> [EngineState] {
+        var out: [EngineState] = []
+        for a in adapters {
+            let install = a.detect()
+            let key = Self.key(a.id)
+            var run = runs[a.id]
+            var status: EngineRunStatus = .stopped
+            if let svc = a as? any ServiceEngineAdapter {
+                if let r = run {
+                    let loaded = Ports.isOpen(r.port) ? await svc.loadedModels(port: r.port) : []
+                    if let loaded, !loaded.contains(r.servedModelName) {
+                        lastExit[a.id] = "\(r.modelName) is no longer loaded in \(a.displayName)"
+                        runs[a.id] = nil; run = nil; save()
+                    } else {
+                        status = .running
+                    }
+                }
+            } else if let r = run {
+                if let p = await supervisor.process(key), Processes.isSameProcess(pid: p.pid, startTime: p.startTime),
+                   await supervisor.exitCode(key) == nil {
+                    status = .running
+                } else {
+                    let code = await supervisor.exitCode(key)
+                    lastExit[a.id] = "\(r.modelName) stopped unexpectedly" + (code.map { " (exit code \($0))" } ?? "")
+                    runs[a.id] = nil; run = nil; save()
+                }
+            }
+            if status == .stopped, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
+            if let t = transitions[a.id] { status = t }
+            let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
+            let memory = EngineMemory.total(working: working, weights: run?.weightsBytes)
+            let footprint = memory
+            let web = a.api == .webApp && status == .running ? run.map { "http://127.0.0.1:\($0.port)/" } : nil
+            out.append(EngineState(id: a.id, name: a.displayName, installed: install.installed,
+                                   executablePath: install.executablePath, status: status, run: run,
+                                   footprintBytes: footprint,
+                                   weightsBytes: run?.weightsBytes.map { UInt64(max(0, $0)) }, workingBytes: working,
+                                   liveTokensPerSecond: run == nil ? nil : activity[a.id]?.tokensPerSecond,
+                                   lastActive: run == nil ? nil : activity[a.id]?.lastActive,
+                                   reportsActivity: run == nil ? nil : activity[a.id] != nil,
+                                   lastExit: lastExit[a.id], install: a.install,
+                                   api: a.api, isService: a is any ServiceEngineAdapter, webURL: web))
+        }
+        return out
+    }
+
+    public struct StartOutcome: Codable, Sendable, Hashable {
+        public var run: EngineRun
+        /// Names of engines stopped to free memory.
+        public var stopped: [String]
+        /// The page to open, for web app engines (ComfyUI).
+        public var webURL: String?
+    }
+
+    public func start(engineID: String, model: ModelRecord, options: LaunchOptions = LaunchOptions()) async throws -> StartOutcome {
+        guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
+        guard a.detect().installed else { throw EngineError.notInstalled(a.displayName) }
+        if case .incompatible(let why) = a.compatibility(with: model) { throw EngineError.incompatible(why) }
+
+        transitions[engineID] = .starting
+        defer { transitions[engineID] = nil }
+        lastExit[engineID] = nil
+
+        // Free memory first: stop every engine Ghost State is running, including this one (model switch).
+        var stopped: [String] = []
+        for (otherID, _) in runs {
+            _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
+            if otherID != engineID { stopped.append(adapter(otherID)?.displayName ?? otherID) }
+        }
+
+        let port = options.port ?? a.defaultPort
+        if let svc = a as? any ServiceEngineAdapter {
+            let run = try await startService(svc, model: model, port: port, options: options)
+            return StartOutcome(run: run, stopped: stopped)
+        }
+        if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
+
+        let spec = try a.launchSpec(for: model, port: port, options: options)
+        let key = Self.key(engineID)
+        let proc = try await supervisor.launch(key: key, spec: spec)
+        let health = URL(string: "http://127.0.0.1:\(port)\(a.healthPath)")!
+
+        let deadline = Date().addingTimeInterval(a.startupTimeout)
+        while true {
+            if let code = await supervisor.exitCode(key) {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 1)
+                throw EngineError.exitedDuringStartup(engine: a.displayName, code: code, log: log)
+            }
+            if await HTTPClient.isHealthy(health, timeout: 2) { break }
+            if Date() > deadline {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 5)
+                throw EngineError.startupTimedOut(engine: a.displayName, seconds: Int(a.startupTimeout), log: log)
+            }
+            try? await Task.sleep(nanoseconds: healthInterval)
+        }
+
+        var run = EngineRun(engineID: engineID, modelID: model.id, modelName: model.name, modelPath: model.path,
+                            port: port, servedModelName: a.servedModelName(for: model), options: options,
+                            pid: proc.pid, startedAt: Date())
+        run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        runs[engineID] = run
+        save()
+        return StartOutcome(run: run, stopped: stopped, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
+    }
+
+    /// Server engines: use the running server or start one, then load the model into it.
+    private func startService(_ svc: any ServiceEngineAdapter, model: ModelRecord, port: Int, options: LaunchOptions) async throws -> EngineRun {
+        let key = Self.key(svc.id)
+        var pid: Int32 = 0
+        var launchedHere = false
+        if await !svc.serverRunning(port: port) {
+            if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
+            if let spec = svc.serverLaunchSpec(port: port) {
+                pid = try await supervisor.launch(key: key, spec: spec).pid
+                launchedHere = true
+            } else {
+                try await svc.startServer(port: port)
+                serversStartedHere.insert(svc.id)
+            }
+            let deadline = Date().addingTimeInterval(60)
+            while await !svc.serverRunning(port: port) {
+                if launchedHere, let code = await supervisor.exitCode(key) {
+                    let log = await supervisor.logTail(key, lines: 25)
+                    _ = await supervisor.stop(key: key, grace: 1)
+                    throw EngineError.exitedDuringStartup(engine: svc.displayName, code: code, log: log)
+                }
+                if Date() > deadline {
+                    let log = launchedHere ? await supervisor.logTail(key, lines: 25) : ""
+                    if launchedHere { _ = await supervisor.stop(key: key, grace: 5) }
+                    throw EngineError.startupTimedOut(engine: svc.displayName, seconds: 60, log: log)
+                }
+                try? await Task.sleep(nanoseconds: healthInterval)
+            }
+        } else if let p = await supervisor.process(key), await supervisor.exitCode(key) == nil {
+            pid = p.pid   // our own server from an earlier start
+        }
+        do {
+            try await svc.load(model, port: port, options: options)
+        } catch {
+            if launchedHere { _ = await supervisor.stop(key: key, grace: 5) }
+            throw error
+        }
+        var run = EngineRun(engineID: svc.id, modelID: model.id, modelName: model.name, modelPath: model.path,
+                            port: port, servedModelName: svc.servedModelName(for: model), options: options,
+                            pid: pid, startedAt: Date())
+        run.weightsBytes = model.sizeBytes
+        runs[svc.id] = run
+        save()
+        return run
+    }
+
+    @discardableResult
+    public func stop(engineID: String) async throws -> StopResult {
+        try await stop(engineID: engineID, keepTransition: false)
+    }
+
+    private func stop(engineID: String, keepTransition: Bool) async throws -> StopResult {
+        guard adapter(engineID) != nil else { throw EngineError.unknownEngine(engineID) }
+        let tracked = await supervisor.process(Self.key(engineID)) != nil
+        guard runs[engineID] != nil || tracked else {
+            throw EngineError.notRunning(adapter(engineID)?.displayName ?? engineID)
+        }
+        if !keepTransition { transitions[engineID] = .stopping }
+        defer { if !keepTransition { transitions[engineID] = nil } }
+        if let svc = adapter(engineID) as? any ServiceEngineAdapter, let run = runs[engineID] {
+            // Unload the model; a server Ghost State started is stopped too, one the user runs is left alone.
+            if Ports.isOpen(run.port) { try await svc.unload(servedName: run.servedModelName, port: run.port) }
+            runs[engineID] = nil
+            save()
+            if tracked { return await supervisor.stop(key: Self.key(engineID), grace: 15) }
+            if !keepTransition, serversStartedHere.remove(engineID) != nil { try? await svc.stopServer(port: run.port) }
+            return StopResult(stopped: true, forced: false)
+        }
+        let result = await supervisor.stop(key: Self.key(engineID), grace: 15)
+        runs[engineID] = nil
+        save()
+        return result
+    }
+
+    public func benchmark(engineID: String, maxTokens: Int = 400) async throws -> BenchmarkResult {
+        guard let run = runs[engineID] else { throw EngineError.notRunning(adapter(engineID)?.displayName ?? engineID) }
+        if adapter(engineID)?.api == .webApp {
+            throw EngineError.requestFailed("\(adapter(engineID)?.displayName ?? engineID) is a web app; speed is measured for language models only.")
+        }
+        let url = URL(string: run.baseURL + "/chat/completions")!
+        // A realistic coding request: some code to read (prompt speed), then an answer (generation speed).
+        let body: JSONValue = [
+            "model": .string(run.servedModelName),
+            "messages": [["role": "user", "content": .string(Self.benchmarkPrompt)]],
+            "max_tokens": .number(Double(maxTokens)), "temperature": 0,
+            "stream": true, "stream_options": ["include_usage": true],
+        ]
+        let t0 = Date()
+        var status = 0, firstToken: Date?, chunks = 0, completion: Double?, prompt: Double?
+        var plain = ""   // engines that ignore "stream" answer with one JSON body
+        do {
+            for try await line in HTTPClient.streamLines(url, json: body, timeout: 600) {
+                if line.hasPrefix("status: ") { status = Int(line.dropFirst(8)) ?? 0; continue }
+                guard line.hasPrefix("data: ") else { plain += line; continue }
+                let payload = line.dropFirst(6)
+                if payload == "[DONE]" { break }
+                guard let event = try? GhostJSON.decoder().decode(JSONValue.self, from: Data(payload.utf8)) else { continue }
+                if let usage = event["usage"], usage != .null {
+                    completion = usage["completion_tokens"]?.numberValue ?? completion
+                    prompt = usage["prompt_tokens"]?.numberValue ?? prompt
+                }
+                if case .array(let choices)? = event["choices"], let delta = choices.first?["delta"],
+                   !(delta["content"]?.stringValue ?? "").isEmpty || !(delta["reasoning_content"]?.stringValue ?? "").isEmpty {
+                    chunks += 1
+                    if firstToken == nil { firstToken = Date() }
+                }
+            }
+        } catch {
+            throw EngineError.requestFailed("The engine did not answer: \(error.localizedDescription)")
+        }
+        let end = Date()
+        let secs = end.timeIntervalSince(t0)
+        guard status == 200 else {
+            throw EngineError.requestFailed("The engine returned HTTP \(status): \(plain.prefix(300))")
+        }
+        let round1 = { (v: Double) in (v * 10).rounded() / 10 }
+        if firstToken == nil, let json = try? GhostJSON.decoder().decode(JSONValue.self, from: Data(plain.utf8)) {
+            // Not streamed: only the overall speed can be measured.
+            guard let tokens = json["usage"]?["completion_tokens"]?.numberValue else {
+                throw EngineError.requestFailed("The engine's answer had no token count: \(plain.prefix(300))")
+            }
+            return BenchmarkResult(engineID: engineID, modelID: run.modelID, tokensPerSecond: round1(tokens / secs),
+                                   tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
+                                   promptTokens: json["usage"]?["prompt_tokens"]?.numberValue.map { Int($0) })
+        }
+        guard let first = firstToken else { throw EngineError.requestFailed("The engine streamed no tokens.") }
+        let tokens = completion ?? Double(chunks)
+        let ttft = first.timeIntervalSince(t0)
+        let decode = end.timeIntervalSince(first)
+        return BenchmarkResult(engineID: engineID, modelID: run.modelID,
+                               tokensPerSecond: round1(decode > 0 ? max(0, tokens - 1) / decode : 0),
+                               tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
+                               timeToFirstToken: (ttft * 1000).rounded() / 1000,
+                               promptTokens: prompt.map { Int($0) },
+                               promptTokensPerSecond: prompt.map { ttft > 0 ? round1($0 / ttft) : 0 })
+    }
+
+    /// About 700 tokens of code to read, then a task: close to how coding tools use a model.
+    static let benchmarkPrompt: String = {
+        let code = (1...12).map { i in
+            """
+            def summarize_\(i)(rows):
+                \"\"\"Return count, total and mean of the numeric column \(i) in rows.\"\"\"
+                values = [float(r[\(i)]) for r in rows if r[\(i)] not in ("", None)]
+                total = sum(values)
+                return len(values), total, (total / len(values)) if values else 0.0
+
+            """
+        }.joined()
+        return "Here is part of a Python module:\n\n" + code +
+            "\nRewrite these twelve functions as one well-documented function that takes the column index, " +
+            "handles bad values, and add three unit tests."
+    }()
+
+    public func logs(engineID: String, lines: Int = 200) async -> String {
+        await supervisor.logTail(Self.key(engineID), lines: lines)
+    }
+
+    public func currentRuns() -> [EngineRun] { Array(runs.values) }
+
+    /// Reads each running engine's counters and updates live speed and last activity.
+    /// Called every few seconds by the helper.
+    public func sampleActivity(now: Date = Date()) async {
+        for (id, run) in runs {
+            guard let a = adapter(id), let c = await a.liveCounters(port: run.port) else { activity[id] = nil; continue }
+            if var prev = activity[id] {
+                let dt = now.timeIntervalSince(prev.at)
+                let generated = c.generatedTokens - prev.counters.generatedTokens
+                let busy = generated > 0 || c.promptTokens > prev.counters.promptTokens || c.activeRequests > 0
+                prev.tokensPerSecond = dt > 0 && generated > 0 ? generated / dt : 0
+                if busy { prev.lastActive = now }
+                prev.counters = c
+                prev.at = now
+                activity[id] = prev
+            } else {
+                // The idle clock starts when Ghost State first sees the engine (also after a helper restart).
+                activity[id] = Activity(counters: c, at: now, tokensPerSecond: 0, lastActive: now)
+            }
+        }
+        for id in activity.keys where runs[id] == nil { activity[id] = nil }
+    }
+
+    /// Engines that have done nothing for `minutes`, with how long they have been idle.
+    public func idleEngines(minutes: Int, now: Date = Date()) -> [(engineID: String, idleSeconds: Double)] {
+        activity.compactMap { id, a in
+            let idle = now.timeIntervalSince(a.lastActive)
+            return runs[id] != nil && a.counters.activeRequests == 0 && idle >= Double(minutes) * 60 ? (id, idle) : nil
+        }
+    }
+
+    /// Installs a missing engine with its recipe's command (Homebrew or uv). Downloads are opened
+    /// by the app instead. Output goes to the engine's install log.
+    public func install(engineID: String) async throws -> String {
+        guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
+        guard let recipe = a.install, let command = recipe.command else {
+            throw EngineError.requestFailed("\(a.displayName) is installed from its website: \(a.install?.url ?? "")")
+        }
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        guard let tool = Supervisor.resolve(command[0], path: path) else {
+            let how = command[0] == "brew" ? "Install Homebrew from https://brew.sh first." : "Install uv first: brew install uv"
+            throw EngineError.requestFailed("\(command[0]) is not installed. \(how)")
+        }
+        let r = try await Exec.run(tool, Array(command.dropFirst()), timeout: 1800,
+                                   environment: ["HOMEBREW_NO_AUTO_UPDATE": "1", "NONINTERACTIVE": "1"])
+        let log = supervisor.logURL(Self.key("install-" + engineID))
+        try? Files.writeAtomically(Data(r.output.utf8), to: log)
+        guard r.code == 0 else {
+            let tail = r.output.split(separator: "\n").suffix(15).joined(separator: "\n")
+            throw EngineError.requestFailed("Installing \(a.displayName) failed (exit \(r.code)):\n\(tail)")
+        }
+        guard a.detect().installed else {
+            throw EngineError.requestFailed("\(command.joined(separator: " ")) finished, but \(a.displayName) still cannot be found.")
+        }
+        return a.detect().executablePath ?? ""
+    }
+
+    private func save() {
+        if let data = try? GhostJSON.encoder(pretty: true).encode(runs) { try? Files.writeAtomically(data, to: runsFile) }
+    }
+}
+
+/// How much memory an engine really uses. Engines like llama.cpp memory-map the model file and
+/// hand it to the GPU: those pages count as wired system memory, not in the process's footprint,
+/// so the footprint alone shows ~2 GB for a model that takes ~20 GB.
+public enum EngineMemory {
+    /// Size of the model files that appear in the engine's command line.
+    public static func weights(of model: ModelRecord, arguments: [String]) -> Int64 {
+        var total = model.sizeBytes
+        let args = Set(arguments)
+        for extra in [model.companions.engram, model.companions.visionProjector].compactMap({ $0 }) where args.contains(extra) {
+            total += Files.size(atPath: extra)
+        }
+        if let i = arguments.firstIndex(where: { $0 == "-md" || $0 == "--draft-model" }), i + 1 < arguments.count {
+            total += Files.size(atPath: arguments[i + 1])
+        }
+        return total
+    }
+
+    /// Weights plus working memory, unless the footprint already holds the weights
+    /// (an engine that copied them into its own memory instead of mapping the file).
+    public static func total(working: UInt64?, weights: Int64?) -> UInt64? {
+        guard let weights, weights > 0 else { return working }
+        let w = UInt64(weights)
+        guard let working else { return w }
+        return Double(working) >= 0.8 * Double(w) ? working : working + w
+    }
+}
+
+/// Who is listening on a port, for error messages.
+public enum PortOwner {
+    public static func describe(_ port: Int) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        p.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return "unknown program" }
+        p.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        var pid = "", cmd = ""
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("p") && pid.isEmpty { pid = String(line.dropFirst()) }
+            if line.hasPrefix("c") && cmd.isEmpty { cmd = String(line.dropFirst()) }
+        }
+        return pid.isEmpty ? "unknown program" : "\(cmd.isEmpty ? "process" : cmd), pid \(pid)"
+    }
+}
+
+extension Processes {
+    /// Combined memory footprint of a process group (an engine and its helper processes).
+    public static func footprintOfGroup(_ pgid: Int32) -> UInt64? {
+        var total: UInt64 = 0
+        var found = false
+        for p in all() where getpgid(p.pid) == pgid {
+            if let f = footprint(p.pid) { total += f; found = true }
+        }
+        return found ? total : nil
+    }
+}

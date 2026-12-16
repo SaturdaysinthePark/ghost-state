@@ -1,0 +1,363 @@
+import Foundation
+
+/// Per-launch settings the user can change.
+public struct LaunchOptions: Codable, Sendable, Hashable {
+    public var port: Int?
+    public var contextTokens: Int?
+    public var memoryLimitGB: Double?
+    public var extraArguments: [String]
+    /// A draft model to speed up generation (speculative decoding), by model id. Nil: the engine's default.
+    public var draftModelID: String?
+    /// Filled in by the helper from `draftModelID` after checking the draft fits the model.
+    public var draftModelPath: String?
+    /// Load the vision projector when the model has one (default true).
+    public var vision: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case port, contextTokens, memoryLimitGB = "memoryLimitGb", extraArguments
+        case draftModelID = "draftModelId", draftModelPath, vision
+    }
+
+    public init(port: Int? = nil, contextTokens: Int? = nil, memoryLimitGB: Double? = nil, extraArguments: [String] = [],
+                draftModelID: String? = nil, vision: Bool? = nil) {
+        self.port = port; self.contextTokens = contextTokens; self.memoryLimitGB = memoryLimitGB; self.extraArguments = extraArguments
+        self.draftModelID = draftModelID; self.vision = vision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        port = try c.decodeIfPresent(Int.self, forKey: .port)
+        contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens)
+        memoryLimitGB = try c.decodeIfPresent(Double.self, forKey: .memoryLimitGB)
+        extraArguments = try c.decodeIfPresent([String].self, forKey: .extraArguments) ?? []
+        draftModelID = try c.decodeIfPresent(String.self, forKey: .draftModelID)
+        draftModelPath = try c.decodeIfPresent(String.self, forKey: .draftModelPath)
+        vision = try c.decodeIfPresent(Bool.self, forKey: .vision)
+    }
+}
+
+public struct EngineInstall: Codable, Sendable, Hashable {
+    public var installed: Bool
+    public var executablePath: String?
+    public init(installed: Bool, executablePath: String?) {
+        self.installed = installed; self.executablePath = executablePath
+    }
+}
+
+public enum Compatibility: Sendable, Hashable {
+    case compatible
+    case incompatible(String)
+    public var isCompatible: Bool { if case .compatible = self { return true }; return false }
+}
+
+/// How to install an engine that is missing. Ghost State never installs anything on its own:
+/// the app shows this, and runs the command only when the user asks.
+public struct InstallRecipe: Codable, Sendable, Hashable {
+    public enum Method: String, Codable, Sendable {
+        /// `brew install PACKAGE` (needs Homebrew).
+        case homebrew
+        /// `uv tool install PACKAGE` (Python tools, isolated from the system Python).
+        case uvTool
+        /// A Mac app the user downloads from the project's site.
+        case download
+    }
+    public var method: Method
+    public var package: String
+    /// Project or download page.
+    public var url: String
+
+    public init(method: Method, package: String = "", url: String) {
+        self.method = method; self.package = package; self.url = url
+    }
+
+    /// The command Ghost State would run, shown to the user before running it. Nil for downloads.
+    public var command: [String]? {
+        switch method {
+        case .homebrew: return ["brew", "install", package]
+        case .uvTool: return ["uv", "tool", "install", package]
+        case .download: return nil
+        }
+    }
+}
+
+/// Running totals an engine reports about its own work, read to work out live speed and idleness.
+public struct LiveCounters: Sendable, Hashable {
+    public var generatedTokens: Double
+    public var promptTokens: Double
+    /// Requests being worked on right now.
+    public var activeRequests: Int
+    public init(generatedTokens: Double, promptTokens: Double, activeRequests: Int) {
+        self.generatedTokens = generatedTokens; self.promptTokens = promptTokens; self.activeRequests = activeRequests
+    }
+
+    /// Reads Prometheus text: `name{labels} value` lines; the first series of each name wins.
+    public static func prometheus(_ text: String) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for line in text.split(separator: "\n") where !line.hasPrefix("#") {
+            let parts = line.split(separator: " ")
+            guard parts.count >= 2, let v = Double(parts[parts.count - 1]) ?? Double(parts[1]) else { continue }
+            let name = String(parts[0].split(separator: "{").first ?? parts[0])
+            if out[name] == nil { out[name] = v }
+        }
+        return out
+    }
+}
+
+/// The API an engine serves once running.
+public enum EngineAPI: String, Codable, Sendable {
+    /// OpenAI-compatible /v1/chat/completions: Ghost State can benchmark it and clients can use it.
+    case openAI
+    /// A web app and its own API (ComfyUI): opened in the browser, not benchmarked.
+    case webApp
+}
+
+/// Everything Ghost State needs to know to run one kind of engine.
+/// Adapters are pure descriptions: they build launch commands and never start processes themselves,
+/// which keeps them testable without real engines.
+public protocol EngineAdapter: Sendable {
+    var id: String { get }
+    var displayName: String { get }
+    var defaultPort: Int { get }
+    /// Seconds to wait for the engine to become healthy after launch (loading big models is slow).
+    var startupTimeout: Double { get }
+    func detect() -> EngineInstall
+    func compatibility(with model: ModelRecord) -> Compatibility
+    /// The model name clients pass in API requests.
+    func servedModelName(for model: ModelRecord) -> String
+    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec
+    /// Path that returns 200 once the model is loaded and the server can answer requests.
+    var healthPath: String { get }
+    var install: InstallRecipe? { get }
+    var api: EngineAPI { get }
+    /// Whether this engine can use `draft` to speed up a model (speculative decoding).
+    func acceptsDraft(_ draft: ModelRecord) -> Bool
+    /// Whether the engine picks a draft by itself when none is chosen (Splash's DFlash2).
+    var hasBuiltInDraft: Bool { get }
+    /// Whether the engine could run `model` once its parts are joined into one file.
+    func runsAfterJoining(_ model: ModelRecord) -> Bool
+    /// The engine's own running totals, or nil when it does not report them.
+    func liveCounters(port: Int) async -> LiveCounters?
+}
+
+public extension EngineAdapter {
+    var install: InstallRecipe? { nil }
+    var api: EngineAPI { .openAI }
+    func acceptsDraft(_ draft: ModelRecord) -> Bool { false }
+    var hasBuiltInDraft: Bool { false }
+    func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
+    func liveCounters(port: Int) async -> LiveCounters? { nil }
+}
+
+/// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),
+/// instead of taking the model on their command line. Ghost State starts the server if needed
+/// (or uses one the user already runs), then loads and unloads models through it.
+public protocol ServiceEngineAdapter: EngineAdapter {
+    /// True if the engine's server answers on `port`.
+    func serverRunning(port: Int) async -> Bool
+    /// A server process for Ghost State to supervise, or nil when the engine starts its own
+    /// (then `startServer` is called instead).
+    func serverLaunchSpec(port: Int) -> LaunchSpec?
+    func startServer(port: Int) async throws
+    /// Stops a server that `startServer` started.
+    func stopServer(port: Int) async throws
+    /// Loads the model so it is ready to answer under `servedModelName(for:)`.
+    func load(_ model: ModelRecord, port: Int, options: LaunchOptions) async throws
+    func unload(servedName: String, port: Int) async throws
+    /// Served names of models currently loaded, or nil if the server cannot be asked.
+    func loadedModels(port: Int) async -> [String]?
+}
+
+public extension ServiceEngineAdapter {
+    func serverLaunchSpec(port: Int) -> LaunchSpec? { nil }
+    func startServer(port: Int) async throws {}
+    func stopServer(port: Int) async throws {}
+    var healthPath: String { "/v1/models" }
+}
+
+public enum EngineError: Error, LocalizedError, Sendable {
+    case notInstalled(String)
+    case incompatible(String)
+    case unknownEngine(String)
+    case unknownModel(String)
+    case portInUse(port: Int, by: String)
+    case exitedDuringStartup(engine: String, code: Int32, log: String)
+    case startupTimedOut(engine: String, seconds: Int, log: String)
+    case notRunning(String)
+    case requestFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notInstalled(let e): return "\(e) is not installed."
+        case .incompatible(let why): return why
+        case .unknownEngine(let e): return "Unknown engine “\(e)”."
+        case .unknownModel(let m): return "Unknown model “\(m)”. Refresh the model list and try again."
+        case .portInUse(let port, let by): return "Port \(port) is already used by another program (\(by))."
+        case .exitedDuringStartup(let e, let code, let log): return "\(e) exited during startup (code \(code)).\n\(log)"
+        case .startupTimedOut(let e, let s, let log): return "\(e) did not become ready within \(s)s.\n\(log)"
+        case .notRunning(let e): return "\(e) is not running."
+        case .requestFailed(let m): return m
+        }
+    }
+}
+
+extension Compatibility {
+    /// Language-model engines share this first check: only text models (or ones we could not identify) run.
+    static func requireTextModel(_ model: ModelRecord, engine: String) -> Compatibility? {
+        switch model.kind {
+        case .text, .unknown: return nil
+        case .image: return .incompatible("This is an image model; \(engine) runs language models. Use ComfyUI.")
+        case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models.")
+        case .embedding: return .incompatible("This is an embedding model; \(engine) chat serving is not set up for it yet.")
+        case .draft: return .incompatible("This is a draft model that speeds up a bigger model; it is not a model on its own.")
+        case .component: return .incompatible("This file is used alongside a model (engram table or vision projector), not a model on its own.")
+        }
+    }
+}
+
+// MARK: - llama.cpp
+
+public struct LlamaCppAdapter: EngineAdapter {
+    public let id = "llamacpp"
+    public let displayName = "llama.cpp"
+    public let defaultPort = 8091
+    public let startupTimeout: Double = 300
+    public let healthPath = "/health"
+    public let install: InstallRecipe? = InstallRecipe(method: .homebrew, package: "llama.cpp", url: "https://github.com/ggml-org/llama.cpp")
+    public init() {}
+
+    public func detect() -> EngineInstall {
+        let path = Supervisor.resolve("llama-server", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
+        return EngineInstall(installed: path != nil, executablePath: path)
+    }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
+        if model.sourceKind == .ollama { return .incompatible("This model lives in Ollama’s store; run it with Ollama.") }
+        guard model.format == .gguf else { return .incompatible("llama.cpp runs GGUF files; this model is \(model.format.rawValue).") }
+        if model.path.hasSuffix(".gguf_file") || model.name.localizedCaseInsensitiveContains("engram") {
+            return .incompatible("This file is an engram table used alongside a model, not a model on its own.")
+        }
+        if model.name.lowercased().hasPrefix("mmproj") {
+            return .incompatible("This file is a vision projector used alongside a model, not a model on its own.")
+        }
+        return .compatible
+    }
+
+    public func servedModelName(for model: ModelRecord) -> String { model.name }
+
+    /// llama.cpp's Prometheus endpoint (enabled with --metrics).
+    public func liveCounters(port: Int) async -> LiveCounters? {
+        guard let r = try? await HTTPClient.request(URL(string: "http://127.0.0.1:\(port)/metrics")!, timeout: 2),
+              r.status == 200 else { return nil }
+        let m = LiveCounters.prometheus(String(decoding: r.body, as: UTF8.self))
+        guard var generated = m["llamacpp:tokens_predicted_total"] else { return nil }
+        var prompt = m["llamacpp:prompt_tokens_total"] ?? 0
+        var active = Int(m["llamacpp:requests_processing"] ?? 0)
+        // /metrics only counts finished requests; /slots has the tokens of requests still running,
+        // which makes the speed live instead of jumping when an answer completes.
+        if let s = try? await HTTPClient.request(URL(string: "http://127.0.0.1:\(port)/slots")!, timeout: 2), s.status == 200,
+           case .array(let slots)? = s.json {
+            let busy = slots.filter { $0["is_processing"] == .bool(true) }
+            active = max(active, busy.count)
+            for slot in busy {
+                let next: JSONValue? = { if case .array(let a)? = slot["next_token"] { return a.first }; return slot["next_token"] }()
+                generated += next?["n_decoded"]?.numberValue ?? 0
+                prompt += slot["n_prompt_tokens_processed"]?.numberValue ?? 0
+            }
+        }
+        return LiveCounters(generatedTokens: generated, promptTokens: prompt, activeRequests: active)
+    }
+
+    /// llama.cpp drafts are small GGUF models (Splash's DFlash folders do not apply).
+    public func acceptsDraft(_ draft: ModelRecord) -> Bool { draft.format == .gguf && Files.isFile(atPath: draft.path) }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        var args = ["-m", model.path, "--host", "127.0.0.1", "--port", String(port),
+                    "--alias", servedModelName(for: model), "-ngl", "999", "--jinja", "--metrics",
+                    "-c", String(options.contextTokens ?? 16384)]
+        // Qwen4-style models ship their per-layer embedding ("engram") table as a separate file.
+        if let engram = model.companions.engram {
+            args += ["--ple", engram, "-ot", "per_layer_token_embd=CPU"]
+        }
+        if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
+        if let draft = options.draftModelPath { args += ["-md", draft, "-ngld", "999"] }
+        args += options.extraArguments
+        return LaunchSpec(executable: detect().executablePath ?? "llama-server", arguments: args)
+    }
+
+    /// An engram table next to the model: `engram/*.gguf_file` or `*engram*.gguf_file` in the same folder.
+    static func companionEngram(for modelPath: String) -> String? {
+        let dir = (modelPath as NSString).deletingLastPathComponent
+        let candidates = Files.sortedEntries(dir + "/engram").map { dir + "/engram/" + $0 }
+            + Files.sortedEntries(dir).filter { $0.localizedCaseInsensitiveContains("engram") }.map { dir + "/" + $0 }
+        return candidates.first { $0.hasSuffix(".gguf_file") || ($0.hasSuffix(".gguf") && Files.isFile(atPath: $0)) }
+    }
+}
+
+// MARK: - Splash
+
+public struct SplashAdapter: EngineAdapter {
+    public let id = "splash"
+    public let displayName = "Splash"
+    public let defaultPort = 8000
+    public let startupTimeout: Double = 420
+    public let healthPath = "/health"
+    public let install: InstallRecipe? = InstallRecipe(method: .homebrew, package: "incoai/tap/splash", url: "https://github.com/incoai/splash")
+    public init() {}
+
+    public func detect() -> EngineInstall {
+        let path = Supervisor.resolve("splash", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
+        return EngineInstall(installed: path != nil, executablePath: path)
+    }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
+        if model.sourceKind == .ollama { return .incompatible("This model lives in Ollama’s store; run it with Ollama.") }
+        guard model.format == .gguf || model.format == .safetensors else {
+            return .incompatible("Splash runs GGUF or MLX models; this model is \(model.format.rawValue).")
+        }
+        if model.path.hasSuffix(".gguf_file") || model.name.localizedCaseInsensitiveContains("engram") {
+            return .incompatible("This file is an engram table, not a model on its own.")
+        }
+        if model.name.lowercased().hasPrefix("mmproj") || model.name.contains("DFlash") {
+            return .incompatible("This is a helper file (vision projector or draft model), not a model on its own.")
+        }
+        // Splash needs the per-layer table inside the GGUF; split Qwen4 files must be merged first.
+        if model.format == .gguf, model.companions.engram != nil {
+            return .incompatible("This model keeps its engram table in a separate file, which Splash cannot load. Make a Splash copy (one joined file) first.")
+        }
+        if !model.parts.isEmpty {
+            return .incompatible("This model is split into \(model.parts.count + 1) files, which Splash cannot load. Make a Splash copy (one joined file) first.")
+        }
+        return .compatible
+    }
+
+    public func servedModelName(for model: ModelRecord) -> String {
+        "local/" + model.name.lowercased().replacingOccurrences(of: " ", with: "-")
+    }
+
+    /// Splash takes DFlash2 drafts as a local folder of BF16 weights.
+    public func acceptsDraft(_ draft: ModelRecord) -> Bool {
+        draft.kind == .draft && draft.format == .safetensors && Files.isDirectory(atPath: draft.path)
+    }
+    public var hasBuiltInDraft: Bool { true }
+
+    public func runsAfterJoining(_ model: ModelRecord) -> Bool {
+        var joined = model
+        joined.companions.engram = nil
+        joined.parts = []
+        return model.format == .gguf && (model.companions.engram != nil || !model.parts.isEmpty) && compatibility(with: joined).isCompatible
+    }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        var args = ["serve", "--model", servedModelName(for: model), "--model-dir", model.path,
+                    "--host", "127.0.0.1", "--port", String(port),
+                    "--max-context", "\((options.contextTokens ?? 65536) / 1024)K"]
+        if let mem = options.memoryLimitGB { args += ["--max-memory", "\(Int(mem))G"] }
+        if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
+        // Splash loads the family's DFlash2 draft on its own; a local copy is used only when chosen.
+        if let draft = options.draftModelPath { args += ["--draft-model", draft] }
+        args += options.extraArguments
+        return LaunchSpec(executable: detect().executablePath ?? "splash", arguments: args)
+    }
+}

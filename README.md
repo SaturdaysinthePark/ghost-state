@@ -1,0 +1,164 @@
+<div align="center">
+
+<img src="docs/assets/icon.png" alt="Ghost State app icon" width="160" height="160">
+
+# Ghost State
+
+**One native Mac app for every local AI model and engine on Apple Silicon.**
+
+See what is installed, what is running and what will fit in memory, then start, stop, swap,
+benchmark and clean up models across llama.cpp, MLX, Ollama, LM Studio, Splash and ComfyUI —
+from the Dock, the menu bar or the command line.
+
+[![CI](https://github.com/SaturdaysinthePark/ghost-state/actions/workflows/ci.yml/badge.svg)](https://github.com/SaturdaysinthePark/ghost-state/actions/workflows/ci.yml)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-111?logo=apple&logoColor=white)
+![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-native-111)
+![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
+
+[Download](#download) · [Features](#features) · [Engines](#engines) · [Command line](#command-line) · [Build from source](#build-from-source) · [Roadmap](docs/ROADMAP.md)
+
+<br>
+
+<img src="docs/assets/overview.png" alt="Ghost State overview: memory, library, history and quick start" width="880">
+
+</div>
+
+## Why
+
+Running models locally means a different tool, command and model folder for every engine. Each one
+guesses at memory on its own, so starting a second model can push a Mac into swap, and nothing tells
+you which of your 150 GB of downloads still matters. Ghost State puts all of it in one place and
+treats memory as the scarce resource it is on a Mac.
+
+## Download
+
+> **Status: early development.** A signed, notarized `.dmg` will be published on the
+> [Releases](https://github.com/SaturdaysinthePark/ghost-state/releases) page. Until then,
+> [build from source](#build-from-source) — it takes about a minute.
+
+## Features
+
+**Every model, found and understood**
+- Finds models in the Hugging Face cache, LM Studio, Ollama, ComfyUI, Ghost State's own folder and any folder you add.
+- Reads each model's own files (GGUF headers, `config.json`, `model_index.json`) to tell language
+  models from image pipelines, speech, embedding and draft models, and parts such as vision projectors.
+- Models split into several files are shown as one; copies of the same model in different
+  quantizations are grouped, so duplicates are easy to spot.
+
+**Start anything, on the right engine**
+- Only engines that can actually run a model are offered, with a reason when none can.
+- Files that belong with a model are used automatically: engram tables, vision projectors, and draft
+  models of the same family for faster generation (speculative decoding).
+- Engines that need a single file get a one-click **one-file copy**, joined natively and checked.
+- Switching models stops the previous one first, so two large models never fight for memory.
+
+**Memory you can trust**
+- Before starting, a **fit estimate** — weights, context and working memory against what is free —
+  warns when a model will push the Mac into swap.
+- Real per-engine memory, including memory-mapped weights that other tools miss.
+- **History** of free memory, swap, pressure and the running model's memory, kept for 7 days.
+- **Idle unloading** stops a model after a set time without requests.
+
+**Speed, measured properly**
+- Benchmarks report generation speed, time to first token and prompt speed separately.
+- Live tokens per second while a model works.
+
+**A real Mac app**
+- Dock window and menu bar panel; a background helper keeps models running when the window closes.
+- Notifications when long operations finish, open at login, and a local API for scripts.
+- Move to Trash with checks: never a running model, never outside the folders Ghost State scans.
+
+<div align="center">
+<img src="docs/assets/models.png" alt="Models library with kinds, sizes and engines" width="880">
+</div>
+
+## Engines
+
+| Engine | Runs | How Ghost State uses it |
+|---|---|---|
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | GGUF language models | Starts `llama-server`; adds engram, vision and draft files; live speed from its metrics |
+| [MLX](https://github.com/ml-explore/mlx-lm) | MLX model folders | Starts `mlx_lm.server` |
+| [Splash](https://github.com/incoai/splash) | GGUF and MLX, with DFlash2 drafts | Starts `splash serve` with memory and context limits |
+| [Ollama](https://ollama.com) | Models in Ollama's library | Uses your running server or starts one; loads and unloads models |
+| [LM Studio](https://lmstudio.ai) | Models in LM Studio's folder | Through its `lms` tool and local server |
+| [ComfyUI](https://www.comfy.org) | Image models | Starts ComfyUI with your model folders and opens it |
+
+Missing an engine? Ghost State shows how to get it and, for Homebrew and `uv` packages, installs it
+for you — only after you confirm. Nothing is ever installed silently.
+
+## Command line
+
+The app and the `ghoststate` command drive the same background helper, so they always agree.
+
+```bash
+ghoststate status                         # memory, engines, last activity
+ghoststate models                         # every model, grouped by kind, and which engines run it
+ghoststate fit Qwen3.6 --context 32768    # will it fit in memory right now?
+ghoststate start Qwen3.6 --engine llamacpp
+ghoststate bench llamacpp                 # generation speed, first token, prompt speed
+ghoststate history --hours 24             # memory, swap and speed over time
+ghoststate idle 30                        # stop models after 30 minutes without requests
+ghoststate join MODEL                     # one-file copy for engines that need it
+ghoststate trash MODEL                    # move a model to the Trash (asks for its name)
+ghoststate engines                        # what is installed, and how to install the rest
+```
+
+Run `ghoststate help` for everything.
+
+## Build from source
+
+Requires macOS 14 or later on Apple Silicon and Xcode 16 or later.
+
+```bash
+git clone https://github.com/SaturdaysinthePark/ghost-state.git
+cd ghost-state
+scripts/build-app.sh            # builds dist/Ghost State.app with the helper and CLI inside
+open "dist/Ghost State.app"
+```
+
+For development:
+
+```bash
+swift build                     # everything
+swift run GhostCoreChecks       # the checks (fake engines, no real models needed)
+swift run ghoststate status     # the CLI, starting the helper if needed
+```
+
+## How it works
+
+```
+Ghost State.app (SwiftUI)        ghoststate (CLI)
+        \                           /
+         \__ local API (127.0.0.1, token) __/
+                       |
+              ghoststated (background helper)
+                       |
+                 GhostCore (Swift library)
+  model registry · metadata readers · engine adapters · supervisor · jobs · history
+                       |
+  llama-server · mlx_lm.server · splash · ollama · lms · ComfyUI
+```
+
+- **The helper owns the engines.** Quitting the app never kills a running model, and a restarted
+  helper re-adopts the engines it started. It never touches processes it did not start.
+- **Engines run in their own process groups**, so stopping one also stops its helper processes.
+- **Failures are explained** with the engine's exit code and last log lines; hung starts time out and are cleaned up.
+
+## Privacy and security
+
+- Everything runs on your Mac. Ghost State sends no telemetry and needs no account.
+- The local API listens on `127.0.0.1` only, requires a random 256-bit token stored owner-only
+  (`~/Library/Application Support/GhostState`), and rejects requests not addressed to localhost.
+- Files Ghost State creates go to `~/.ghoststate/models`; it never writes into other apps' folders.
+- Deleting always means moving to the Trash, after checks.
+
+## Contributing
+
+Ideas, bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[roadmap](docs/ROADMAP.md).
+
+## License
+
+[Apache License 2.0](LICENSE). Ghost State is not affiliated with the engines it manages; their
+names belong to their owners.

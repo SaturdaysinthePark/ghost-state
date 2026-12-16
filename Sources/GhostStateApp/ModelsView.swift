@@ -1,0 +1,355 @@
+import GhostCore
+import SwiftUI
+
+/// Every model on disk: filter by kind, search, start, reveal or move to the Trash.
+struct ModelsView: View {
+    @Environment(AppModel.self) private var app
+    @State private var search = ""
+    @State private var kind: ModelKind? = nil
+    @State private var selection: ModelRecord.ID?
+    @State private var sortOrder = [KeyPathComparator(\ModelRecord.sizeBytes, order: .reverse)]
+    @State private var showInspector = false
+    @State private var pendingTrash: ModelRecord?
+
+    private var filtered: [ModelRecord] {
+        app.models
+            .filter { kind == nil || $0.kind == kind }
+            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
+            .sorted(using: sortOrder)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            kindFilter
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            Divider()
+            table
+        }
+        .navigationTitle("Models")
+        .searchable(text: $search, placement: .toolbar, prompt: "Search models")
+        .toolbar {
+            ToolbarItemGroup {
+                Button { Task { await app.refreshModels(force: true) } } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+                .disabled(app.loadingModels)
+                .help("Look for new or removed models")
+                Button { showInspector.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
+            }
+        }
+        .inspector(isPresented: $showInspector) {
+            Group {
+                if let id = selection, let m = app.models.first(where: { $0.id == id }) {
+                    ModelInspector(model: m, onTrash: { pendingTrash = m })
+                } else {
+                    EmptyState(title: "No model selected", systemImage: "cube.transparent",
+                               message: "Select a model to see its details and start it.")
+                }
+            }
+            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+        }
+        .onChange(of: selection) { if selection != nil { showInspector = true } }
+        .alert(item: $pendingTrash) { m in
+            Alert(title: Text("Move “\(m.name)” to the Trash?"),
+                  message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
+                  primaryButton: .destructive(Text("Move to Trash")) { app.trash(m) },
+                  secondaryButton: .cancel())
+        }
+    }
+
+    private var kindFilter: some View {
+        let counts = Dictionary(grouping: app.models, by: \.kind).mapValues(\.count)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                chip("All", count: app.models.count, selected: kind == nil) { kind = nil }
+                ForEach(ModelKind.allCases.filter { counts[$0] != nil }, id: \.self) { k in
+                    chip(k.label, symbol: k.symbol, count: counts[k] ?? 0, selected: kind == k) { kind = k }
+                }
+                Spacer()
+                if app.loadingModels { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    private func chip(_ title: String, symbol: String? = nil, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title)
+                Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(selected ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary.opacity(0.5)), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var table: some View {
+        Table(filtered, selection: $selection, sortOrder: $sortOrder) {
+            TableColumn("Name", value: \.name) { m in
+                HStack(spacing: 8) {
+                    Image(systemName: m.kind.symbol).foregroundStyle(m.kind.tint).frame(width: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(m.name).lineLimit(1).truncationMode(.middle)
+                        if !m.architecture.isEmpty {
+                            Text(m.architecture).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    if app.isRunning(m) { StatusPill(text: "Running", color: .green) }
+                }
+                .help(m.path)
+            }
+            .width(min: 200, ideal: 300)
+            TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
+                .width(min: 90, ideal: 110)
+            TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
+                .width(min: 60, ideal: 80)
+            TableColumn("Quant", value: \.quant) { m in Text(m.quant).monospaced() }
+                .width(min: 60, ideal: 80)
+            TableColumn("Size", value: \.sizeBytes) { m in Text(Fmt.bytes(m.sizeBytes)).monospacedDigit() }
+                .width(min: 60, ideal: 80)
+            TableColumn("Runs on") { m in
+                Text(m.engines.isEmpty ? "—" : m.engines.map(app.engineName).joined(separator: ", "))
+                    .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
+                    .lineLimit(1)
+            }
+            .width(min: 80, ideal: 120)
+        }
+        .contextMenu(forSelectionType: ModelRecord.ID.self) { ids in
+            if let id = ids.first, let m = app.models.first(where: { $0.id == id }) {
+                ForEach(m.engines, id: \.self) { e in
+                    Button("Start on \(app.engineName(e))") { app.start(m, on: e) }.disabled(app.isBusy)
+                }
+                if !m.engines.isEmpty { Divider() }
+                Button("Show in Finder") { app.reveal(m.path) }
+                Button("Copy Path") {
+                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.path, forType: .string)
+                }
+                if m.source.hasPrefix("https://") {
+                    Button("Open Model Page") { NSWorkspace.shared.open(URL(string: m.source)!) }
+                }
+                Divider()
+                Button("Move to Trash…", role: .destructive) { pendingTrash = m }.disabled(app.isRunning(m))
+            }
+        } primaryAction: { ids in
+            if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = m.engines.first, !app.isBusy {
+                app.start(m, on: e)
+            }
+        }
+        .overlay {
+            if filtered.isEmpty && !app.loadingModels {
+                EmptyState(title: search.isEmpty ? "No models" : "No matches", systemImage: "magnifyingglass",
+                           message: search.isEmpty ? "Add a folder with models in Settings." : "Try a different search or kind.")
+            }
+        }
+    }
+}
+
+extension ModelRecord {
+    /// Copies of this model in other formats or quantizations.
+    func siblings(in all: [ModelRecord]) -> [ModelRecord] { all.filter { $0.group == group && $0.id != id } }
+}
+
+struct ModelInspector: View {
+    @Environment(AppModel.self) private var app
+    let model: ModelRecord
+    let onTrash: () -> Void
+    @State private var engineID = ""
+    @State private var context = 16384
+    @State private var memoryLimit: Double = 0
+    @State private var vision = true
+    /// "" means the engine's default (none, or Splash's built-in DFlash2 draft).
+    @State private var draftID = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    KindBadge(kind: model.kind)
+                    Text(model.name).font(.title3.weight(.semibold)).textSelection(.enabled)
+                    Text([model.parameters, model.quant, Fmt.bytes(model.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .foregroundStyle(.secondary)
+                }
+
+                if !model.engines.isEmpty { startSection }
+                else if model.enginesAfterJoining.isEmpty {
+                    Label(whyNotRunnable, systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if !model.enginesAfterJoining.isEmpty { joinSection }
+                if !model.companions.isEmpty { companionsSection }
+
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    row("Format", model.format.rawValue.uppercased())
+                    if !model.architecture.isEmpty { row("Architecture", model.architecture) }
+                    if let c = model.contextLength { row("Context", "\(Fmt.tokens(c)) tokens") }
+                    row("Source", model.sourceKind == .huggingface ? "Hugging Face cache"
+                        : model.sourceKind == .lmstudio ? "LM Studio" : "Local folder")
+                }
+                .font(.callout)
+
+                let sibs = model.siblings(in: app.models)
+                if !sibs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Other copies").font(.headline)
+                        ForEach(sibs) { s in
+                            Text("\(s.name) · \(s.quant.isEmpty ? s.format.rawValue : s.quant) · \(Fmt.bytes(s.sizeBytes))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Keeping one copy frees \(Fmt.bytes(sibs.reduce(0) { $0 + $1.sizeBytes })) if you don’t need the others.")
+                            .font(.caption).foregroundStyle(.tertiary)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Location").font(.headline)
+                    Text(model.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack {
+                        Button("Show in Finder") { app.reveal(model.path) }
+                        if model.source.hasPrefix("https://"), let url = URL(string: model.source) {
+                            Link("Model page", destination: url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
+
+                Button("Move to Trash…", role: .destructive, action: onTrash)
+                    .disabled(app.isRunning(model))
+                    .help(app.isRunning(model) ? "Stop the model first" : "Move this model to the Trash")
+            }
+            .padding(16)
+        }
+        .onAppear(perform: reset)
+        .onChange(of: model.id) { reset() }
+    }
+
+    private var whyNotRunnable: String {
+        switch model.kind {
+        case .image: return "Image models run in ComfyUI. Install ComfyUI (Engines) to start this model."
+        case .speech: return "Speech models are listed so you can see and manage their disk use."
+        case .draft: return "A draft model speeds up a bigger model; it is not run on its own."
+        case .component: return "This file is used alongside a model, not on its own."
+        default: return "No installed engine can run this model."
+        }
+    }
+
+    private var startSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Engine", selection: $engineID) {
+                ForEach(model.engines, id: \.self) { Text(app.engineName($0)).tag($0) }
+            }
+            Picker("Context", selection: $context) {
+                ForEach([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }, id: \.self) {
+                    Text("\(Fmt.tokens($0)) tokens").tag($0)
+                }
+            }
+            if model.companions.visionProjector != nil {
+                Toggle("Image input (vision)", isOn: $vision)
+                    .help("Loads the vision projector so the model can read images. Uses a little more memory.")
+            }
+            let drafts = usableDrafts
+            if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
+                Picker("Speed-up draft", selection: $draftID) {
+                    Text(app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in (\(app.engineName(engineID)) picks)" : "None").tag("")
+                    ForEach(drafts) { d in Text("\(d.name) · \(Fmt.bytes(d.sizeBytes))").tag(d.id) }
+                }
+                .help("A small draft model of the same family predicts tokens that the big model then checks: same answers, often much faster.")
+            }
+            if engineID == "splash" {
+                HStack {
+                    Text("Memory limit")
+                    Slider(value: $memoryLimit, in: 0...Double(Int((app.state?.system.totalGB ?? 32).rounded())), step: 1)
+                    Text(memoryLimit == 0 ? "Auto" : "\(Int(memoryLimit)) GB").monospacedDigit().frame(width: 50, alignment: .trailing)
+                }
+            }
+            if !app.isRunning(model), let fit = app.fit(model, context: context, options: launchOptions) {
+                FitLine(fit: fit)
+            }
+            if app.isRunning(model) {
+                Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button {
+                    app.start(model, on: engineID, options: launchOptions)
+                } label: {
+                    Label("Start on \(app.engineName(engineID))", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(app.isBusy || engineID.isEmpty)
+                if let other = app.runningEngine, other.run?.modelID != model.id {
+                    Text("\(other.run?.modelName ?? other.name) will be stopped first to free memory.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .glassCard(cornerRadius: 14, padding: 12)
+    }
+
+    private var launchOptions: LaunchOptions {
+        LaunchOptions(contextTokens: context, memoryLimitGB: memoryLimit > 0 ? memoryLimit : nil,
+                      draftModelID: draftID.isEmpty ? nil : draftID,
+                      vision: model.companions.visionProjector == nil ? nil : vision)
+    }
+
+    /// Drafts that fit this model and that the chosen engine can use.
+    private var usableDrafts: [ModelRecord] {
+        guard let a = app.adapter(engineID) else { return [] }
+        return model.companions.draftIDs.compactMap(app.model(id:)).filter(a.acceptsDraft)
+    }
+
+    /// For models an engine could run once their parts are in one file (Splash and split models).
+    private var joinSection: some View {
+        let names = model.enginesAfterJoining.map(app.engineName).joined(separator: ", ")
+        let extra = model.companions.engram.map { Int64(Files.size(atPath: $0)) } ?? 0
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Run on \(names)", systemImage: "square.stack.3d.down.forward").font(.headline)
+            if let copy = model.joinedCopyPath {
+                Text("A one-file copy is ready: \((copy as NSString).lastPathComponent). Select it in the list to start it on \(names).")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Show copy in Finder") { app.reveal(copy) }.controlSize(.small)
+            } else if let job = app.runningJob(kind: "join", about: model) {
+                ProgressView(value: job.progress ?? 0) { Text("Making a one-file copy…") }
+            } else {
+                Text("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy (\(Fmt.bytes(model.sizeBytes + extra)) of disk space); the original stays as it is.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Make a one-file copy") { app.join(model) }
+                    .disabled(app.runningJobs.contains { $0.kind == "join" })
+            }
+        }
+        .glassCard(cornerRadius: 14, padding: 12)
+    }
+
+    private var companionsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Used with this model").font(.headline)
+            if let e = model.companions.engram {
+                Label((e as NSString).lastPathComponent, systemImage: "puzzlepiece").help("Engram table, added automatically")
+            }
+            if let v = model.companions.visionProjector {
+                Label((v as NSString).lastPathComponent, systemImage: "eye").help("Vision projector")
+            }
+            ForEach(model.companions.draftIDs.compactMap(app.model(id:))) { d in
+                Label(d.name, systemImage: "hare").help("Draft model that can speed this model up")
+            }
+        }
+        .font(.caption)
+        .lineLimit(1).truncationMode(.middle)
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        GridRow {
+            Text(k).foregroundStyle(.secondary)
+            Text(v).textSelection(.enabled)
+        }
+    }
+
+    private func reset() {
+        engineID = model.engines.first ?? ""
+        let fallback = model.contextLength.map { min($0, 16384) } ?? 16384
+        context = [4096, 8192, 16384, 32768, 65536, 131072].last { $0 <= fallback } ?? 4096
+        memoryLimit = 0
+        vision = true
+        draftID = ""
+    }
+}

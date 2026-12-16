@@ -1,0 +1,111 @@
+import Foundation
+
+/// Memory a model needs per token of context (its key/value cache), split by layer type:
+/// full-attention layers grow with the whole context, sliding-window layers stop at their window.
+public struct ContextMemory: Codable, Sendable, Hashable {
+    public var fullBytesPerToken: Int
+    public var slidingBytesPerToken: Int
+    public var slidingWindow: Int?
+
+    public init(fullBytesPerToken: Int, slidingBytesPerToken: Int = 0, slidingWindow: Int? = nil) {
+        self.fullBytesPerToken = fullBytesPerToken; self.slidingBytesPerToken = slidingBytesPerToken; self.slidingWindow = slidingWindow
+    }
+
+    /// Bytes for `tokens` of context, at 16 bits per value.
+    public func bytes(context tokens: Int) -> Int64 {
+        Int64(fullBytesPerToken) * Int64(tokens) + Int64(slidingBytesPerToken) * Int64(min(tokens, slidingWindow ?? tokens))
+    }
+
+    static func fromGGUF(_ kv: [String: GGUFHeader.Value], arch: String) -> ContextMemory? {
+        guard let layers = kv["\(arch).block_count"]?.intValue, layers > 0,
+              let kvHeads = kv["\(arch).attention.head_count_kv"]?.perLayer(layers), kvHeads.count == layers else { return nil }
+        let heads = kv["\(arch).attention.head_count"]?.perLayer(layers)?.first ?? 0
+        let width = kv["\(arch).embedding_length"]?.intValue ?? 0
+        let keyLength = kv["\(arch).attention.key_length"]?.intValue ?? (heads > 0 ? width / heads : 0)
+        let valueLength = kv["\(arch).attention.value_length"]?.intValue ?? keyLength
+        guard keyLength > 0 else { return nil }
+        // Hybrid models (Qwen3.5/4) use full attention only every Nth layer; the rest keep a fixed-size state.
+        let interval = kv["\(arch).full_attention_interval"]?.intValue ?? 1
+        let window = kv["\(arch).attention.sliding_window"]?.intValue
+        let pattern = window == nil ? nil : kv["\(arch).attention.sliding_window_pattern"]?.perLayer(layers)
+        var full = 0, sliding = 0
+        for l in 0..<layers where interval <= 1 || (l + 1) % interval == 0 {
+            let perToken = kvHeads[l] * (keyLength + valueLength) * 2
+            if let pattern, l < pattern.count, pattern[l] != 0 { sliding += perToken } else { full += perToken }
+        }
+        return ContextMemory(fullBytesPerToken: full, slidingBytesPerToken: sliding, slidingWindow: sliding > 0 ? window : nil)
+    }
+
+    static func fromConfig(_ c: [String: Any]) -> ContextMemory? {
+        guard let layers = c["num_hidden_layers"] as? Int, let heads = c["num_attention_heads"] as? Int, heads > 0 else { return nil }
+        let kvHeads = c["num_key_value_heads"] as? Int ?? heads
+        let headDim = c["head_dim"] as? Int ?? ((c["hidden_size"] as? Int ?? 0) / heads)
+        guard headDim > 0 else { return nil }
+        let perLayer = kvHeads * headDim * 2 * 2
+        if let types = c["layer_types"] as? [String], let window = c["sliding_window"] as? Int {
+            let slidingLayers = types.filter { $0.contains("sliding") }.count
+            return ContextMemory(fullBytesPerToken: (types.count - slidingLayers) * perLayer,
+                                 slidingBytesPerToken: slidingLayers * perLayer, slidingWindow: window)
+        }
+        return ContextMemory(fullBytesPerToken: layers * perLayer)
+    }
+}
+
+/// Will this model fit in memory right now? Weights + context + working overhead, compared with
+/// free memory plus what stopping the current model would free.
+public struct FitEstimate: Codable, Sendable, Hashable {
+    public enum Verdict: String, Codable, Sendable {
+        /// Fits with room to spare.
+        case fits
+        /// Fits only by compressing or swapping other apps' memory; it will run, perhaps slowly at first.
+        case tight
+        /// Needs more memory than this Mac can give it.
+        case tooBig
+    }
+    public var weightsBytes: Int64
+    public var contextBytes: Int64
+    public var overheadBytes: Int64
+    public var totalBytes: Int64
+    /// Free now, plus what stopping the running model frees.
+    public var budgetBytes: Int64
+    public var verdict: Verdict
+    /// Whether the context figure comes from the model's own layout (false: a rough guess).
+    public var contextKnown: Bool
+    public var message: String
+
+    public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
+                                draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64) -> FitEstimate {
+        // Per-layer embedding tables (engram) are read a row at a time: count a small share of them.
+        let sparseShare: (Int64) -> Int64 = { $0 / 20 }
+        var weights = model.sizeBytes - (model.sparseBytes ?? 0) + sparseShare(model.sparseBytes ?? 0)
+        if let e = model.companions.engram { weights += sparseShare(Files.size(atPath: e)) }
+        if options.vision ?? true, let v = model.companions.visionProjector { weights += Files.size(atPath: v) }
+        if let d = draft { weights += d.sizeBytes }
+        let context = model.contextMemory?.bytes(context: contextTokens)
+            ?? Int64(contextTokens) * 128 * 1024   // unknown layout: assume a dense 7–8B-class cache
+        let overhead = Int64(1 << 30) + weights / 50
+        var total = weights + context + overhead
+        // A memory cap (Splash streams weights from disk) bounds what the engine takes.
+        if let cap = options.memoryLimitGB, cap > 0 { total = min(total, Int64(cap * 1e9)) }
+        let budget = Int64(memory.availableBytes) + max(0, freedByStopping)
+        let ram = Int64(memory.totalBytes)
+        let verdict: Verdict
+        if total > ram * 85 / 100 { verdict = .tooBig }
+        else if total + (3 << 29) <= budget { verdict = .fits }               // 1.5 GB to spare
+        else if total <= budget + total / 4 { verdict = .tight }
+        else { verdict = .tooBig }
+        // Memory in the units Activity Monitor and About This Mac use (1 GB = 2^30 bytes).
+        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+        let need = "Needs about \(gb(total)) (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))"
+        let message: String
+        switch verdict {
+        case .fits: message = "\(need); \(gb(budget)) is free."
+        case .tight: message = "\(need) but only \(gb(budget)) is free: macOS will compress or swap other apps' memory, and the first answers may be slow. Closing apps or a shorter context helps."
+        case .tooBig: message = total > ram * 85 / 100
+            ? "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
+            : "\(need) but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
+        }
+        return FitEstimate(weightsBytes: weights, contextBytes: context, overheadBytes: overhead, totalBytes: total,
+                           budgetBytes: budget, verdict: verdict, contextKnown: model.contextMemory != nil, message: message)
+    }
+}

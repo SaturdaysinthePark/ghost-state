@@ -1,0 +1,209 @@
+import Foundation
+import Network
+
+public struct HTTPRequest: Sendable {
+    public var method: String
+    public var path: String
+    public var query: [String: String]
+    /// Header names are lower-cased.
+    public var headers: [String: String]
+    public var body: Data
+    /// Path segments, e.g. "/v1/engines/llamacpp/start" → ["v1", "engines", "llamacpp", "start"].
+    public var segments: [String] { path.split(separator: "/").map(String.init) }
+}
+
+public struct HTTPResponse: Sendable {
+    public enum Body: Sendable {
+        case data(Data)
+        /// Server-sent events: each element is written as one `data:` message until the stream ends
+        /// or the client disconnects.
+        case events(AsyncStream<String>)
+    }
+    public var status: Int
+    public var headers: [String: String]
+    public var body: Body
+
+    public init(status: Int, headers: [String: String] = [:], body: Body = .data(Data())) {
+        self.status = status; self.headers = headers; self.body = body
+    }
+
+    public static func json<T: Encodable>(_ value: T, status: Int = 200) -> HTTPResponse {
+        let data = (try? GhostJSON.encoder().encode(value)) ?? Data("null".utf8)
+        return HTTPResponse(status: status, headers: ["Content-Type": "application/json; charset=utf-8"], body: .data(data))
+    }
+
+    public static func error(_ status: Int, _ message: String) -> HTTPResponse {
+        json(["error": JSONValue.string(message)], status: status)
+    }
+}
+
+/// A small HTTP/1.1 server for localhost use: one request per connection (Connection: close),
+/// bounded header and body sizes, and server-sent events. Built on Network.framework, no dependencies.
+public final class HTTPServer: @unchecked Sendable {
+    public typealias Handler = @Sendable (HTTPRequest) async -> HTTPResponse
+
+    public static let maxHeaderBytes = 64 * 1024
+    public static let maxBodyBytes = 4 * 1024 * 1024
+
+    private let host: String
+    private let requestedPort: UInt16
+    private let handler: Handler
+    private let queue = DispatchQueue(label: "ghoststate.http")
+    private var listener: NWListener?
+    private let lock = NSLock()
+
+    public init(host: String = "127.0.0.1", port: UInt16, handler: @escaping Handler) {
+        self.host = host; self.requestedPort = port; self.handler = handler
+    }
+
+    /// Starts listening and returns the bound port (useful when `port` is 0).
+    @discardableResult
+    public func start(timeout: Double = 5) throws -> UInt16 {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: requestedPort) ?? .any)
+        let listener = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        let failure = LockedBox<Error?>(nil)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.signal()
+            case .failed(let e): failure.set(e); ready.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in self?.accept(conn) }
+        listener.start(queue: queue)
+        guard ready.wait(timeout: .now() + timeout) == .success else {
+            listener.cancel(); throw HTTPServerError.startTimedOut
+        }
+        if let e = failure.get() { listener.cancel(); throw e }
+        lock.withLock { self.listener = listener }
+        return listener.port?.rawValue ?? requestedPort
+    }
+
+    public func stop() {
+        lock.withLock { listener?.cancel(); listener = nil }
+    }
+
+    private func accept(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receive(conn, buffer: Data())
+    }
+
+    private func receive(_ conn: NWConnection, buffer: Data) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else { conn.cancel(); return }
+            var buf = buffer
+            if let data { buf.append(data) }
+            if error != nil { conn.cancel(); return }
+            switch HTTPServer.parse(buf) {
+            case .needMore:
+                if isComplete { conn.cancel(); return }
+                if buf.count > HTTPServer.maxHeaderBytes + HTTPServer.maxBodyBytes { self.reject(conn, 413); return }
+                self.receive(conn, buffer: buf)
+            case .invalid(let status):
+                self.reject(conn, status)
+            case .complete(let request):
+                let handler = self.handler
+                Task {
+                    let response = await handler(request)
+                    self.send(response, on: conn)
+                }
+            }
+        }
+    }
+
+    private func reject(_ conn: NWConnection, _ status: Int) {
+        send(.error(status, HTTPServer.reason(status)), on: conn)
+    }
+
+    private func send(_ response: HTTPResponse, on conn: NWConnection) {
+        var head = "HTTP/1.1 \(response.status) \(HTTPServer.reason(response.status))\r\n"
+        var headers = response.headers
+        headers["Connection"] = "close"
+        headers["Cache-Control"] = headers["Cache-Control"] ?? "no-store"
+        switch response.body {
+        case .data(let body):
+            headers["Content-Length"] = String(body.count)
+            for (k, v) in headers.sorted(by: { $0.key < $1.key }) { head += "\(k): \(v)\r\n" }
+            var out = Data((head + "\r\n").utf8)
+            out.append(body)
+            conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+        case .events(let stream):
+            headers["Content-Type"] = "text/event-stream"
+            headers["X-Accel-Buffering"] = "no"
+            for (k, v) in headers.sorted(by: { $0.key < $1.key }) { head += "\(k): \(v)\r\n" }
+            conn.send(content: Data((head + "\r\n").utf8), completion: .contentProcessed { _ in })
+            Task {
+                for await message in stream {
+                    let frame = message.split(separator: "\n", omittingEmptySubsequences: false)
+                        .map { "data: \($0)" }.joined(separator: "\n") + "\n\n"
+                    let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                        conn.send(content: Data(frame.utf8), completion: .contentProcessed { c.resume(returning: $0 == nil) })
+                    }
+                    if !ok || conn.state != .ready { break }
+                }
+                conn.cancel()
+            }
+        }
+    }
+
+    enum ParseResult { case needMore, invalid(Int), complete(HTTPRequest) }
+
+    static func parse(_ buf: Data) -> ParseResult {
+        guard let headerEnd = buf.range(of: Data("\r\n\r\n".utf8)) else {
+            return buf.count > maxHeaderBytes ? .invalid(431) : .needMore
+        }
+        guard let head = String(data: buf[..<headerEnd.lowerBound], encoding: .utf8) else { return .invalid(400) }
+        var lines = head.components(separatedBy: "\r\n")
+        let requestLine = lines.removeFirst().split(separator: " ")
+        guard requestLine.count == 3, requestLine[2].hasPrefix("HTTP/1.") else { return .invalid(400) }
+        var headers: [String: String] = [:]
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":") else { return .invalid(400) }
+            headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        if headers["transfer-encoding"] != nil { return .invalid(501) }
+        let length = Int(headers["content-length"] ?? "0") ?? -1
+        guard length >= 0 else { return .invalid(400) }
+        guard length <= maxBodyBytes else { return .invalid(413) }
+        let bodyStart = headerEnd.upperBound
+        guard buf.count - bodyStart >= length else { return .needMore }
+        let body = buf.subdata(in: bodyStart..<(bodyStart + length))
+
+        let target = String(requestLine[1])
+        let comps = URLComponents(string: target)
+        var query: [String: String] = [:]
+        for item in comps?.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        let path = comps?.percentEncodedPath.removingPercentEncoding ?? target
+        return .complete(HTTPRequest(method: String(requestLine[0]), path: path, query: query, headers: headers, body: body))
+    }
+
+    static func reason(_ status: Int) -> String {
+        switch status {
+        case 200: return "OK"; case 202: return "Accepted"; case 204: return "No Content"
+        case 400: return "Bad Request"; case 401: return "Unauthorized"; case 403: return "Forbidden"
+        case 404: return "Not Found"; case 405: return "Method Not Allowed"; case 409: return "Conflict"
+        case 413: return "Payload Too Large"; case 431: return "Request Header Fields Too Large"
+        case 500: return "Internal Server Error"; case 501: return "Not Implemented"; case 502: return "Bad Gateway"
+        case 503: return "Service Unavailable"
+        default: return "Status"
+        }
+    }
+}
+
+public enum HTTPServerError: Error, LocalizedError {
+    case startTimedOut
+    public var errorDescription: String? { "The server did not start in time" }
+}
+
+/// A tiny lock-protected box for passing values out of callbacks.
+public final class LockedBox<T>: @unchecked Sendable {
+    private var value: T
+    private let lock = NSLock()
+    public init(_ value: T) { self.value = value }
+    public func get() -> T { lock.withLock { value } }
+    public func set(_ v: T) { lock.withLock { value = v } }
+    public func update(_ body: (inout T) -> Void) { lock.withLock { body(&value) } }
+}

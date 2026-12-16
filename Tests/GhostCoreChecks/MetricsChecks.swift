@@ -1,0 +1,156 @@
+import Foundation
+import GhostCore
+
+/// A fake engine whose counters the check controls, to drive live speed and idle detection.
+struct CountingAdapter: EngineAdapter {
+    var base: FakeAdapter
+    let counters: LockedBox<LiveCounters?>
+    var id: String { base.id }
+    var displayName: String { base.displayName }
+    var defaultPort: Int { base.defaultPort }
+    var startupTimeout: Double { base.startupTimeout }
+    var healthPath: String { base.healthPath }
+    func detect() -> EngineInstall { base.detect() }
+    func compatibility(with model: ModelRecord) -> Compatibility { base.compatibility(with: model) }
+    func servedModelName(for model: ModelRecord) -> String { base.servedModelName(for: model) }
+    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        try base.launchSpec(for: model, port: port, options: options)
+    }
+    func liveCounters(port: Int) async -> LiveCounters? { counters.get() }
+}
+
+let GiB: UInt64 = 1 << 30
+
+func makeMetricsChecks() -> [Check] { [
+    ("context memory: hybrid, sliding-window and per-layer layouts", {
+        let dir = tempDir()
+        // Hybrid: 8 layers, full attention every 4th, 2 KV heads of 256+256.
+        writeTensorGGUF(dir + "/hybrid.gguf", arch: "qwen4", counts: [
+            ("qwen4.block_count", 8), ("qwen4.attention.head_count", 16), ("qwen4.attention.head_count_kv", 2),
+            ("qwen4.attention.key_length", 256), ("qwen4.attention.value_length", 256), ("qwen4.full_attention_interval", 4),
+        ], tensors: [("w", randomBytes(16, seed: 1))])
+        let h = Registry.scan(ScanRoots(localDirectories: [dir])).first { $0.name == "hybrid" }
+        expectEqual(h?.contextMemory, ContextMemory(fullBytesPerToken: 2 * 2 * 512 * 2))   // 2 layers × 2 heads × 512 × 2 bytes
+        expectEqual(h?.contextMemory?.bytes(context: 1000), 4096 * 1000)
+
+        // Per-layer head counts and a sliding window on every other layer.
+        var w = GGUFWriter(kvCount: 7)
+        w.kvString("general.architecture", "sw")
+        w.kvU32("sw.block_count", 4); w.kvU32("sw.attention.key_length", 128); w.kvU32("sw.attention.sliding_window", 1024)
+        w.str("sw.attention.head_count_kv"); w.u32(9); w.u32(4); w.u64(4); [8, 8, 4, 4].forEach { w.u32(UInt32($0)) }
+        w.str("sw.attention.head_count"); w.u32(9); w.u32(4); w.u64(4); [16, 16, 16, 16].forEach { w.u32(UInt32($0)) }
+        w.str("sw.attention.sliding_window_pattern"); w.u32(9); w.u32(7); w.u64(4); [1, 0, 1, 0].forEach { w.data.append(UInt8($0)) }
+        FileManager.default.createFile(atPath: dir + "/sw.gguf", contents: w.data)
+        let kv = GGUFHeader.read(path: dir + "/sw.gguf")
+        expectEqual(kv?["sw.attention.head_count_kv"], .intArray([8, 8, 4, 4]))
+        let s = Registry.scan(ScanRoots(localDirectories: [dir])).first { $0.name == "sw" }
+        // Layers 0 and 2 slide (8 and 4 heads), 1 and 3 are full (8 and 4 heads); 256 values × 2 bytes per head.
+        expectEqual(s?.contextMemory, ContextMemory(fullBytesPerToken: 12 * 512, slidingBytesPerToken: 12 * 512, slidingWindow: 1024))
+        let perToken: Int64 = 12 * 512
+        let expected: Int64 = perToken * 4096 + perToken * 1024
+        expectEqual(s?.contextMemory?.bytes(context: 4096), expected)
+    }),
+    ("fit: fits, tight and too big, counting what stopping frees", {
+        var m = fakeModel()
+        m.sizeBytes = 10 * Int64(GiB)
+        m.contextMemory = ContextMemory(fullBytesPerToken: 64 * 1024)          // 1 GiB at 16K
+        let roomy = MemoryInfo(totalBytes: 36 * GiB, availableBytes: 20 * GiB)
+        let f = FitEstimate.estimate(model: m, contextTokens: 16384, memory: roomy, freedByStopping: 0)
+        expectEqual(f.verdict, .fits)
+        expectEqual(f.contextBytes, Int64(GiB))
+        expect(f.contextKnown, "known layout")
+        let squeezed = MemoryInfo(totalBytes: 36 * GiB, availableBytes: 10 * GiB)
+        expectEqual(FitEstimate.estimate(model: m, contextTokens: 16384, memory: squeezed, freedByStopping: 0).verdict, .tight)
+        expectEqual(FitEstimate.estimate(model: m, contextTokens: 16384, memory: squeezed, freedByStopping: Int64(8 * GiB)).verdict, .fits)
+        let tiny = MemoryInfo(totalBytes: 36 * GiB, availableBytes: 4 * GiB)
+        expectEqual(FitEstimate.estimate(model: m, contextTokens: 16384, memory: tiny, freedByStopping: 0).verdict, .tooBig)
+        m.sizeBytes = 40 * Int64(GiB)
+        let huge = FitEstimate.estimate(model: m, contextTokens: 16384, memory: roomy, freedByStopping: Int64(30 * GiB))
+        expectEqual(huge.verdict, .tooBig)
+        expect(huge.message.contains("36 GB"), huge.message)
+        // Sparse embedding tables count lightly.
+        m.sizeBytes = 20 * Int64(GiB); m.sparseBytes = 10 * Int64(GiB)
+        let sparse = FitEstimate.estimate(model: m, contextTokens: 1024, memory: roomy, freedByStopping: 0)
+        expectEqual(sparse.weightsBytes, 10 * Int64(GiB) + Int64(GiB) / 2)
+    }),
+    ("history: samples are stored, averaged into buckets and pruned", {
+        let store = try HistoryStore(path: URL(fileURLWithPath: tempDir() + "/h.sqlite"), keepDays: 1)
+        let now = Date()
+        for i in 0..<100 {
+            try await store.record(HistorySample(time: now.addingTimeInterval(Double(i - 100) * 10), availableBytes: UInt64(i) * GiB,
+                                                 swapUsedBytes: UInt64(i % 10) * GiB, compressedBytes: 0, pressure: i == 50 ? 4 : 1,
+                                                 engineBytes: i < 50 ? nil : 5 * GiB, tokensPerSecond: i < 50 ? nil : 40, engineID: i < 50 ? nil : "fa"))
+        }
+        try await store.record(HistorySample(time: now.addingTimeInterval(-3 * 86_400), availableBytes: 1, swapUsedBytes: 0, compressedBytes: 0, pressure: 1))
+        expectEqual(try await store.count(), 101)
+        try await store.prune(now: now)
+        expectEqual(try await store.count(), 100)
+        let ten = try await store.samples(since: now.addingTimeInterval(-1001), until: now, points: 10)
+        expect(ten.count >= 10 && ten.count <= 11, "\(ten.count) buckets")
+        expect(ten.contains { $0.pressure == 4 }, "worst pressure kept")
+        expectEqual(ten.map(\.swapUsedBytes).max(), 9 * GiB)                 // the worst value survives averaging
+        expectEqual(ten.last?.tokensPerSecond, 40)
+        expectEqual(ten.first?.engineBytes, nil)
+    }),
+    ("activity: live speed from counters, and idle engines are found", {
+        let counters = LockedBox<LiveCounters?>(LiveCounters(generatedTokens: 0, promptTokens: 0, activeRequests: 0))
+        let a = CountingAdapter(base: FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()), counters: counters)
+        let mgr = makeManager([a])
+        _ = try await mgr.start(engineID: "fa", model: fakeModel())
+        let t0 = Date()
+        await mgr.sampleActivity(now: t0)
+        counters.set(LiveCounters(generatedTokens: 500, promptTokens: 100, activeRequests: 1))
+        await mgr.sampleActivity(now: t0.addingTimeInterval(10))
+        let busy = await mgr.states().first { $0.id == "fa" }
+        expectEqual(busy?.liveTokensPerSecond, 50)
+        expectEqual(busy?.reportsActivity, true)
+        let idleWhileBusy = await mgr.idleEngines(minutes: 1, now: t0.addingTimeInterval(30))
+        expect(idleWhileBusy.isEmpty, "busy is not idle")
+        counters.set(LiveCounters(generatedTokens: 500, promptTokens: 100, activeRequests: 0))
+        await mgr.sampleActivity(now: t0.addingTimeInterval(20))
+        expectEqual(await mgr.states().first { $0.id == "fa" }?.liveTokensPerSecond, 0)
+        let idleAt50 = await mgr.idleEngines(minutes: 1, now: t0.addingTimeInterval(60))
+        expect(idleAt50.isEmpty, "50 s is not a minute")
+        expectEqual(await mgr.idleEngines(minutes: 1, now: t0.addingTimeInterval(75)).map(\.engineID), ["fa"])
+        // Engines that report nothing are never treated as idle.
+        counters.set(nil)
+        await mgr.sampleActivity(now: t0.addingTimeInterval(80))
+        let idleUnknown = await mgr.idleEngines(minutes: 1, now: t0.addingTimeInterval(500))
+        expect(idleUnknown.isEmpty, "unknown is not idle")
+        _ = try await mgr.stop(engineID: "fa")
+    }),
+    ("engine memory: mapped weights are added to the footprint, copied ones are not", {
+        expectEqual(EngineMemory.total(working: 2 * GiB, weights: Int64(18 * GiB)), 20 * GiB)
+        expectEqual(EngineMemory.total(working: 19 * GiB, weights: Int64(18 * GiB)), 19 * GiB)
+        expectEqual(EngineMemory.total(working: nil, weights: Int64(18 * GiB)), 18 * GiB)
+        expectEqual(EngineMemory.total(working: 3 * GiB, weights: nil), 3 * GiB)
+        let m = fakeModel()
+        expectEqual(EngineMemory.weights(of: m, arguments: ["-m", m.path]), m.sizeBytes)
+    }),
+    ("prometheus text is parsed", {
+        let m = LiveCounters.prometheus("""
+            # HELP llamacpp:tokens_predicted_total Number of generation tokens processed.
+            llamacpp:tokens_predicted_total 1234
+            llamacpp:prompt_tokens_total{slot="0"} 99
+            llamacpp:requests_processing 1
+            """)
+        expectEqual(m["llamacpp:tokens_predicted_total"], 1234)
+        expectEqual(m["llamacpp:prompt_tokens_total"], 99)
+        expectEqual(m["llamacpp:requests_processing"], 1)
+    }),
+    ("api: settings and history", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        expectEqual(try await h.client.settings().idleUnloadMinutes, nil)
+        expectEqual(try await h.client.update(GhostSettings(idleUnloadMinutes: 30)).idleUnloadMinutes, 30)
+        expectEqual(GhostConfig.load(from: h.stateDir).idleUnloadMinutes, 30)
+        expectEqual(GhostConfig.load(from: h.stateDir).modelDirectories, GhostConfig.load(from: h.stateDir).modelDirectories)
+        do { _ = try await h.client.update(GhostSettings(idleUnloadMinutes: 99999)); expect(false, "accepted 99999") } catch {}
+        expectEqual(try await h.client.update(GhostSettings(idleUnloadMinutes: 0)).idleUnloadMinutes, nil)
+        await h.service.backgroundTick(tick: 1, interval: 5)
+        await h.service.backgroundTick(tick: 2, interval: 5)
+        let samples = try await h.client.history(hours: 1, points: 100)
+        expect(samples.count >= 1, "\(samples.count) samples")
+        expect((samples.last?.availableBytes ?? 0) > 0, "memory recorded")
+    }),
+] }

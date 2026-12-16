@@ -1,0 +1,376 @@
+import Darwin
+import Foundation
+import GhostCore
+
+// ghoststate: command line access to Ghost State.
+
+let usage = """
+ghoststate \(ghostStateVersion): local models and inference engines on this Mac
+
+ENGINES (through the background helper, started automatically)
+  ghoststate status                          Memory, engines and recent activity
+  ghoststate start MODEL [--engine ID] [--context N] [--memory GB] [--port N]
+                                             Start a model (MODEL: id, name or unique part of a name)
+  ghoststate stop ENGINE                     Stop an engine (llamacpp, splash, mlx, ollama, lmstudio, comfyui)
+  ghoststate engines                         Which engines are installed, and how to install the others
+  ghoststate install ENGINE                  Install a missing engine (Homebrew or uv; asks nothing else)
+  ghoststate bench ENGINE                    Measure generation speed of the running model
+  ghoststate logs ENGINE [-n LINES]          Recent output of an engine
+  ghoststate jobs                            Recent operations
+
+MODELS AND SYSTEM
+  ghoststate models [--json] [--refresh]     Models Ghost State can see, and which engines run them
+  ghoststate idle [MINUTES|off]              Stop models after this long without requests
+  ghoststate history [--hours N] [--json]    Memory, swap and speed over time
+  ghoststate fit MODEL [--context N] [--memory GB]  Will the model fit in memory right now?
+  ghoststate inspect FILE.gguf               Print a GGUF file's metadata
+  ghoststate join MODEL                      Join a model's separate parts into one file (for Splash)
+  ghoststate library [--json]                Disk use by model kind and free space per disk
+  ghoststate reveal MODEL                    Show a model in Finder
+  ghoststate trash MODEL [--yes]             Move a model to the Trash (asks you to type its name)
+  ghoststate dirs [add|remove PATH]          Extra folders scanned for models
+  ghoststate memory [--json]                 Unified memory, swap and pressure
+  ghoststate ps PATTERN [--json]             Processes whose command line matches a regular expression
+  ghoststate version
+"""
+
+func die(_ message: String, code: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data("ghoststate: \(message)\n".utf8)); exit(code)
+}
+func gb(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1e9) }
+func gib(_ v: Double) -> String { String(format: "%.1f GB", v) }
+func printJSON<T: Encodable>(_ value: T) {
+    print(String(decoding: (try? GhostJSON.encoder(pretty: true).encode(value)) ?? Data("null".utf8), as: UTF8.self))
+}
+func option(_ name: String, in args: [String]) -> String? {
+    guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+    return args[i + 1]
+}
+extension String {
+    func leftPad(_ n: Int) -> String { count >= n ? self : String(repeating: " ", count: n - count) + self }
+    func rightPad(_ n: Int) -> String { count >= n ? String(prefix(n)) : self + String(repeating: " ", count: n - count) }
+}
+
+let stateDir = GhostPaths.defaultStateDirectory
+func client() async -> GhostClient {
+    let helper = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        .deletingLastPathComponent().appendingPathComponent("ghoststated").path
+    do { return try await GhostClient.connect(stateDirectory: stateDir, launching: helper) }
+    catch { die(error.localizedDescription) }
+}
+
+func memoryLine(_ m: MemoryInfo) -> String {
+    let swapPct = m.swapTotalBytes > 0 ? Int(Double(m.swapUsedBytes) / Double(m.swapTotalBytes) * 100) : 0
+    return "Memory  \(gib(m.availableGB)) free of \(gib(m.totalGB)) · swap \(gib(m.swapUsedGB)) of \(gib(m.swapTotalGB)) (\(swapPct)%) · pressure \(m.pressure.rawValue)"
+}
+
+/// Waits for a job and prints its outcome. Exits non-zero on failure.
+func finish(_ job: JobRecord, with c: GhostClient) async {
+    let done: JobRecord
+    do { done = try await c.job(job.id, wait: true) } catch { die(error.localizedDescription) }
+    let secs = String(format: "%.1fs", done.elapsed())
+    if done.status == .failed { die("\(done.label) failed after \(secs):\n\(done.error ?? "unknown error")") }
+    print("✓ \(done.label) (\(secs))")
+    if let r = done.result {
+        if let stopped = r["stopped"], case .array(let names) = stopped, !names.isEmpty {
+            print("  Stopped \(names.compactMap(\.stringValue).joined(separator: ", ")) to free memory")
+        }
+        if let web = r["web_url"]?.stringValue {
+            print("  Open in your browser: \(web)")
+        } else if let run = r["run"], let port = run["port"]?.numberValue, let name = run["served_model_name"]?.stringValue {
+            print("  OpenAI-compatible API: http://127.0.0.1:\(Int(port))/v1   model name: \(name)")
+        }
+        if let tps = r["tokens_per_second"]?.numberValue, let toks = r["tokens"]?.numberValue {
+            print("  Generation: \(String(format: "%.1f", tps)) tokens/s (\(Int(toks)) tokens)")
+            if let ttft = r["time_to_first_token"]?.numberValue {
+                var line = "  First token after \(String(format: "%.2f", ttft)) s"
+                if let p = r["prompt_tokens_per_second"]?.numberValue, let n = r["prompt_tokens"]?.numberValue {
+                    line += " · prompt read at \(String(format: "%.0f", p)) tokens/s (\(Int(n)) tokens)"
+                }
+                print(line)
+            }
+        }
+    }
+}
+
+/// Finds one model by id, exact name or a unique part of its name; exits with a helpful message otherwise.
+func findModel(_ query: String, with c: GhostClient) async -> ModelRecord {
+    let models: [ModelRecord]
+    do { models = try await c.models() } catch { die(error.localizedDescription) }
+    var matches = models.filter { $0.id == query || $0.name == query }
+    if matches.isEmpty { matches = models.filter { $0.name.localizedCaseInsensitiveContains(query) } }
+    guard !matches.isEmpty else { die("no model matches “\(query)”. See `ghoststate models`.") }
+    // Prefer models that can run (on the requested engine, if one was named) over helper files.
+    if matches.count > 1 {
+        let engine = option("--engine", in: CommandLine.arguments)
+        let runnable = matches.filter { engine.map($0.engines.contains) ?? !$0.engines.isEmpty }
+        if !runnable.isEmpty { matches = runnable }
+    }
+    guard matches.count == 1 else {
+        die("“\(query)” matches \(matches.count) models:\n" + matches.map { "  \($0.name)  (id \($0.id))" }.joined(separator: "\n") + "\nUse the id or a longer name.")
+    }
+    return matches[0]
+}
+
+/// The fit estimate for starting `model` now, given what is running.
+func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, with c: GhostClient) async -> FitEstimate? {
+    guard let s = try? await c.state() else { return nil }
+    let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+    return FitEstimate.estimate(model: model, contextTokens: context, options: options, memory: s.system, freedByStopping: freed)
+}
+
+var args = Array(CommandLine.arguments.dropFirst())
+let json = args.contains("--json"); args.removeAll { $0 == "--json" }
+
+switch args.first {
+case "status":
+    let c = await client()
+    let s: ServiceState
+    do { s = try await c.state() } catch { die(error.localizedDescription) }
+    if json { printJSON(s); break }
+    print(memoryLine(s.system)); print("")
+    for e in s.engines {
+        var line = "\(e.name.rightPad(10)) \(e.installed ? e.status.rawValue : "not installed")"
+        if let r = e.run { line += " · \(r.modelName) · port \(r.port)" }
+        if let f = e.footprintBytes { line += " · \(gb(Int64(f))) in use" }
+        if e.status == .external { line += " · started outside Ghost State" }
+        print(line)
+        if let why = e.lastExit { print("           \(why)") }
+    }
+    if let j = s.jobs.first { print("\nLast: \(j.label) · \(j.status.rawValue)\(j.error.map { " · \($0.split(separator: "\n").first ?? "")" } ?? "")") }
+
+case "start":
+    guard args.count >= 2 else { die("which model? See `ghoststate models`.", code: 2) }
+    let c = await client()
+    let model = await findModel(args[1], with: c)
+    guard let engine = option("--engine", in: args) ?? model.engines.first else {
+        die("no installed engine can run \(model.name) (\(model.format.rawValue)).")
+    }
+    let options = LaunchOptions(port: option("--port", in: args).flatMap(Int.init),
+                                contextTokens: option("--context", in: args).flatMap(Int.init),
+                                memoryLimitGB: option("--memory", in: args).flatMap(Double.init))
+    if let f = await fit(model, context: options.contextTokens ?? 16384, options: options, with: c) {
+        print((f.verdict == .fits ? "Memory: " : "⚠︎ Memory: ") + f.message)
+    }
+    print("Starting \(model.name) on \(engine)… (large models can take a few minutes to load)")
+    do { await finish(try await c.start(engineID: engine, modelID: model.id, options: options), with: c) }
+    catch { die(error.localizedDescription) }
+
+case "stop", "bench":
+    guard args.count >= 2 else { die("which engine? llamacpp or splash", code: 2) }
+    let c = await client()
+    do {
+        let job = args[0] == "stop" ? try await c.stop(engineID: args[1]) : try await c.benchmark(engineID: args[1])
+        await finish(job, with: c)
+    } catch { die(error.localizedDescription) }
+
+case "engines":
+    let c = await client()
+    let s: ServiceState
+    do { s = try await c.state() } catch { die(error.localizedDescription) }
+    if json { printJSON(s.engines); break }
+    for e in s.engines {
+        var line = "\(e.id.rightPad(10)) \(e.name.rightPad(10)) "
+        if e.installed { line += e.executablePath ?? "installed" }
+        else if let r = e.install {
+            line += "not installed · " + (r.command.map { "ghoststate install \(e.id)  (runs: \($0.joined(separator: " ")))" } ?? "download: \(r.url)")
+        } else { line += "not installed" }
+        print(line)
+    }
+
+case "install":
+    guard args.count >= 2 else { die("which engine? See `ghoststate engines`.", code: 2) }
+    let c = await client()
+    print("Installing \(args[1])… (this can take a few minutes)")
+    do { await finish(try await c.install(engineID: args[1]), with: c) } catch { die(error.localizedDescription) }
+
+case "logs":
+    guard args.count >= 2 else { die("which engine? llamacpp or splash", code: 2) }
+    let c = await client()
+    do { print(try await c.logs(engineID: args[1], lines: Int(option("-n", in: args) ?? "60") ?? 60)) }
+    catch { die(error.localizedDescription) }
+
+case "jobs":
+    let c = await client()
+    let s: ServiceState
+    do { s = try await c.state() } catch { die(error.localizedDescription) }
+    if json { printJSON(s.jobs); break }
+    if s.jobs.isEmpty { print("No recent activity.") }
+    for j in s.jobs {
+        print("\(j.status.rawValue.rightPad(7)) \(String(format: "%6.1fs", j.elapsed()))  \(j.label)")
+        if let e = j.error { print("        \(e.split(separator: "\n").first ?? "")") }
+    }
+
+case "models":
+    let models: [ModelRecord]
+    if let c = await GhostClient.existingClient(stateDir) {
+        do { models = try await c.models(refresh: args.contains("--refresh")) } catch { die(error.localizedDescription) }
+    } else {
+        var roots = ScanRoots.defaults()
+        roots.localDirectories += GhostConfig.load(from: stateDir).modelDirectories.map { ($0 as NSString).expandingTildeInPath }
+        models = Registry.scan(roots)
+    }
+    if json { printJSON(models); break }
+    if models.isEmpty { print("No models found. Add a folder with `ghoststate dirs add PATH`."); break }
+    let width = min(52, models.map(\.name.count).max() ?? 10)
+    for kind in ModelKind.allCases {
+        let group = models.filter { $0.kind == kind }
+        guard !group.isEmpty else { continue }
+        print("\(kind.label.uppercased())  (\(group.count))")
+        for m in group {
+            let name = m.name.count > width ? String(m.name.prefix(width - 1)) + "…" : m.name.rightPad(width)
+            let details = [m.parameters, m.architecture].filter { !$0.isEmpty }.joined(separator: " · ")
+            print("  \(name)  \(gb(m.sizeBytes).leftPad(8))  \(m.format.rawValue.rightPad(11)) \(m.quant.rightPad(8)) \((m.engines.isEmpty ? "–" : m.engines.joined(separator: ",")).rightPad(26)) \(details)")
+        }
+    }
+    print("\(models.count) models, \(gb(models.reduce(0) { $0 + $1.sizeBytes })) total")
+
+case "library":
+    let c = await client()
+    let lib: LibrarySummary
+    do { lib = try await c.library() } catch { die(error.localizedDescription) }
+    if json { printJSON(lib); break }
+    print("\(lib.modelCount) models, \(gb(lib.totalBytes))")
+    for kind in ModelKind.allCases { if let b = lib.bytesByKind[kind.rawValue] { print("  \(kind.label.rightPad(10)) \(gb(b).leftPad(9))") } }
+    print("")
+    for v in lib.volumes {
+        print("\(v.name): \(gb(v.freeBytes)) free of \(gb(v.totalBytes)) · models use \(gb(v.modelBytes))")
+    }
+
+case "reveal":
+    guard args.count >= 2 else { die("which model?", code: 2) }
+    let model = await findModel(args[1], with: await client())
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = ["-R", model.path]
+    do { try p.run(); p.waitUntilExit() } catch { die(error.localizedDescription) }
+
+case "trash":
+    guard args.count >= 2 else { die("which model?", code: 2) }
+    let c = await client()
+    let model = await findModel(args[1], with: c)
+    let target = Library.trashTarget(for: model)
+    print("Move to the Trash: \(target)")
+    print("  \(model.name) · \(gb(model.sizeBytes)) · you can put it back from the Trash")
+    if !args.contains("--yes") {
+        print("Type the model name to confirm: ", terminator: "")
+        guard readLine(strippingNewline: true) == model.name else { die("not confirmed; nothing was moved") }
+    }
+    do {
+        let r = try await c.trash(modelID: model.id, confirmName: model.name)
+        print("✓ Moved to the Trash (\(gb(r.freedBytes)) freed once the Trash is emptied)")
+    } catch { die(error.localizedDescription) }
+
+case "fit":
+    guard args.count >= 2 else { die("which model?", code: 2) }
+    let c = await client()
+    let model = await findModel(args[1], with: c)
+    let context = option("--context", in: args).flatMap(Int.init) ?? 16384
+    let options = LaunchOptions(contextTokens: context, memoryLimitGB: option("--memory", in: args).flatMap(Double.init))
+    guard let f = await fit(model, context: context, options: options, with: c) else { die("could not read memory") }
+    if json { printJSON(f); break }
+    print("\(model.name) at \(context / 1024)K context: \(f.verdict.rawValue)")
+    print("  " + f.message)
+    if !f.contextKnown { print("  (context memory is a rough guess: the model's attention layout is unknown)") }
+
+case "idle":
+    let c = await client()
+    do {
+        if args.count >= 2 {
+            let minutes = args[1] == "off" ? 0 : Int(args[1]) ?? -1
+            guard minutes >= 0 else { die("give a number of minutes, or off", code: 2) }
+            _ = try await c.update(GhostSettings(idleUnloadMinutes: minutes))
+        }
+        let m = try await c.settings().idleUnloadMinutes
+        print(m.map { "Models are stopped after \($0) minutes without requests (llama.cpp reports its activity)." } ?? "Idle unloading is off.")
+    } catch { die(error.localizedDescription) }
+
+case "history":
+    let c = await client()
+    let hours = option("--hours", in: args).flatMap(Double.init) ?? 1
+    let samples: [HistorySample]
+    do { samples = try await c.history(hours: hours, points: 12) } catch { die(error.localizedDescription) }
+    if json { printJSON(samples); break }
+    if samples.isEmpty { print("No history yet: the helper records every 5 seconds."); break }
+    let fmt = DateFormatter(); fmt.dateFormat = hours > 24 ? "EEE HH:mm" : "HH:mm"
+    print("time     free      swap    pressure  engine     speed")
+    for s in samples {
+        let p = s.pressure >= 4 ? "critical" : s.pressure >= 2 ? "warning" : "normal"
+        let engine = s.engineBytes.map { gb(Int64($0)) } ?? "–"
+        let speed = s.tokensPerSecond.map { $0 > 0 ? String(format: "%.0f tok/s", $0) : "idle" } ?? ""
+        print("\(fmt.string(from: s.time).rightPad(8)) \(gb(Int64(s.availableBytes)).leftPad(8))  \(gb(Int64(s.swapUsedBytes)).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
+    }
+
+case "inspect":
+    guard args.count >= 2 else { die("which file?", code: 2) }
+    guard let kv = GGUFHeader.read(path: (args[1] as NSString).expandingTildeInPath) else { die("not a readable GGUF file") }
+    for key in kv.keys.sorted() {
+        let v: String
+        switch kv[key]! {
+        case .string(let s): v = s.count > 80 ? String(s.prefix(80)) + "…" : s
+        case .int(let i): v = "\(i)"
+        case .uint(let u): v = "\(u)"
+        case .float(let f): v = "\(f)"
+        case .bool(let b): v = "\(b)"
+        case .array(let n): v = "[\(n) items]"
+        case .intArray(let a): v = a.count <= 16 ? "\(a)" : "[\(a.count) values: \(a.prefix(8).map(String.init).joined(separator: ", "))…]"
+        }
+        print("\(key) = \(v)")
+    }
+
+case "join":
+    guard args.count >= 2 else { die("which model?", code: 2) }
+    let c = await client()
+    let model = await findModel(args[1], with: c)
+    let job: JobRecord
+    do { job = try await c.join(modelID: model.id) } catch { die(error.localizedDescription) }
+    print("Joining \(model.name) into one file (\(gb(model.sizeBytes + (model.companions.engram.map { Int64(Files.size(atPath: $0)) } ?? 0))))…")
+    while true {
+        guard let j = try? await c.job(job.id) else { break }
+        if j.status != .running { break }
+        if let p = j.progress { print(String(format: "\r  %3.0f%%", p * 100), terminator: ""); fflush(stdout) }
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+    print("")
+    await finish(job, with: c)
+    if let copy = (try? await c.models())?.first(where: { $0.id == model.id })?.joinedCopyPath { print("  \(copy)") }
+
+case "dirs":
+    var config = GhostConfig.load(from: stateDir)
+    if args.count >= 3, args[1] == "add" || args[1] == "remove" {
+        let path = URL(fileURLWithPath: (args[2] as NSString).expandingTildeInPath).standardizedFileURL.path
+        if args[1] == "add" {
+            guard Files.isDirectory(atPath: path) else { die("\(path) is not a folder") }
+            if !config.modelDirectories.contains(path) { config.modelDirectories.append(path) }
+        } else {
+            config.modelDirectories.removeAll { $0 == path }
+        }
+        do { try config.save(to: stateDir) } catch { die(error.localizedDescription) }
+    }
+    if config.modelDirectories.isEmpty { print("No extra folders. LM Studio and the Hugging Face cache are always scanned.") }
+    config.modelDirectories.forEach { print($0) }
+
+case "memory":
+    let m = SystemStats.memory()
+    if json { printJSON(m); break }
+    print(memoryLine(m))
+
+case "ps":
+    guard args.count >= 2 else { die("ps needs a pattern", code: 2) }
+    let pids = Set(Processes.pids(matching: args[1]))
+    let matches = Processes.all().filter { pids.contains($0.pid) }
+    if json { printJSON(matches); break }
+    for p in matches {
+        print("\(String(p.pid).leftPad(7))  \((Processes.footprint(p.pid).map { gb(Int64($0)) } ?? "?").leftPad(8))  \(p.commandLine.prefix(120))")
+    }
+    if matches.isEmpty { print("No matching processes.") }
+
+case "version", "--version", "-v":
+    print(ghostStateVersion)
+
+case nil, "help", "--help", "-h":
+    print(usage)
+
+default:
+    die("unknown command “\(args[0])”.\n\n\(usage)", code: 2)
+}

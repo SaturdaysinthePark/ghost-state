@@ -1,0 +1,458 @@
+import Foundation
+import Security
+
+public let ghostStateVersion = "0.1.0-dev"
+
+/// User settings, stored as config.json in the state directory.
+public struct GhostConfig: Codable, Sendable, Hashable {
+    public var modelDirectories: [String]
+    public var port: Int
+    public var overrides: [String: ModelOverride]
+    /// Stop a model after this many minutes without requests. Nil: never.
+    public var idleUnloadMinutes: Int?
+
+    public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
+                idleUnloadMinutes: Int? = nil) {
+        self.modelDirectories = modelDirectories; self.port = port; self.overrides = overrides
+        self.idleUnloadMinutes = idleUnloadMinutes
+    }
+
+    public static func load(from dir: URL) -> GhostConfig {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("config.json")),
+              let c = try? GhostJSON.decoder().decode(GhostConfig.self, from: data) else { return GhostConfig() }
+        return c
+    }
+
+    public func save(to dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(self), to: dir.appendingPathComponent("config.json"))
+    }
+}
+
+/// Where the helper keeps its state, token and logs.
+public enum GhostPaths {
+    public static var defaultStateDirectory: URL {
+        if let override = ProcessInfo.processInfo.environment["GHOSTSTATE_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("GhostState")
+    }
+
+    /// Ghost State's own model folder: one-file copies it makes and (later) models it downloads.
+    /// Next to ~/.ollama and ~/.lmstudio; $GHOSTSTATE_MODELS overrides it.
+    public static var modelsDirectory: String {
+        if let override = ProcessInfo.processInfo.environment["GHOSTSTATE_MODELS"], !override.isEmpty {
+            return (override as NSString).expandingTildeInPath
+        }
+        return NSHomeDirectory() + "/.ghoststate/models"
+    }
+}
+
+/// What a client needs to find and talk to the running helper (written to helper.json).
+public struct HelperInfo: Codable, Sendable, Hashable {
+    public var port: Int
+    public var pid: Int32
+    public var version: String
+    public init(port: Int, pid: Int32, version: String) { self.port = port; self.pid = pid; self.version = version }
+}
+
+/// Settings the app and CLI change through the API.
+public struct GhostSettings: Codable, Sendable, Hashable {
+    /// Minutes without requests before a model is stopped; nil or 0 turns it off.
+    public var idleUnloadMinutes: Int?
+    public init(idleUnloadMinutes: Int? = nil) { self.idleUnloadMinutes = idleUnloadMinutes }
+}
+
+public struct ServiceState: Codable, Sendable {
+    public var version: String
+    public var system: MemoryInfo
+    public var engines: [EngineState]
+    public var jobs: [JobRecord]
+}
+
+/// The helper's brain: owns the engines, jobs and model list, and answers the local API.
+/// Everything a client can do goes through `handle`, so the app, the CLI and scripts behave the same.
+public actor GhostService {
+    public let stateDirectory: URL
+    public let engines: EngineManager
+    public let jobs = JobManager(keep: 30)
+    private var config: GhostConfig
+    private var models: [ModelRecord] = []
+    private var modelsScannedAt: Date = .distantPast
+    private var benchmarks: [BenchmarkResult] = []
+    private let token: String
+    private var port: Int
+
+    public init(stateDirectory: URL, adapters: [any EngineAdapter] = EngineManager.standardAdapters(),
+                roots: ScanRoots? = nil, healthInterval: Double = 0.5,
+                trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash) throws {
+        self.stateDirectory = stateDirectory
+        self.trashMover = trash
+        try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        // The folder holds the access token and engine logs: owner only, even if it already existed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stateDirectory.path)
+        self.config = GhostConfig.load(from: stateDirectory)
+        self.port = config.port
+        self.token = try Self.loadOrCreateToken(in: stateDirectory)
+        self.engines = EngineManager(adapters: adapters, supervisor: Supervisor(stateDirectory: stateDirectory),
+                                     stateDirectory: stateDirectory, healthInterval: healthInterval)
+        self.rootsOverride = roots
+        self.history = try? HistoryStore(path: stateDirectory.appendingPathComponent("history.sqlite"))
+        if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("benchmarks.json")),
+           let saved = try? GhostJSON.decoder().decode([BenchmarkResult].self, from: data) { benchmarks = saved }
+    }
+
+    private let rootsOverride: ScanRoots?
+    /// Memory and speed history; nil if the database could not be opened (history is optional).
+    public let history: HistoryStore?
+    private var background: Task<Void, Never>?
+    private let trashMover: @Sendable (URL) throws -> URL?
+
+    public func configuredPort() -> Int { config.port }
+    public func setBoundPort(_ p: Int) { port = p }
+    public func authToken() -> String { token }
+
+    public func restore() async { await engines.restore() }
+
+    /// Starts the helper's background work: sampling activity and memory every `interval`
+    /// seconds into the history, and unloading models idle longer than the configured time.
+    public func startBackgroundWork(interval: Double = 5) {
+        guard background == nil else { return }
+        background = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                await self?.backgroundTick(tick: tick, interval: interval)
+                tick += 1
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1e9))
+            }
+        }
+    }
+
+    public func stopBackgroundWork() { background?.cancel(); background = nil }
+
+    public func backgroundTick(tick: Int, interval: Double) async {
+        await engines.sampleActivity()
+        let states = await engines.states()
+        let mem = SystemStats.memory()
+        let running = states.first { $0.run != nil }
+        let pressure: Int = switch mem.pressure { case .normal: 1; case .warning: 2; case .critical: 4; case .unknown: 0 }
+        try? await history?.record(HistorySample(time: Date(), availableBytes: mem.availableBytes, swapUsedBytes: mem.swapUsedBytes,
+                                                 compressedBytes: mem.compressedBytes, pressure: pressure,
+                                                 engineBytes: running?.footprintBytes, tokensPerSecond: running?.liveTokensPerSecond,
+                                                 engineID: running?.id))
+        let perMinute = max(1, Int(60 / interval))
+        if tick % (perMinute * 60) == 0 { try? await history?.prune() }
+        if tick % max(1, perMinute / 2) == 0 { await unloadIdle() }
+    }
+
+    /// Stops models that have had no requests for the configured number of minutes.
+    func unloadIdle() async {
+        config = GhostConfig.load(from: stateDirectory)
+        guard let minutes = config.idleUnloadMinutes, minutes > 0 else { return }
+        let engines = self.engines
+        for idle in await engines.idleEngines(minutes: minutes) {
+            let name = await engines.currentRuns().first { $0.engineID == idle.engineID }?.modelName ?? idle.engineID
+            _ = try? await jobs.submit(kind: "idle-stop", label: "Unloaded \(name) after \(minutes) min idle", group: "engine-control") {
+                try JSONValue.from(try await engines.stop(engineID: idle.engineID), ok: true)
+            }
+        }
+    }
+
+    public func historySamples(hours: Double, points: Int) async -> [HistorySample] {
+        (try? await history?.samples(since: Date().addingTimeInterval(-hours * 3600), points: points)) ?? []
+    }
+
+    public func settings() -> GhostSettings {
+        config = GhostConfig.load(from: stateDirectory)
+        return GhostSettings(idleUnloadMinutes: config.idleUnloadMinutes)
+    }
+
+    public func update(_ s: GhostSettings) throws -> GhostSettings {
+        config = GhostConfig.load(from: stateDirectory)
+        if let m = s.idleUnloadMinutes, m < 0 || m > 24 * 60 { throw EngineError.requestFailed("Idle time must be between 0 and 1440 minutes.") }
+        config.idleUnloadMinutes = (s.idleUnloadMinutes ?? 0) > 0 ? s.idleUnloadMinutes : nil
+        try config.save(to: stateDirectory)
+        return settings()
+    }
+
+    // MARK: - token
+
+    static func loadOrCreateToken(in dir: URL) throws -> String {
+        let url = dir.appendingPathComponent("token")
+        if let t = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), t.count >= 32 {
+            return t
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw EngineError.requestFailed("Could not create an access token")
+        }
+        let t = bytes.map { String(format: "%02x", $0) }.joined()
+        try Files.writeAtomically(Data(t.utf8), to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return t
+    }
+
+    /// Constant-time comparison so the token cannot be guessed byte by byte from response timings.
+    static func tokensMatch(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        return zip(x, y).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+
+    // MARK: - models
+
+    public func modelList(refresh: Bool = false) async -> [ModelRecord] {
+        if refresh || Date().timeIntervalSince(modelsScannedAt) > 60 || models.isEmpty {
+            config = GhostConfig.load(from: stateDirectory)   // pick up folders added with `ghoststate dirs add`
+            let roots = scanRoots()
+            let adapters = engines.adapters
+            models = Registry.scan(roots, overrides: config.overrides).map { m in
+                var m = m
+                if config.overrides[m.path]?.engines == nil {
+                    m.engines = adapters.filter { $0.compatibility(with: m).isCompatible }.map(\.id)
+                }
+                m.enginesAfterJoining = adapters.filter { $0.runsAfterJoining(m) }.map(\.id)
+                if !m.enginesAfterJoining.isEmpty, Files.isFile(atPath: joinedPath(for: m, in: roots)) {
+                    m.joinedCopyPath = joinedPath(for: m, in: roots)
+                }
+                return m
+            }
+            modelsScannedAt = Date()
+        }
+        return models
+    }
+
+    func scanRoots() -> ScanRoots {
+        var roots = rootsOverride ?? ScanRoots.defaults()
+        roots.localDirectories += config.modelDirectories.map { ($0 as NSString).expandingTildeInPath }
+        return roots
+    }
+
+    public func librarySummary() async -> LibrarySummary {
+        Library.summary(models: await modelList(), roots: scanRoots())
+    }
+
+    /// Moves a model to the Trash after the safety checks in `Library.moveToTrash`.
+    public func trash(modelID: String, confirmName: String) async throws -> TrashResult {
+        guard let model = await modelList(refresh: true).first(where: { $0.id == modelID }) else {
+            throw EngineError.unknownModel(modelID)
+        }
+        let running = await engines.states().compactMap { s in s.run.map { (path: $0.modelPath, engine: s.name) } }
+        let result = try Library.moveToTrash(model, confirmName: confirmName, roots: scanRoots(), running: running,
+                                           mover: trashMover)
+        _ = await modelList(refresh: true)
+        return result
+    }
+
+    public func state() async -> ServiceState {
+        ServiceState(version: ghostStateVersion, system: SystemStats.memory(),
+                     engines: await engines.states(), jobs: await jobs.snapshot())
+    }
+
+    // MARK: - API
+
+    public func handle(_ req: HTTPRequest) async -> HTTPResponse {
+        let seg = req.segments
+        guard seg.first == "v1" else { return .error(404, "Not found") }
+        if req.method == "GET", seg == ["v1", "health"] {
+            let body: JSONValue = ["ok": true, "version": .string(ghostStateVersion)]
+            return .json(body)
+        }
+        // Only requests addressed to this Mac's loopback (blocks DNS-rebinding from web pages).
+        let host = (req.headers["host"] ?? "").split(separator: ":").first.map(String.init) ?? ""
+        guard host == "127.0.0.1" || host == "localhost" else { return .error(403, "Requests must be addressed to 127.0.0.1") }
+        let presented = (req.headers["authorization"] ?? "").replacingOccurrences(of: "Bearer ", with: "")
+        guard Self.tokensMatch(presented, token) else { return .error(401, "Missing or wrong access token") }
+
+        switch (req.method, Array(seg.dropFirst())) {
+        case ("GET", ["state"]):
+            return .json(await state())
+        case ("GET", ["models"]):
+            return .json(["models": await modelList(refresh: req.query["refresh"] == "1")])
+        case ("GET", ["library"]):
+            return .json(await librarySummary())
+        case ("POST", let p) where p.count == 3 && p[0] == "models" && p[2] == "trash":
+            guard let b = try? GhostJSON.decoder().decode(TrashBody.self, from: req.body) else {
+                return .error(400, "Expected {\"confirm_name\": \"<model name>\"}")
+            }
+            do {
+                return .json(try await trash(modelID: p[1], confirmName: b.confirmName))
+            } catch let e as LibraryError {
+                switch e {
+                case .inUse: return .error(409, e.localizedDescription)
+                case .confirmationMismatch: return .error(400, e.localizedDescription)
+                case .outsideLibrary: return .error(403, e.localizedDescription)
+                case .missing: return .error(404, e.localizedDescription)
+                case .trashFailed: return .error(500, e.localizedDescription)
+                }
+            } catch {
+                return .error(404, error.localizedDescription)
+            }
+        case ("POST", let p) where p.count == 3 && p[0] == "models" && p[2] == "join":
+            return await joinModel(id: p[1])
+        case ("GET", ["history"]):
+            let hours = min(24 * 7, max(0.05, Double(req.query["hours"] ?? "1") ?? 1))
+            let points = min(2000, max(10, Int(req.query["points"] ?? "300") ?? 300))
+            return .json(["samples": await historySamples(hours: hours, points: points)])
+        case ("GET", ["settings"]):
+            return .json(settings())
+        case ("PUT", ["settings"]):
+            guard let s = try? GhostJSON.decoder().decode(GhostSettings.self, from: req.body) else {
+                return .error(400, "Expected {\"idle_unload_minutes\": N}")
+            }
+            do { return .json(try update(s)) } catch { return .error(400, error.localizedDescription) }
+        case ("GET", ["benchmarks"]):
+            return .json(["benchmarks": benchmarks])
+        case ("GET", ["jobs"]):
+            return .json(["jobs": await jobs.snapshot()])
+        case ("GET", let p) where p.count == 2 && p[0] == "jobs":
+            let job = req.query["wait"] == "1" ? await jobs.wait(for: p[1]) : await jobs.get(p[1])
+            return job.map { .json($0) } ?? .error(404, "Unknown job")
+        case ("GET", let p) where p.count == 3 && p[0] == "engines" && p[2] == "logs":
+            guard await engines.adapter(p[1]) != nil else { return .error(404, "Unknown engine") }
+            let lines = min(2000, max(1, Int(req.query["lines"] ?? "200") ?? 200))
+            let log = await engines.logs(engineID: p[1], lines: lines)
+            return .json(["log": log])
+        case ("POST", let p) where p.count == 3 && p[0] == "engines":
+            return await engineAction(engineID: p[1], action: p[2], body: req.body)
+        case ("GET", ["events"]):
+            return .init(status: 200, body: .events(eventStream()))
+        default:
+            return .error(404, "Not found")
+        }
+    }
+
+    /// Where the one-file copy of a model goes: Ghost State's own models folder, never another app's.
+    nonisolated func joinedPath(for model: ModelRecord, in roots: ScanRoots) -> String {
+        let dir = roots.ghostStateModels ?? GhostPaths.modelsDirectory
+        let name = model.parts.isEmpty ? model.name + "-merged" : model.name
+        return dir + "/" + name.replacingOccurrences(of: "/", with: "--") + ".gguf"
+    }
+
+    /// Joins a model's parts (engram table or shards) into one file, as a job with progress.
+    private func joinModel(id: String) async -> HTTPResponse {
+        guard let model = await modelList().first(where: { $0.id == id }) else { return .error(404, "Unknown model") }
+        let inputs = (model.companions.engram.map { [$0] } ?? []) + model.parts
+        guard model.format == .gguf, !inputs.isEmpty else {
+            return .error(409, "\(model.name) is already a single file.")
+        }
+        let output = joinedPath(for: model, in: scanRoots())
+        if FileManager.default.fileExists(atPath: output) { return .error(409, "A joined copy already exists: \(output)") }
+        let plan: GGUFMerge.Plan
+        do { plan = try GGUFMerge.plan(main: model.path, parts: inputs, output: output) }
+        catch { return .error(409, error.localizedDescription) }
+        do {
+            let job = try await jobs.submit(kind: "join", label: "Make one-file copy of \(model.name)", group: "library") { [weak self] report in
+                let result = try await Task.detached(priority: .utility) {
+                    try GGUFMerge.merge(main: model.path, parts: inputs, output: output, progress: report)
+                }.value
+                _ = await self?.modelList(refresh: true)
+                var v = try JSONValue.from(result, ok: true)
+                if case .object(var o) = v { o["planned_bytes"] = .number(Double(plan.outputBytes)); v = .object(o) }
+                return v
+            }
+            return .json(job, status: 202)
+        } catch {
+            return .error(409, "Another library operation is already in progress")
+        }
+    }
+
+    private struct TrashBody: Decodable { var confirmName: String }
+    private struct StartBody: Decodable { var modelId: String; var options: LaunchOptions? }
+
+    private func engineAction(engineID: String, action: String, body: Data) async -> HTTPResponse {
+        guard let adapter = await engines.adapter(engineID) else { return .error(404, "Unknown engine") }
+        let engines = self.engines
+        do {
+            let job: JobRecord
+            switch action {
+            case "start":
+                guard let b = try? GhostJSON.decoder().decode(StartBody.self, from: body) else {
+                    return .error(400, "Expected {\"model_id\": \"…\"}")
+                }
+                var found = await modelList().first(where: { $0.id == b.modelId })
+                if found == nil { found = await modelList(refresh: true).first(where: { $0.id == b.modelId }) }
+                guard let model = found else {
+                    return .error(404, EngineError.unknownModel(b.modelId).localizedDescription)
+                }
+                if case .incompatible(let why) = adapter.compatibility(with: model) { return .error(409, why) }
+                var options = b.options ?? LaunchOptions()
+                if let draftID = options.draftModelID {
+                    let all = await modelList()
+                    guard model.companions.draftIDs.contains(draftID), let draft = all.first(where: { $0.id == draftID }),
+                          adapter.acceptsDraft(draft) else {
+                        return .error(409, "That draft model does not fit \(model.name) on \(adapter.displayName).")
+                    }
+                    options.draftModelPath = draft.path
+                }
+                let launch = options
+                job = try await jobs.submit(kind: "start", label: "Start \(model.name) on \(adapter.displayName)", group: "engine-control") {
+                    let outcome = try await engines.start(engineID: engineID, model: model, options: launch)
+                    return try JSONValue.from(outcome, ok: true)
+                }
+            case "stop":
+                job = try await jobs.submit(kind: "stop", label: "Stop \(adapter.displayName)", group: "engine-control") {
+                    try JSONValue.from(try await engines.stop(engineID: engineID), ok: true)
+                }
+            case "benchmark":
+                job = try await jobs.submit(kind: "benchmark", label: "Benchmark \(adapter.displayName)", group: "bench") { [weak self] in
+                    let result = try await engines.benchmark(engineID: engineID)
+                    await self?.record(result)
+                    return try JSONValue.from(result, ok: true)
+                }
+            case "install":
+                guard adapter.install?.command != nil else {
+                    return .error(409, "\(adapter.displayName) is installed from its website: \(adapter.install?.url ?? "")")
+                }
+                job = try await jobs.submit(kind: "install", label: "Install \(adapter.displayName)", group: "install") { [weak self] in
+                    let path = try await engines.install(engineID: engineID)
+                    _ = await self?.modelList(refresh: true)   // newly runnable models
+                    return ["ok": true, "executable_path": .string(path)]
+                }
+            default:
+                return .error(404, "Unknown action")
+            }
+            return .json(job, status: 202)
+        } catch let busy as JobGroupBusy {
+            let what = busy.group == "bench" ? "benchmark" : busy.group == "install" ? "install" : "start or stop"
+            return .error(409, "Another \(what) is already in progress")
+        } catch {
+            return .error(500, error.localizedDescription)
+        }
+    }
+
+    private func record(_ result: BenchmarkResult) {
+        benchmarks.append(result)
+        if benchmarks.count > 500 { benchmarks.removeFirst(benchmarks.count - 500) }
+        if let data = try? GhostJSON.encoder().encode(benchmarks) {
+            try? Files.writeAtomically(data, to: stateDirectory.appendingPathComponent("benchmarks.json"))
+        }
+    }
+
+    /// The full state immediately, then every 2 seconds, as JSON server-sent events.
+    nonisolated func eventStream(interval: Double = 2) -> AsyncStream<String> {
+        AsyncStream { continuation in
+            let task = Task { [weak self] in
+                while !Task.isCancelled, let self {
+                    let state = await self.state()
+                    if let data = try? GhostJSON.encoder().encode(state) {
+                        if case .terminated = continuation.yield(String(decoding: data, as: UTF8.self)) { break }
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(interval * 1e9))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+extension JSONValue {
+    /// Converts an Encodable value to JSON, optionally adding "ok".
+    static func from<T: Encodable>(_ value: T, ok: Bool? = nil) throws -> JSONValue {
+        var v = try GhostJSON.decoder().decode(JSONValue.self, from: GhostJSON.encoder().encode(value))
+        if let ok, case .object(var o) = v { o["ok"] = .bool(ok); v = .object(o) }
+        return v
+    }
+}

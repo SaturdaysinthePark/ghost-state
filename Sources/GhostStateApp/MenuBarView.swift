@@ -1,0 +1,114 @@
+import GhostCore
+import SwiftUI
+
+/// The menu bar panel: memory at a glance, the running model, and quick starts.
+struct MenuBarView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Ghost State").font(.headline)
+                Spacer()
+                if app.isBusy { ProgressView().controlSize(.small) }
+            }
+
+            if let s = app.state {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Memory").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Fmt.gb(s.system.availableGB)) free of \(Int(s.system.totalGB.rounded())) GB").monospacedDigit()
+                    }
+                    MemoryBar(memory: s.system, height: 8)
+                    if s.system.swapUsedGB > 0.5 || s.system.pressure != .normal {
+                        Text("Swap \(Fmt.gb(s.system.swapUsedGB)) · pressure \(s.system.pressure.label.lowercased())")
+                            .font(.caption).foregroundStyle(s.system.pressure.color)
+                    }
+                }
+                .font(.callout)
+
+                Divider()
+
+                if let e = app.runningEngine, let run = e.run {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
+                            Text(e.name).foregroundStyle(.secondary)
+                        }
+                        Text(run.modelName).font(.callout.weight(.medium)).lineLimit(2)
+                        HStack(spacing: 6) {
+                            Text("127.0.0.1:\(run.port)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            CopyButton(text: "http://127.0.0.1:\(run.port)/v1")
+                            Spacer()
+                            if let b = app.latestBenchmark(engineID: e.id, modelID: run.modelID) {
+                                Text(Fmt.tps(b.tokensPerSecond)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack {
+                            if let web = e.webURL, let url = URL(string: web) {
+                                Link("Open \(e.name)", destination: url)
+                            } else {
+                                Button("Benchmark") { app.benchmark(e.id) }.disabled(e.status != .running || app.isBusy)
+                            }
+                            Spacer()
+                            Button("Stop", role: .destructive) { app.stop(e.id) }.disabled(e.status == .stopping)
+                        }
+                        .controlSize(.small)
+                    }
+                } else {
+                    Text("No model running").foregroundStyle(.secondary).font(.callout)
+                    ForEach(app.textModels.prefix(5)) { m in
+                        HStack {
+                            Text(m.name).lineLimit(1).truncationMode(.middle).font(.callout)
+                            Spacer()
+                            StartButton(model: m).controlSize(.small)
+                        }
+                    }
+                }
+
+                if let failed = s.jobs.first, failed.status == .failed, Date().timeIntervalSince(failed.finished ?? .distantPast) < 300 {
+                    Label(failed.error.map { String($0.split(separator: "\n").first ?? "") } ?? failed.label,
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.red).lineLimit(3)
+                }
+            } else {
+                ConnectionCard()
+            }
+
+            Divider()
+            HStack {
+                Button("Open Ghost State") {
+                    openWindow(id: "main")
+                    NSApp.activate()
+                }
+                Spacer()
+                Menu {
+                    Button("Quit, keep models running") { NSApp.terminate(nil) }
+                    Button("Stop models and quit") {
+                        Task { await app.stopAll(); NSApp.terminate(nil) }
+                    }
+                } label: {
+                    Text("Quit")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+}
+
+/// The menu bar icon: a filled glyph while a model is loaded.
+struct MenuBarIcon: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        let running = app.runningEngine != nil
+        Image(systemName: running ? "brain.head.profile.fill" : "brain.head.profile")
+            .symbolEffect(.pulse, isActive: app.isBusy)
+            .accessibilityLabel(running ? "Ghost State: model running" : "Ghost State")
+    }
+}

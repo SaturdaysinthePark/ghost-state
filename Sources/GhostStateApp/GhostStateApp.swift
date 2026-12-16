@@ -1,0 +1,127 @@
+import AppKit
+import GhostCore
+import SwiftUI
+
+@main
+struct GhostStateApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var app = AppModel()
+
+    var body: some Scene {
+        Window("Ghost State", id: "main") {
+            MainView()
+                .environment(app)
+                .frame(minWidth: 900, minHeight: 560)
+                .onAppear { app.start() }
+        }
+        .defaultSize(width: 1180, height: 760)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
+                    .keyboardShortcut("r")
+            }
+        }
+
+        MenuBarExtra {
+            MenuBarView().environment(app).onAppear { app.start() }
+        } label: {
+            MenuBarIcon().environment(app)
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView().environment(app)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // `swift run` builds are plain executables: make them behave like an app with a Dock icon.
+        let show = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
+        MainActor.assumeIsolated {
+            applyDockPolicy(show)
+            if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
+                Snapshotter.run(into: CommandLine.arguments[i + 1])
+            }
+        }
+    }
+    /// The menu bar keeps working with the window closed, and models keep running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+enum SidebarItem: String, CaseIterable, Identifiable {
+    case overview, models, engines, activity
+    /// The item itself, so List rows carry the same type as the selection binding
+    /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
+    var id: SidebarItem { self }
+    var title: String { rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .overview: return "gauge.with.dots.needle.67percent"
+        case .models: return "shippingbox"
+        case .engines: return "gearshape.2"
+        case .activity: return "clock.arrow.circlepath"
+        }
+    }
+}
+
+struct MainView: View {
+    @Environment(AppModel.self) private var app
+    @State private var section: SidebarItem?
+    init(initial: SidebarItem = .overview) { _section = State(initialValue: initial) }
+
+    var body: some View {
+        NavigationSplitView {
+            List(SidebarItem.allCases, selection: $section) { s in
+                Label(s.title, systemImage: s.symbol)
+                    .badge(badge(for: s))
+            }
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
+            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
+        } detail: {
+            switch section ?? .overview {
+            case .overview: OverviewView()
+            case .models: ModelsView()
+            case .engines: EnginesView()
+            case .activity: ActivityView()
+            }
+        }
+        .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
+            Button("OK") { app.alert = nil }
+        } message: {
+            Text(app.alert ?? "")
+        }
+    }
+
+    private func badge(for s: SidebarItem) -> Int {
+        switch s {
+        case .models: return app.models.count
+        case .activity: return app.runningJobs.count
+        default: return 0
+        }
+    }
+}
+
+/// Bottom of the sidebar: is the helper connected, and what is loaded.
+struct SidebarStatus: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch app.connection {
+            case .connected:
+                if let e = app.runningEngine, let run = e.run {
+                    StatusPill(text: e.name, color: e.status.color, pulsing: e.status != .running)
+                    Text(run.modelName).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                } else {
+                    StatusPill(text: "Ready", color: .green)
+                }
+            case .connecting:
+                StatusPill(text: "Connecting", color: .orange, pulsing: true)
+            case .failed:
+                StatusPill(text: "Helper unreachable", color: .red, pulsing: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

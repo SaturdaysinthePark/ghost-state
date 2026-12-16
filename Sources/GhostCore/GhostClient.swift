@@ -1,0 +1,180 @@
+import Darwin
+import Foundation
+
+public enum GhostClientError: Error, LocalizedError, Sendable {
+    case helperNotRunning(String)
+    case api(status: Int, message: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .helperNotRunning(let detail): return "The Ghost State helper is not running. \(detail)"
+        case .api(_, let message): return message
+        }
+    }
+}
+
+/// Talks to the running helper over the local API. Used by the CLI and the app.
+public struct GhostClient: Sendable {
+    public let baseURL: URL
+    let token: String
+
+    public init(baseURL: URL, token: String) { self.baseURL = baseURL; self.token = token }
+
+    /// Connects to the helper for `stateDirectory`, launching `helperExecutable` in the background if needed.
+    public static func connect(stateDirectory: URL = GhostPaths.defaultStateDirectory,
+                               launching helperExecutable: String? = nil) async throws -> GhostClient {
+        if let c = await existing(stateDirectory) { return c }
+        guard let exe = helperExecutable, access(exe, X_OK) == 0 else {
+            throw GhostClientError.helperNotRunning("Start it with: ghoststated")
+        }
+        try launchDetached(exe, arguments: ["--state-dir", stateDirectory.path],
+                           log: stateDirectory.appendingPathComponent("helper.log").path)
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let c = await existing(stateDirectory) { return c }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        throw GhostClientError.helperNotRunning("It did not start; see \(stateDirectory.appendingPathComponent("helper.log").path)")
+    }
+
+    /// The running helper, without launching one.
+    public static func existingClient(_ dir: URL = GhostPaths.defaultStateDirectory) async -> GhostClient? { await existing(dir) }
+
+    static func existing(_ dir: URL) async -> GhostClient? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("helper.json")),
+              let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data),
+              let token = try? String(contentsOf: dir.appendingPathComponent("token"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              Processes.isAlive(info.pid),
+              let url = URL(string: "http://127.0.0.1:\(info.port)/v1") else { return nil }
+        let client = GhostClient(baseURL: url, token: token)
+        return await HTTPClient.isHealthy(url.appendingPathComponent("health")) ? client : nil
+    }
+
+    /// Starts a program in its own session so it outlives the terminal that launched it.
+    static func launchDetached(_ exe: String, arguments: [String], log: String) throws {
+        try FileManager.default.createDirectory(atPath: (log as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        var attr: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attr); defer { posix_spawnattr_destroy(&attr) }
+        var all = sigset_t(), none = sigset_t(); sigfillset(&all); sigemptyset(&none)
+        posix_spawnattr_setsigdefault(&attr, &all); posix_spawnattr_setsigmask(&attr, &none)
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        var fa: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fa); defer { posix_spawn_file_actions_destroy(&fa) }
+        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0)
+        posix_spawn_file_actions_addopen(&fa, 1, log, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        posix_spawn_file_actions_adddup2(&fa, 1, 2)
+        let argv = ([exe] + arguments).map { strdup($0) } + [nil]
+        let envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, exe, &fa, &attr, argv, envp)
+        guard rc == 0 else { throw SupervisorError.spawnFailed("ghoststated", rc) }
+    }
+
+    // MARK: - calls
+
+    func call<T: Decodable>(_ path: String, method: String = "GET", body: JSONValue? = nil, timeout: Double = 15, as: T.Type) async throws -> T {
+        let url = URL(string: baseURL.absoluteString + path)!
+        let resp = try await HTTPClient.request(url, method: method, json: body, headers: ["Authorization": "Bearer \(token)"], timeout: timeout)
+        guard (200..<300).contains(resp.status) else {
+            throw GhostClientError.api(status: resp.status, message: resp.json?["error"]?.stringValue ?? "HTTP \(resp.status)")
+        }
+        return try GhostJSON.decoder().decode(T.self, from: resp.body)
+    }
+
+    private struct ModelsBody: Decodable { var models: [ModelRecord] }
+    private struct LogBody: Decodable { var log: String }
+    private struct BenchBody: Decodable { var benchmarks: [BenchmarkResult] }
+
+    public func state() async throws -> ServiceState { try await call("/state", as: ServiceState.self) }
+    public func models(refresh: Bool = false) async throws -> [ModelRecord] {
+        try await call(refresh ? "/models?refresh=1" : "/models", timeout: 120, as: ModelsBody.self).models
+    }
+    public func benchmarks() async throws -> [BenchmarkResult] { try await call("/benchmarks", as: BenchBody.self).benchmarks }
+    public func library() async throws -> LibrarySummary { try await call("/library", timeout: 120, as: LibrarySummary.self) }
+
+    /// Moves a model to the Trash. `confirmName` must be the model's exact name.
+    public func trash(modelID: String, confirmName: String) async throws -> TrashResult {
+        try await call("/models/\(modelID)/trash", method: "POST", body: ["confirm_name": .string(confirmName)],
+                       timeout: 120, as: TrashResult.self)
+    }
+
+    public func start(engineID: String, modelID: String, options: LaunchOptions = LaunchOptions()) async throws -> JobRecord {
+        let opts = try JSONValue.from(options)
+        return try await call("/engines/\(engineID)/start", method: "POST", body: ["model_id": .string(modelID), "options": opts], as: JobRecord.self)
+    }
+    public func stop(engineID: String) async throws -> JobRecord {
+        try await call("/engines/\(engineID)/stop", method: "POST", as: JobRecord.self)
+    }
+    private struct HistoryBody: Decodable { var samples: [HistorySample] }
+    public func history(hours: Double = 1, points: Int = 300) async throws -> [HistorySample] {
+        try await call("/history?hours=\(hours)&points=\(points)", as: HistoryBody.self).samples
+    }
+    public func settings() async throws -> GhostSettings { try await call("/settings", as: GhostSettings.self) }
+    public func update(_ settings: GhostSettings) async throws -> GhostSettings {
+        try await call("/settings", method: "PUT", body: try JSONValue.from(settings), as: GhostSettings.self)
+    }
+
+    /// Joins a model's separate parts into one GGUF file (runs as a job with progress).
+    public func join(modelID: String) async throws -> JobRecord {
+        try await call("/models/\(modelID)/join", method: "POST", as: JobRecord.self)
+    }
+
+    /// Installs a missing engine with its Homebrew or uv recipe (runs as a job).
+    public func install(engineID: String) async throws -> JobRecord {
+        try await call("/engines/\(engineID)/install", method: "POST", as: JobRecord.self)
+    }
+    public func benchmark(engineID: String) async throws -> JobRecord {
+        try await call("/engines/\(engineID)/benchmark", method: "POST", as: JobRecord.self)
+    }
+    /// The job, waiting for it to finish when `wait` is true.
+    public func job(_ id: String, wait: Bool = false) async throws -> JobRecord {
+        try await call("/jobs/\(id)" + (wait ? "?wait=1" : ""), timeout: wait ? 1200 : 15, as: JobRecord.self)
+    }
+    public func logs(engineID: String, lines: Int = 200) async throws -> String {
+        try await call("/engines/\(engineID)/logs?lines=\(lines)", as: LogBody.self).log
+    }
+
+    /// Live state from the helper: one value straight away, then one every couple of seconds.
+    /// The stream ends (with an error) when the helper goes away; callers reconnect.
+    public func events() -> AsyncThrowingStream<ServiceState, Error> {
+        let url = URL(string: baseURL.absoluteString + "/events")!
+        let token = self.token
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 30          // no event for 30 s means the helper is stuck
+                config.timeoutIntervalForResource = 7 * 86_400
+                config.connectionProxyDictionary = [:]
+                let session = URLSession(configuration: config)
+                defer { session.invalidateAndCancel() }
+                do {
+                    let (bytes, resp) = try await session.bytes(for: req)
+                    let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard status == 200 else { throw GhostClientError.api(status: status, message: "Live updates refused (HTTP \(status))") }
+                    let decoder = GhostJSON.decoder()
+                    var data = ""
+                    for try await line in bytes.lines {
+                        if line.hasPrefix("data: ") {
+                            data += line.dropFirst(6)
+                            // The helper sends each event as one data line; decode as soon as it is complete.
+                            if let state = try? decoder.decode(ServiceState.self, from: Data(data.utf8)) {
+                                continuation.yield(state); data = ""
+                            }
+                        } else if line.isEmpty {
+                            data = ""
+                        }
+                    }
+                    continuation.finish(throwing: GhostClientError.helperNotRunning("The connection closed."))
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}

@@ -1,0 +1,125 @@
+import Darwin
+import Foundation
+import GhostCore
+
+/// A helper service with fake engines, served on a random port, plus a client for it.
+struct ServiceHarness {
+    let service: GhostService
+    let server: HTTPServer
+    let client: GhostClient
+    let port: Int
+    let modelsDir: String
+    let stateDir: URL
+
+    static func make(adapters: [any EngineAdapter],
+                     trash: @escaping @Sendable (URL) throws -> URL? = { _ in throw CocoaError(.featureUnsupported) }) async throws -> ServiceHarness {
+        let dir = URL(fileURLWithPath: tempDir())
+        let models = tempDir()
+        writeFile(models + "/Tiny-Q4_K_M.gguf", bytes: 1000)
+        writeFile(models + "/Other-Q8_0.gguf", bytes: 2000)
+        let hf = tempDir()
+        writeFile(hf + "/models--o--Pic/snapshots/s1/model.safetensors", bytes: 10)
+        let service = try GhostService(stateDirectory: dir, adapters: adapters,
+                                       roots: ScanRoots(localDirectories: [models], huggingFaceCache: hf, ghostStateModels: tempDir()),
+                                       healthInterval: 0.1,
+                                       trash: trash)
+        let server = HTTPServer(port: 0) { await service.handle($0) }
+        let port = Int(try server.start())
+        let token = await service.authToken()
+        return ServiceHarness(service: service, server: server,
+                              client: GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: token),
+                              port: port, modelsDir: models, stateDir: dir)
+    }
+
+    func raw(_ path: String, method: String = "GET", headers: [String: String] = [:]) async throws -> HTTPClient.Response {
+        try await HTTPClient.request(URL(string: "http://127.0.0.1:\(port)/v1\(path)")!, method: method, headers: headers)
+    }
+}
+
+func makeServiceChecks() -> [Check] { [
+    ("api: health is open, everything else needs the token and a loopback Host", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        expectEqual(try await h.raw("/health").status, 200)
+        expectEqual(try await h.raw("/state").status, 401)
+        expectEqual(try await h.raw("/state", headers: ["Authorization": "Bearer wrong"]).status, 401)
+        let token = await h.service.authToken()
+        expectEqual(try await h.raw("/state", headers: ["Authorization": "Bearer \(token)", "Host": "evil.example.com"]).status, 403)
+        expectEqual(try await h.raw("/state", headers: ["Authorization": "Bearer \(token)"]).status, 200)
+        expectEqual(try await h.raw("/nope", headers: ["Authorization": "Bearer \(token)"]).status, 404)
+        let perms = try FileManager.default.attributesOfItem(atPath: h.stateDir.appendingPathComponent("token").path)[.posixPermissions] as? Int
+        expectEqual(perms, 0o600)
+        expect(token.count == 64, "256-bit token")
+    }),
+
+    ("api: models list shows which engines can run each model", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let models = try await h.client.models()
+        expectEqual(models.count, 3)
+        expectEqual(models.first { $0.name == "Tiny-Q4_K_M" }?.engines, ["fa"])
+        expectEqual(models.first { $0.name == "o/Pic" }?.engines, [])
+    }),
+
+    ("api: start, benchmark and stop through the client, as jobs", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: ["--ready-after", "0.3", "--tokens", "200"])])
+        defer { h.server.stop() }
+        let tiny = try await h.client.models().first { $0.name == "Tiny-Q4_K_M" }!
+        let job = try await h.client.start(engineID: "fa", modelID: tiny.id)
+        expectEqual(job.status, .running)
+        let done = try await h.client.job(job.id, wait: true)
+        expectEqual(done.status, .done)
+        expectEqual(done.result?["run"]?["served_model_name"]?.stringValue, "fake/Tiny-Q4_K_M")
+        let st = try await h.client.state()
+        expectEqual(st.engines.first?.status, .running)
+        expect(st.jobs.contains { $0.id == job.id }, "job listed in state")
+
+        let bench = try await h.client.job(try await h.client.benchmark(engineID: "fa").id, wait: true)
+        expectEqual(bench.result?["tokens"]?.numberValue, 200)
+        let saved = try await h.client.benchmarks()
+        expectEqual(saved.count, 1)
+        expectEqual(saved.first?.modelID, tiny.id)
+
+        let stopped = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
+        expectEqual(stopped.status, .done)
+        expectEqual(try await h.client.state().engines.first?.status, .stopped)
+    }),
+
+    ("api: bad requests get clear errors, and starts never overlap", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: ["--ready-after", "1.5"])])
+        defer { h.server.stop() }
+        let models = try await h.client.models()
+        let tiny = models.first { $0.name == "Tiny-Q4_K_M" }!, pic = models.first { $0.name == "o/Pic" }!
+        func status(_ op: () async throws -> JobRecord) async -> Int {
+            do { _ = try await op(); return 202 } catch GhostClientError.api(let s, _) { return s } catch { return -1 }
+        }
+        expectEqual(await status { try await h.client.start(engineID: "fa", modelID: pic.id) }, 409)
+        expectEqual(await status { try await h.client.start(engineID: "fa", modelID: "no-such-model") }, 404)
+        expectEqual(await status { try await h.client.start(engineID: "nope", modelID: tiny.id) }, 404)
+        let first = try await h.client.start(engineID: "fa", modelID: tiny.id)
+        expectEqual(await status { try await h.client.start(engineID: "fa", modelID: tiny.id) }, 409)
+        _ = try await h.client.job(first.id, wait: true)
+        let failedStop = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
+        expectEqual(failedStop.status, .done)
+        let second = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
+        expectEqual(second.status, .failed)
+        expect(second.error?.contains("not running") == true, second.error ?? "")
+    }),
+
+    ("api: live events stream the full state", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let token = await h.service.authToken()
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(h.port)/v1/events")!)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+        expectEqual((resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type"), "text/event-stream")
+        var first: ServiceState?
+        for try await line in bytes.lines where line.hasPrefix("data: ") {
+            first = try GhostJSON.decoder().decode(ServiceState.self, from: Data(line.dropFirst(6).utf8))
+            break
+        }
+        expectEqual(first?.engines.first?.id, "fa")
+        expect((first?.system.totalBytes ?? 0) > 0, "memory included")
+    }),
+] }

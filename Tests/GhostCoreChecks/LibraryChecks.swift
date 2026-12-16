@@ -1,0 +1,225 @@
+import Foundation
+import GhostCore
+
+/// Builds a small GGUF file: header, the given key/values, no tensors.
+struct GGUFWriter {
+    var data = Data()
+    init(kvCount: Int, version: UInt32 = 3) {
+        data.append(contentsOf: Array("GGUF".utf8)); u32(version); u64(0); u64(UInt64(kvCount))
+    }
+    mutating func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func u64(_ v: UInt64) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func i32(_ v: Int32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    mutating func str(_ s: String) { u64(UInt64(s.utf8.count)); data.append(contentsOf: Array(s.utf8)) }
+    mutating func kvString(_ k: String, _ v: String) { str(k); u32(8); str(v) }
+    mutating func kvU32(_ k: String, _ v: UInt32) { str(k); u32(4); u32(v) }
+    mutating func kvI32(_ k: String, _ v: Int32) { str(k); u32(5); i32(v) }
+    mutating func kvStringArray(_ k: String, _ items: [String]) {
+        str(k); u32(9); u32(8); u64(UInt64(items.count)); for i in items { str(i) }
+    }
+    mutating func kvU32Array(_ k: String, count: Int) {
+        str(k); u32(9); u32(4); u64(UInt64(count)); for i in 0..<count { u32(UInt32(i)) }
+    }
+}
+
+func writeGGUF(_ path: String, arch: String = "llama", extra: (inout GGUFWriter) -> Int = { _ in 0 }) {
+    var w = GGUFWriter(kvCount: 0)
+    var body = GGUFWriter(kvCount: 0); body.data = Data()
+    body.kvString("general.architecture", arch)
+    body.kvU32("\(arch).context_length", 32768)
+    body.kvU32("\(arch).block_count", 40)
+    body.kvStringArray("tokenizer.ggml.tokens", (0..<5000).map { "tok\($0)" })
+    body.kvU32Array("tokenizer.ggml.token_type", count: 5000)
+    body.kvI32("\(arch).signed_thing", -7)
+    let more = extra(&body)
+    w = GGUFWriter(kvCount: 6 + more)
+    w.data.append(body.data)
+    try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: path, contents: w.data + Data(repeating: 0, count: 64))
+}
+
+func writeJSON(_ path: String, _ object: [String: Any]) {
+    try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: path, contents: try! JSONSerialization.data(withJSONObject: object))
+}
+
+/// A Trash stand-in inside a temp folder, so checks never touch the real Trash.
+func fakeTrash() -> (dir: String, mover: @Sendable (URL) throws -> URL?) {
+    let dir = tempDir()
+    return (dir, { url in
+        let dest = URL(fileURLWithPath: dir).appendingPathComponent(url.lastPathComponent)
+        try FileManager.default.moveItem(at: url, to: dest)
+        return dest
+    })
+}
+
+func makeLibraryChecks() -> [Check] { [
+    ("gguf: header keys are read; big arrays are skipped; negative ints survive", {
+        let dir = tempDir()
+        writeGGUF(dir + "/m.gguf", arch: "qwen4moe") { w in w.kvString("general.size_label", "35B-A3B"); return 1 }
+        let kv = GGUFHeader.read(path: dir + "/m.gguf")
+        expectEqual(kv?["general.architecture"]?.stringValue, "qwen4moe")
+        expectEqual(kv?["qwen4moe.context_length"]?.intValue, 32768)
+        expectEqual(kv?["qwen4moe.block_count"]?.intValue, 40)
+        expectEqual(kv?["qwen4moe.signed_thing"]?.intValue, -7)
+        expectEqual(kv?["tokenizer.ggml.tokens"], .array(count: 5000))
+        expectEqual(kv?["general.size_label"]?.stringValue, "35B-A3B")
+    }),
+    ("gguf: non-GGUF, truncated and absurd files are rejected, not crashed on", {
+        let dir = tempDir()
+        writeFile(dir + "/junk.gguf", bytes: 100)
+        expect(GGUFHeader.read(path: dir + "/junk.gguf") == nil, "junk")
+        writeGGUF(dir + "/ok.gguf")
+        let full = FileManager.default.contents(atPath: dir + "/ok.gguf")!
+        FileManager.default.createFile(atPath: dir + "/cut.gguf", contents: full.prefix(200))
+        expect(GGUFHeader.read(path: dir + "/cut.gguf") == nil, "truncated")
+        var w = GGUFWriter(kvCount: 1); w.str("k"); w.u32(8); w.u64(UInt64.max)   // string claiming 16 EB
+        FileManager.default.createFile(atPath: dir + "/huge.gguf", contents: w.data)
+        expect(GGUFHeader.read(path: dir + "/huge.gguf") == nil, "absurd length")
+        expect(GGUFHeader.read(path: dir + "/missing.gguf") == nil, "missing")
+        // A size limit stops reading early.
+        expect(GGUFHeader.read(path: dir + "/ok.gguf", limit: 1000) == nil, "limit")
+    }),
+    ("inspect: folders are classified by their config files", {
+        let hf = tempDir()
+        func snap(_ repo: String) -> String { hf + "/models--o--\(repo)/snapshots/r1" }
+        writeJSON(snap("Ideo-4.6-fp8") + "/model_index.json", ["_class_name": "IdeoPipeline"])
+        writeFile(snap("Ideo-4.6-fp8") + "/transformer/x.safetensors", bytes: 10)
+        writeJSON(snap("Ideo-4.6-MLX-5bit") + "/model_index.json", ["_class_name": "IdeoPipeline"])
+        writeFile(snap("Ideo-4.6-MLX-5bit") + "/transformer/x.safetensors", bytes: 10)
+        writeJSON(snap("Chat-8B-4bit") + "/config.json", ["architectures": ["LlamaForCausalLM"], "model_type": "llama",
+                                                          "max_position_embeddings": 131072, "num_hidden_layers": 32])
+        writeFile(snap("Chat-8B-4bit") + "/model.safetensors", bytes: 10)
+        writeJSON(snap("whisper-small") + "/config.json", ["alignment_heads": [[1, 2]]])
+        writeFile(snap("whisper-small") + "/model.bin", bytes: 10)
+        writeJSON(snap("Big-DFlash") + "/config.json", ["model_type": "qwen3", "draft_vocab_size": 10])
+        writeFile(snap("Big-DFlash") + "/model.safetensors", bytes: 10)
+        let models = Registry.scan(ScanRoots(huggingFaceCache: hf))
+        func m(_ n: String) -> ModelRecord? { models.first { $0.name == "o/\(n)" } }
+        expectEqual(m("Ideo-4.6-fp8")?.kind, .image)
+        expectEqual(m("Ideo-4.6-fp8")?.architecture, "IdeoPipeline")
+        expectEqual(m("Ideo-4.6-fp8")?.engines, ["comfyui"])
+        expectEqual(m("Chat-8B-4bit")?.kind, .text)
+        expectEqual(m("Chat-8B-4bit")?.contextLength, 131072)
+        expectEqual(m("Chat-8B-4bit")?.parameters, "8B")
+        expectEqual(m("whisper-small")?.kind, .speech)
+        expectEqual(m("whisper-small")?.engines, [])
+        expectEqual(m("Big-DFlash")?.kind, .draft)
+        // Two quantizations of one model share a group.
+        expectEqual(m("Ideo-4.6-fp8")?.group, m("Ideo-4.6-MLX-5bit")?.group)
+        expectEqual(m("Ideo-4.6-fp8")?.group, "ideo-4.6")
+    }),
+    ("inspect: GGUF files, companions and names", {
+        let dir = tempDir()
+        writeGGUF(dir + "/Qwen4-35B-A3B-Q4_K_M.gguf", arch: "qwen4moe")
+        writeGGUF(dir + "/mmproj-Thing-F16.gguf", arch: "clip")
+        writeGGUF(dir + "/Embed-Q8_0.gguf", arch: "nomic-bert")
+        writeFile(dir + "/engram/Qwen4-engram-IQ4_NL.gguf_file", bytes: 100)
+        let models = Registry.scan(ScanRoots(localDirectories: [dir]))
+        func m(_ prefix: String) -> ModelRecord? { models.first { $0.name.hasPrefix(prefix) } }
+        expectEqual(m("Qwen4")?.kind, .text)
+        expectEqual(m("Qwen4")?.parameters, "35B-A3B")
+        expectEqual(m("Qwen4")?.contextLength, 32768)
+        expectEqual(m("mmproj")?.kind, .component)
+        expectEqual(m("Embed")?.kind, .embedding)
+        expectEqual(m("Qwen4-engram")?.kind, .component)
+        expectEqual(m("Qwen4-engram")?.engines, [])
+        // Language-model engines refuse anything that is not a text model, with a reason.
+        if case .incompatible(let why) = LlamaCppAdapter().compatibility(with: m("Embed")!) {
+            expect(why.contains("embedding"), why)
+        } else { expect(false, "embedding should be refused") }
+        expectEqual(ModelInspector.baseName("Qwen4-35B-A3B-Fable-Q4_K_M-merged"), "qwen4-35b-a3b-fable")
+        expectEqual(ModelInspector.baseName("o/Model-7B-Instruct-GGUF"), "model-7b-instruct")
+    }),
+    ("inspect: a user override can correct the kind", {
+        let hf = tempDir()
+        let snap = hf + "/models--o--Mystery/snapshots/r1"
+        writeFile(snap + "/model.safetensors", bytes: 10)
+        let models = Registry.scan(ScanRoots(huggingFaceCache: hf), overrides: [snap: ModelOverride(kind: .image)])
+        expectEqual(models.first?.kind, .image)
+        expectEqual(models.first?.engines, ["comfyui"])
+    }),
+    ("trash: Hugging Face models go as a whole repo folder; checks run first", {
+        let hf = tempDir()
+        let repo = hf + "/models--o--Pic"
+        writeFile(repo + "/blobs/abc", bytes: 500)
+        writeFile(repo + "/snapshots/r1/model.safetensors", bytes: 10)
+        let roots = ScanRoots(huggingFaceCache: hf)
+        let model = Registry.scan(roots)[0]
+        expectEqual(Library.trashTarget(for: model), repo)
+        let (trashDir, mover) = fakeTrash()
+
+        expectThrowsLibrary(.confirmationMismatch) {
+            try Library.moveToTrash(model, confirmName: "o/pic", roots: roots, running: [], mover: mover)
+        }
+        expectThrowsLibrary(.inUse(engine: "Splash")) {
+            try Library.moveToTrash(model, confirmName: "o/Pic", roots: roots, running: [(model.path, "Splash")], mover: mover)
+        }
+        expect(FileManager.default.fileExists(atPath: repo), "untouched after refusals")
+        let r = try Library.moveToTrash(model, confirmName: "o/Pic", roots: roots, running: [], mover: mover)
+        expect(!FileManager.default.fileExists(atPath: repo), "repo folder gone")
+        expect(FileManager.default.fileExists(atPath: trashDir + "/models--o--Pic/blobs/abc"), "blobs went too")
+        expectEqual(r.freedBytes, 510)
+    }),
+    ("trash: never touches anything outside the scanned folders", {
+        let inside = tempDir(), outside = tempDir()
+        writeGGUF(outside + "/Secret-Q4_K_M.gguf")
+        let roots = ScanRoots(localDirectories: [inside])
+        // A model record that claims a path outside the roots (for example from a stale list).
+        let stray = ModelRecord(id: "x", name: "Secret-Q4_K_M", path: outside + "/Secret-Q4_K_M.gguf", sizeBytes: 1,
+                                format: .gguf, quant: "", source: "", sourceKind: .local, engines: [], notes: "")
+        let (_, mover) = fakeTrash()
+        expectThrowsLibrary(.outsideLibrary(stray.path)) {
+            try Library.moveToTrash(stray, confirmName: stray.name, roots: roots, running: [], mover: mover)
+        }
+        expect(FileManager.default.fileExists(atPath: stray.path), "file outside roots kept")
+        // A symlink inside the roots that points outside: only the link goes, never its target.
+        try FileManager.default.createSymbolicLink(atPath: inside + "/Link-Q4_K_M.gguf", withDestinationPath: stray.path)
+        let link = Registry.scan(roots).first { $0.name == "Link-Q4_K_M" }!
+        _ = try Library.moveToTrash(link, confirmName: link.name, roots: roots, running: [], mover: mover)
+        expect(FileManager.default.fileExists(atPath: stray.path), "link target kept")
+        expect((try? FileManager.default.destinationOfSymbolicLink(atPath: inside + "/Link-Q4_K_M.gguf")) == nil, "link removed")
+    }),
+    ("library: summary adds up by kind and finds the volume", {
+        let dir = tempDir()
+        writeGGUF(dir + "/A-Q4_K_M.gguf")
+        writeFile(dir + "/engram/B.gguf_file", bytes: 1000)
+        let roots = ScanRoots(localDirectories: [dir])
+        let models = Registry.scan(roots)
+        let s = Library.summary(models: models, roots: roots)
+        expectEqual(s.modelCount, 2)
+        expectEqual(s.bytesByKind["component"], 1000)
+        expectEqual(s.totalBytes, models.reduce(0) { $0 + $1.sizeBytes })
+        expectEqual(s.volumes.count, 1)
+        expect((s.volumes.first?.freeBytes ?? 0) > 0, "free space")
+        expectEqual(s.volumes.first?.modelBytes, s.totalBytes)
+    }),
+    ("api: library summary and trash with confirmation", {
+        let (trashDir, mover) = fakeTrash()
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                              trash: mover)
+        defer { h.server.stop() }
+        let lib = try await h.client.library()
+        expectEqual(lib.modelCount, 3)
+        let tiny = try await h.client.models().first { $0.name == "Tiny-Q4_K_M" }!
+        do { _ = try await h.client.trash(modelID: tiny.id, confirmName: "tiny"); expect(false, "mismatch accepted") }
+        catch { expect("\(error)".contains("Confirmation"), "\(error)") }
+        // Running models are refused.
+        let job = try await h.client.start(engineID: "fa", modelID: tiny.id)
+        _ = try await h.client.job(job.id, wait: true)
+        do { _ = try await h.client.trash(modelID: tiny.id, confirmName: tiny.name); expect(false, "running model trashed") }
+        catch { expect("\(error)".contains("running"), "\(error)") }
+        _ = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
+        let r = try await h.client.trash(modelID: tiny.id, confirmName: tiny.name)
+        expect(FileManager.default.fileExists(atPath: trashDir + "/Tiny-Q4_K_M.gguf"), "in fake trash")
+        expectEqual(r.freedBytes, 1000)
+        let after = try await h.client.models()
+        expect(after.first { $0.name == "Tiny-Q4_K_M" } == nil, "list refreshed")
+    }),
+] }
+
+func expectThrowsLibrary(_ expected: LibraryError, file: StaticString = #fileID, line: UInt = #line, _ body: () throws -> Any) {
+    do { _ = try body(); Results.shared.fail("\(file):\(line) expected \(expected), nothing thrown") }
+    catch let e as LibraryError { if e != expected { Results.shared.fail("\(file):\(line) expected \(expected), got \(e)") } }
+    catch { Results.shared.fail("\(file):\(line) expected \(expected), got \(error)") }
+}

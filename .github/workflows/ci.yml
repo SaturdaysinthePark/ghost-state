@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: swift --version
+      - name: Build (warnings are errors)
+        run: swift build -Xswiftc -warnings-as-errors
+      - name: Checks
+        run: swift run GhostCoreChecks
+      - name: CLI smoke test
+        run: |
+          swift run ghoststate version
+          swift run ghoststate memory
+          swift run ghoststate models
+      - name: App bundle
+        run: |
+          scripts/build-app.sh debug
+          test -x "dist/Ghost State.app/Contents/MacOS/ghoststated"
