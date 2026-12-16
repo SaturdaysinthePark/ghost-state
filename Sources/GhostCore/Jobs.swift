@@ -82,6 +82,13 @@ public actor JobManager {
 
     public func get(_ id: String) -> JobRecord? { records[id] }
 
+    /// Returns once no job in `group` is running.
+    public func waitForGroup(_ group: String) async {
+        while let running = records.values.first(where: { $0.group == group && $0.status == .running }) {
+            _ = await wait(for: running.id)
+        }
+    }
+
     func setProgress(_ id: String, _ p: Double) {
         guard records[id]?.status == .running else { return }
         records[id]?.progress = min(1, max(0, p))

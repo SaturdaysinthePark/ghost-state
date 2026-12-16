@@ -251,5 +251,5 @@ func fakeRecord() -> ModelRecord {
 }
 
 let filter = CommandLine.arguments.dropFirst().first
-let allChecks = checks + makeEngineChecks() + makeServiceChecks() + makeLibraryChecks() + makeMoreEngineChecks() + makeMergeChecks() + makeMetricsChecks()
+let allChecks = checks + makeEngineChecks() + makeServiceChecks() + makeLibraryChecks() + makeMoreEngineChecks() + makeMergeChecks() + makeMetricsChecks() + makeRouterChecks()
 exit(await runChecks(allChecks, filter: filter))

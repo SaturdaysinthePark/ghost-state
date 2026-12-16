@@ -67,6 +67,13 @@ public enum GhostJSON {
         return e
     }
 
+    /// Plain JSON with no key renaming, for passing other programs' payloads through untouched.
+    public static func compactEncoder() -> JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.withoutEscapingSlashes]
+        return e
+    }
+
     public static func decoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.keyDecodingStrategy = .convertFromSnakeCase

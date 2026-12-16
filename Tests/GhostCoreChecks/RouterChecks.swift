@@ -1,0 +1,172 @@
+import Foundation
+import GhostCore
+
+/// A service plus a router on random ports, with fake engines.
+struct RouterHarness {
+    let h: ServiceHarness
+    let router: HTTPServer
+    let port: Int
+
+    static func make() async throws -> RouterHarness {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
+                                                         FakeAdapter(id: "fb", displayName: "Fake B", defaultPort: freePort())])
+        let r = ModelRouter(service: h.service)
+        let server = HTTPServer(port: 0, bodyLimit: 64 << 20) { await r.handle($0) }
+        return RouterHarness(h: h, router: server, port: Int(try server.start()))
+    }
+
+    func post(_ path: String, _ body: JSONValue, headers: [String: String] = [:]) async throws -> HTTPClient.Response {
+        try await HTTPClient.request(URL(string: "http://127.0.0.1:\(port)\(path)")!, method: "POST", json: body, headers: headers, timeout: 30)
+    }
+
+    func stream(_ path: String, _ body: JSONValue) async throws -> [String] {
+        var lines: [String] = []
+        for try await l in HTTPClient.streamLines(URL(string: "http://127.0.0.1:\(port)\(path)")!, json: body, timeout: 30) { lines.append(l) }
+        return lines
+    }
+
+    /// Runs `body` with a fresh router and always stops everything before returning, even when
+    /// `body` throws, so no fake engine outlives the check run.
+    static func with(_ body: (RouterHarness) async throws -> Void) async throws {
+        let r = try await make()
+        do { try await body(r) } catch { await r.stop(); throw error }
+        await r.stop()
+    }
+
+    func stop() async {
+        for e in await h.service.engines.currentRuns() { _ = try? await h.service.engines.stop(engineID: e.engineID) }
+        router.stop(); h.server.stop()
+    }
+}
+
+func makeRouterChecks() -> [Check] { [
+    ("anthropic → openai: system, text, images, tool calls and results", {
+        let a: JSONValue = [
+            "model": "claude-sonnet-x", "max_tokens": 100, "system": [["type": "text", "text": "Be brief."]],
+            "stop_sequences": ["END"], "stream": true,
+            "tools": [["name": "read_file", "description": "Read", "input_schema": ["type": "object"]]],
+            "tool_choice": ["type": "any"],
+            "messages": [
+                ["role": "user", "content": [["type": "text", "text": "Look"], ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "AAA"]]]],
+                ["role": "assistant", "content": [["type": "text", "text": "Reading."], ["type": "tool_use", "id": "t1", "name": "read_file", "input": ["filePath": "/a"]]]],
+                ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": [["type": "text", "text": "hello"]]], ["type": "text", "text": "Now?"]]],
+            ]]
+        let o = AnthropicBridge.openAIRequest(from: a)
+        guard case .array(let msgs)? = o["messages"] else { expect(false, "no messages"); return }
+        expectEqual(msgs.map { $0["role"]?.stringValue ?? "" }, ["system", "user", "assistant", "tool", "user"])
+        expectEqual(msgs[0]["content"], "Be brief.")
+        expectEqual(msgs[1]["content"]?[ "x" ], nil)
+        if case .array(let parts)? = msgs[1]["content"] { expectEqual(parts.last?["image_url"]?["url"], "data:image/png;base64,AAA") }
+        else { expect(false, "image message should have parts") }
+        expectEqual(msgs[2]["content"], "Reading.")
+        let args = msgs[2]["tool_calls"]?.arrayFirst?["function"]?["arguments"]?.stringValue ?? ""
+        expect(args.contains("filePath"), "camelCase kept: \(args)")       // never snake_cased
+        expectEqual(msgs[3]["tool_call_id"], "t1")
+        expectEqual(msgs[3]["content"], "hello")
+        expectEqual(msgs[4]["content"], "Now?")
+        expectEqual(o["stop"], ["END"])
+        expectEqual(o["tool_choice"], "required")
+        expectEqual(o["tools"]?.arrayFirst?["function"]?["name"], "read_file")
+        expectEqual(o["stream_options"]?["include_usage"], true)
+    }),
+    ("openai → anthropic: text, tool use and stop reasons, streamed and not", {
+        let o: JSONValue = ["choices": [["message": ["content": "Hi", "tool_calls": [["id": "c1", "type": "function",
+            "function": ["name": "ls", "arguments": #"{"dirPath":"/"}"#]]]], "finish_reason": "tool_calls"]],
+            "usage": ["prompt_tokens": 5, "completion_tokens": 3]]
+        let a = AnthropicBridge.anthropicResponse(from: o, model: "m")
+        expectEqual(a["stop_reason"], "tool_use")
+        expectEqual(a["content"]?.arrayFirst?["text"], "Hi")
+        if case .array(let blocks)? = a["content"] { expectEqual(blocks.last?["input"]?["dirPath"], "/") }
+        expectEqual(a["usage"]?["output_tokens"], 3)
+
+        var t = AnthropicBridge.StreamTranslator(model: "m")
+        var out = t.translate(["choices": [["delta": ["content": "Hel"]]]])
+        out += t.translate(["choices": [["delta": ["content": "lo"]]]])
+        let firstCall: JSONValue = ["index": 0, "id": "c1", "function": ["name": "ls", "arguments": "{\"a\""]]
+        out += t.translate(["choices": [["delta": ["tool_calls": [firstCall]]]]])
+        let moreArgs: JSONValue = ["index": 0, "function": ["arguments": ":1}"]]
+        out += t.translate(["choices": [["delta": ["tool_calls": [moreArgs]], "finish_reason": "tool_calls"]]])
+        out += t.translate(["choices": [], "usage": ["prompt_tokens": 9, "completion_tokens": 4]])
+        out += t.finish()
+        let events = out.split(separator: "\n").filter { $0.hasPrefix("event: ") }.map { String($0.dropFirst(7)) }
+        expectEqual(events, ["message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+                             "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+                             "message_delta", "message_stop"])
+        expect(out.contains(#""stop_reason":"tool_use""#), "stop reason")
+        expect(out.contains(#""output_tokens":4"#), "usage")
+        expect(out.contains(#""partial_json":":1}""#), "tool args streamed")
+    }),
+    ("router: starts the named model on demand and passes requests through", {
+        try await RouterHarness.with { r in
+            let models = try await HTTPClient.request(URL(string: "http://127.0.0.1:\(r.port)/v1/models")!)
+            expect(String(decoding: models.body, as: UTF8.self).contains("Tiny-Q4_K_M"), "listed")
+            // Nothing running: the router starts Tiny, then answers.
+            let resp = try await r.post("/v1/chat/completions", ["model": "tiny-q4_k_m", "messages": [["role": "user", "content": "hi"]]],
+                                        headers: ["Content-Type": "application/json"])
+            expectEqual(resp.status, 200)
+            expectEqual(resp.json?["model"], "fake/Tiny-Q4_K_M")              // the engine got its own served name
+            let jobs = try await r.h.client.state().jobs
+            expect(jobs.contains { $0.label.contains("for an API request") && $0.status == .done }, "start shown in Activity")
+            // Another model: switches.
+            let other = try await r.post("/v1/chat/completions", ["model": "Other-Q8_0", "messages": [["role": "user", "content": "hi"]]],
+                                         headers: ["Content-Type": "application/json"])
+            expectEqual(other.json?["model"], "fake/Other-Q8_0")
+            let runs = await r.h.service.engines.currentRuns()
+            expectEqual(runs.map(\.modelName), ["Other-Q8_0"])
+            // Unknown names (a tool's own default) go to the running model.
+            let unknown = try await r.post("/v1/chat/completions", ["model": "gpt-4o", "messages": [["role": "user", "content": "hi"]]],
+                                           headers: ["Content-Type": "application/json"])
+            expectEqual(unknown.json?["model"], "fake/Other-Q8_0")
+            // Streaming passes through.
+            let lines = try await r.stream("/v1/chat/completions", ["model": "Other-Q8_0", "stream": true, "messages": [["role": "user", "content": "hi"]]])
+            expect(lines.contains { $0.contains("tok0") }, "streamed tokens")
+            expect(lines.contains { $0.contains("[DONE]") }, "stream end")
+        }
+    }),
+    ("router: Anthropic Messages API, plain and streamed, with tools", {
+        try await RouterHarness.with { r in
+            let plain = try await r.post("/v1/messages", ["model": "Tiny-Q4_K_M", "max_tokens": 50, "messages": [["role": "user", "content": "hi"]]],
+                                         headers: ["Content-Type": "application/json", "x-api-key": "anything", "anthropic-version": "2023-06-01"])
+            expectEqual(plain.status, 200)
+            expectEqual(plain.json?["type"], "message")
+            expectEqual(plain.json?["content"]?.arrayFirst?["text"], "def f(): pass")
+            expectEqual(plain.json?["model"], "Tiny-Q4_K_M")
+            let tools = try await r.post("/v1/messages", ["model": "Tiny-Q4_K_M", "max_tokens": 50,
+                "tools": [["name": "read_file", "input_schema": ["type": "object"]]], "messages": [["role": "user", "content": "read it"]]],
+                headers: ["Content-Type": "application/json"])
+            expectEqual(tools.json?["stop_reason"], "tool_use")
+            if case .array(let blocks)? = tools.json?["content"] {
+                expectEqual(blocks.last?["name"], "read_file")
+                expectEqual(blocks.last?["input"]?["filePath"], "/tmp/a.txt")
+            } else { expect(false, "no content") }
+            let lines = try await r.stream("/v1/messages", ["model": "Tiny-Q4_K_M", "max_tokens": 50, "stream": true, "messages": [["role": "user", "content": "hi"]]])
+            let events = lines.filter { $0.hasPrefix("event: ") }.map { String($0.dropFirst(7)) }
+            expectEqual(events.first, "message_start")
+            expectEqual(events.last, "message_stop")
+            expect(events.contains("content_block_delta"), "\(events)")
+            let count = try await r.post("/v1/messages/count_tokens", ["model": "x", "messages": [["role": "user", "content": .string(String(repeating: "a", count: 400))]]],
+                                         headers: ["Content-Type": "application/json"])
+            expect((count.json?["input_tokens"]?.numberValue ?? 0) >= 100, "token estimate")
+        }
+    }),
+    ("router: browsers, other hosts and non-JSON posts are refused", {
+        try await RouterHarness.with { r in
+            let body: JSONValue = ["model": "Tiny-Q4_K_M", "messages": []]
+            expectEqual(try await r.post("/v1/chat/completions", body, headers: ["Content-Type": "application/json", "Origin": "https://evil.example"]).status, 403)
+            expectEqual(try await r.post("/v1/chat/completions", body, headers: ["Content-Type": "application/json", "Host": "evil.example"]).status, 403)
+            // What a web page can send without asking first: a text/plain POST. (Built by hand: the
+            // client helper always sends application/json.)
+            var plain = URLRequest(url: URL(string: "http://127.0.0.1:\(r.port)/v1/chat/completions")!)
+            plain.httpMethod = "POST"
+            plain.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+            plain.httpBody = Data(#"{"model":"Tiny-Q4_K_M","messages":[]}"#.utf8)
+            let (_, resp) = try await URLSession(configuration: .ephemeral).data(for: plain)
+            expectEqual((resp as? HTTPURLResponse)?.statusCode, 415)
+            expectEqual(await r.h.service.engines.currentRuns().count, 0)   // nothing was started
+        }
+    }),
+] }
+
+extension JSONValue {
+    var arrayFirst: JSONValue? { if case .array(let a) = self { return a.first }; return nil }
+}

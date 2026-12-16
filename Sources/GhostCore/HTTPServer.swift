@@ -18,6 +18,9 @@ public struct HTTPResponse: Sendable {
         /// Server-sent events: each element is written as one `data:` message until the stream ends
         /// or the client disconnects.
         case events(AsyncStream<String>)
+        /// Raw bytes passed through as they arrive (a proxied engine response), until the stream
+        /// ends or the client disconnects. The headers say what the bytes are.
+        case stream(AsyncStream<Data>)
     }
     public var status: Int
     public var headers: [String: String]
@@ -47,13 +50,15 @@ public final class HTTPServer: @unchecked Sendable {
 
     private let host: String
     private let requestedPort: UInt16
+    /// Largest request body accepted; the model router allows long conversations.
+    public let bodyLimit: Int
     private let handler: Handler
     private let queue = DispatchQueue(label: "ghoststate.http")
     private var listener: NWListener?
     private let lock = NSLock()
 
-    public init(host: String = "127.0.0.1", port: UInt16, handler: @escaping Handler) {
-        self.host = host; self.requestedPort = port; self.handler = handler
+    public init(host: String = "127.0.0.1", port: UInt16, bodyLimit: Int = HTTPServer.maxBodyBytes, handler: @escaping Handler) {
+        self.host = host; self.requestedPort = port; self.handler = handler; self.bodyLimit = bodyLimit
     }
 
     /// Starts listening and returns the bound port (useful when `port` is 0).
@@ -97,10 +102,10 @@ public final class HTTPServer: @unchecked Sendable {
             var buf = buffer
             if let data { buf.append(data) }
             if error != nil { conn.cancel(); return }
-            switch HTTPServer.parse(buf) {
+            switch HTTPServer.parse(buf, bodyLimit: self.bodyLimit) {
             case .needMore:
                 if isComplete { conn.cancel(); return }
-                if buf.count > HTTPServer.maxHeaderBytes + HTTPServer.maxBodyBytes { self.reject(conn, 413); return }
+                if buf.count > HTTPServer.maxHeaderBytes + self.bodyLimit { self.reject(conn, 413); return }
                 self.receive(conn, buffer: buf)
             case .invalid(let status):
                 self.reject(conn, status)
@@ -146,12 +151,24 @@ public final class HTTPServer: @unchecked Sendable {
                 }
                 conn.cancel()
             }
+        case .stream(let stream):
+            for (k, v) in headers.sorted(by: { $0.key < $1.key }) { head += "\(k): \(v)\r\n" }
+            conn.send(content: Data((head + "\r\n").utf8), completion: .contentProcessed { _ in })
+            Task {
+                for await chunk in stream {
+                    let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                        conn.send(content: chunk, completion: .contentProcessed { c.resume(returning: $0 == nil) })
+                    }
+                    if !ok || conn.state != .ready { break }   // client went away: stop reading upstream
+                }
+                conn.cancel()
+            }
         }
     }
 
     enum ParseResult { case needMore, invalid(Int), complete(HTTPRequest) }
 
-    static func parse(_ buf: Data) -> ParseResult {
+    static func parse(_ buf: Data, bodyLimit: Int = maxBodyBytes) -> ParseResult {
         guard let headerEnd = buf.range(of: Data("\r\n\r\n".utf8)) else {
             return buf.count > maxHeaderBytes ? .invalid(431) : .needMore
         }
@@ -167,7 +184,7 @@ public final class HTTPServer: @unchecked Sendable {
         if headers["transfer-encoding"] != nil { return .invalid(501) }
         let length = Int(headers["content-length"] ?? "0") ?? -1
         guard length >= 0 else { return .invalid(400) }
-        guard length <= maxBodyBytes else { return .invalid(413) }
+        guard length <= bodyLimit else { return .invalid(413) }
         let bodyStart = headerEnd.upperBound
         guard buf.count - bodyStart >= length else { return .needMore }
         let body = buf.subdata(in: bodyStart..<(bodyStart + length))

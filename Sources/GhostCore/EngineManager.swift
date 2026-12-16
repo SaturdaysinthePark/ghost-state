@@ -110,6 +110,17 @@ public actor EngineManager {
         var lastActive: Date
     }
 
+    /// Requests the model router is passing to each engine, and when the last one ended. Gives
+    /// idle unloading something to go on for engines that do not report their own activity.
+    private var routedInFlight: [String: Int] = [:]
+    private var routedLast: [String: Date] = [:]
+
+    public func routedRequest(engineID: String, started: Bool, now: Date = Date()) {
+        routedInFlight[engineID, default: 0] += started ? 1 : -1
+        if routedInFlight[engineID]! < 0 { routedInFlight[engineID] = 0 }
+        routedLast[engineID] = now
+    }
+
     /// Server engines whose server Ghost State started through the engine's own tool (LM Studio),
     /// so stopping the model also stops the server. A server the user started is left running.
     private var serversStartedHere: Set<String> = []
@@ -432,9 +443,13 @@ public actor EngineManager {
 
     /// Engines that have done nothing for `minutes`, with how long they have been idle.
     public func idleEngines(minutes: Int, now: Date = Date()) -> [(engineID: String, idleSeconds: Double)] {
-        activity.compactMap { id, a in
-            let idle = now.timeIntervalSince(a.lastActive)
-            return runs[id] != nil && a.counters.activeRequests == 0 && idle >= Double(minutes) * 60 ? (id, idle) : nil
+        runs.keys.compactMap { id in
+            // Engines with neither their own counters nor routed requests give no signal: never "idle".
+            let last = [activity[id]?.lastActive, routedLast[id]].compactMap { $0 }.max()
+            guard let last else { return nil }
+            let busy = (activity[id]?.counters.activeRequests ?? 0) > 0 || (routedInFlight[id] ?? 0) > 0
+            let idle = now.timeIntervalSince(last)
+            return !busy && idle >= Double(minutes) * 60 ? (id, idle) : nil
         }
     }
 

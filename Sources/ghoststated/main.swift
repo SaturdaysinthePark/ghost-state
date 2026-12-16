@@ -36,10 +36,23 @@ do { bound = try server.start() } catch {
     fail(Ports.isOpen(port) ? "port \(port) is used by \(PortOwner.describe(port))" : "cannot listen on port \(port): \(error.localizedDescription)")
 }
 await service.setBoundPort(Int(bound))
+
+// The model router: one OpenAI/Anthropic-compatible address for every model. Optional: if its
+// port is taken, the helper still runs and says why.
+let router = ModelRouter(service: service)
+let routerPort = await service.currentConfig().routerPort ?? ModelRouter.defaultPort
+let routerServer = HTTPServer(port: UInt16(routerPort), bodyLimit: 64 << 20) { req in await router.handle(req) }
+var routerBound: Int? = nil
+do { routerBound = Int(try routerServer.start()) } catch {
+    print("model router not started: port \(routerPort) is " + (Ports.isOpen(routerPort) ? "used by \(PortOwner.describe(routerPort))" : "unavailable: \(error.localizedDescription)"))
+}
+
 do {
-    try Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(HelperInfo(port: Int(bound), pid: getpid(), version: ghostStateVersion)), to: infoURL)
+    try Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(HelperInfo(port: Int(bound), pid: getpid(), version: ghostStateVersion,
+                                                                                    routerPort: routerBound)), to: infoURL)
 } catch { fail("cannot write \(infoURL.path): \(error.localizedDescription)") }
 print("ghoststated \(ghostStateVersion) listening on 127.0.0.1:\(bound), state in \(stateDir.path)")
+if let routerBound { print("model router on http://127.0.0.1:\(routerBound)/v1") }
 
 // Clean shutdown on SIGTERM / SIGINT: remove helper.json, leave engines running.
 // (Declared before use: top-level code in main.swift runs strictly in order.)
@@ -49,6 +62,7 @@ for sig in [SIGTERM, SIGINT] {
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler {
         server.stop()
+        routerServer.stop()
         if let data = try? Data(contentsOf: infoURL), let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data), info.pid == getpid() {
             try? FileManager.default.removeItem(at: infoURL)
         }

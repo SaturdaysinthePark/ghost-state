@@ -20,6 +20,8 @@ ENGINES (through the background helper, started automatically)
 
 MODELS AND SYSTEM
   ghoststate models [--json] [--refresh]     Models Ghost State can see, and which engines run them
+  ghoststate chat MODEL "message"            Ask a model through the router (starts it if needed)
+  ghoststate connect [TOOL] [--model NAME]   Settings for Claude Code, OpenCode, Cline, Python, curl
   ghoststate idle [MINUTES|off]              Stop models after this long without requests
   ghoststate history [--hours N] [--json]    Memory, swap and speed over time
   ghoststate fit MODEL [--context N] [--memory GB]  Will the model fit in memory right now?
@@ -299,6 +301,43 @@ case "history":
         let engine = s.engineBytes.map { gb(Int64($0)) } ?? "–"
         let speed = s.tokensPerSecond.map { $0 > 0 ? String(format: "%.0f tok/s", $0) : "idle" } ?? ""
         print("\(fmt.string(from: s.time).rightPad(8)) \(gb(Int64(s.availableBytes)).leftPad(8))  \(gb(Int64(s.swapUsedBytes)).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
+    }
+
+case "chat":
+    guard args.count >= 3 else { die("usage: ghoststate chat MODEL \"message\"", code: 2) }
+    let c = await client()
+    let port = (try? await c.settings())?.routerPort ?? ModelRouter.defaultPort
+    let name = await findModel(args[1], with: c).name
+    var thinking = false
+    do {
+        for try await event in RouterChat.stream(model: name, messages: [.init(role: "user", content: args[2])], port: port) {
+            switch event {
+            case .thinking: if !thinking { thinking = true; FileHandle.standardError.write(Data("(thinking…)\n".utf8)) }
+            case .text(let t): print(t, terminator: ""); fflush(stdout)
+            case .done(let st):
+                print("")
+                let tps = st.tokensPerSecond.map { String(format: "%.1f tok/s · ", $0) } ?? ""
+                FileHandle.standardError.write(Data("\(tps)\(st.completionTokens ?? 0) tokens · \(String(format: "%.1f", st.seconds)) s\n".utf8))
+            }
+        }
+    } catch { die(error.localizedDescription) }
+
+case "connect":
+    let c = await client()
+    let settings = try? await c.settings()
+    let port = settings?.routerPort ?? ModelRouter.defaultPort
+    let models: [ModelRecord] = ((try? await c.models()) ?? []).filter { $0.kind == .text && !$0.engines.isEmpty }
+    let running = (try? await c.state())?.engines.compactMap(\.run).first?.modelName
+    let model = option("--model", in: args).map { name in models.first { $0.name.localizedCaseInsensitiveContains(name) }?.name ?? name }
+        ?? running ?? settings?.routerDefaultModelID.flatMap { id in models.first { $0.id == id }?.name } ?? models.first?.name ?? "MODEL"
+    let toolName = args.count >= 2 && !args[1].hasPrefix("--") ? args[1].lowercased() : nil
+    let tools = ConnectGuide.Tool.allCases.filter { t in toolName == nil || t.rawValue.lowercased() == toolName || t.title.lowercased().replacingOccurrences(of: " ", with: "") == toolName }
+    guard !tools.isEmpty else { die("unknown tool; choose one of: " + ConnectGuide.Tool.allCases.map { $0.title.lowercased().replacingOccurrences(of: " ", with: "") }.joined(separator: ", "), code: 2) }
+    print("Model router: \(ConnectGuide.baseURL(port: port))/v1  (OpenAI and Anthropic APIs; starts models on demand)")
+    print("Model: \(model)\n")
+    for t in tools {
+        let snip = ConnectGuide.snippet(for: t, model: model, port: port, contextTokens: settings?.routerContextTokens ?? 32768)
+        print("== \(t.title)\n\(snip.instructions)\n\n\(snip.text)\n")
     }
 
 case "inspect":

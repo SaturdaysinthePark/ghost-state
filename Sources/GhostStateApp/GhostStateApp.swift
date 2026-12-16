@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, models, engines, activity
+    case overview, models, chat, compare, connect, engines, activity
     /// The item itself, so List rows carry the same type as the selection binding
     /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
     var id: SidebarItem { self }
@@ -60,6 +60,9 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "gauge.with.dots.needle.67percent"
         case .models: return "shippingbox"
+        case .chat: return "bubble.left.and.bubble.right"
+        case .compare: return "rectangle.split.2x1"
+        case .connect: return "point.3.filled.connected.trianglepath.dotted"
         case .engines: return "gearshape.2"
         case .activity: return "clock.arrow.circlepath"
         }
@@ -83,6 +86,9 @@ struct MainView: View {
             switch section ?? .overview {
             case .overview: OverviewView()
             case .models: ModelsView()
+            case .chat: ChatView()
+            case .compare: CompareView()
+            case .connect: ConnectView()
             case .engines: EnginesView()
             case .activity: ActivityView()
             }

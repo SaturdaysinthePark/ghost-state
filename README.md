@@ -60,6 +60,13 @@ treats memory as the scarce resource it is on a Mac.
 - **History** of free memory, swap, pressure and the running model's memory, kept for 7 days.
 - **Idle unloading** stops a model after a set time without requests.
 
+**One address for every model**
+- A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI and Anthropic APIs**. Ask for
+  any model by name and Ghost State starts it on the right engine, switching models when needed.
+- Point **Claude Code**, OpenCode, Cline or your own scripts at it: the Connect screen (and
+  `ghoststate connect`) gives ready-to-paste settings. Tool calls and streaming are translated both ways.
+- A **chat** window and a **side-by-side compare** for trying models on your own prompts.
+
 **Speed, measured properly**
 - Benchmarks report generation speed, time to first token and prompt speed separately.
 - Live tokens per second while a model works.
@@ -71,6 +78,10 @@ treats memory as the scarce resource it is on a Mac.
 
 <div align="center">
 <img src="docs/assets/models.png" alt="Models library with kinds, sizes and engines" width="880">
+</div>
+
+<div align="center">
+<img src="docs/assets/connect.png" alt="Connect screen with settings for Claude Code" width="880">
 </div>
 
 ## Engines
@@ -93,6 +104,8 @@ The app and the `ghoststate` command drive the same background helper, so they a
 
 ```bash
 ghoststate status                         # memory, engines, last activity
+ghoststate connect claudecode             # settings to run Claude Code on a local model
+ghoststate chat Qwen3.6 "Explain this regex: ^a+$"
 ghoststate models                         # every model, grouped by kind, and which engines run it
 ghoststate fit Qwen3.6 --context 32768    # will it fit in memory right now?
 ghoststate start Qwen3.6 --engine llamacpp
@@ -128,9 +141,9 @@ swift run ghoststate status     # the CLI, starting the helper if needed
 ## How it works
 
 ```
-Ghost State.app (SwiftUI)        ghoststate (CLI)
-        \                           /
-         \__ local API (127.0.0.1, token) __/
+Ghost State.app (SwiftUI)        ghoststate (CLI)        Claude Code · OpenCode · scripts
+        \                           /                              |
+         \__ local API (127.0.0.1, token) __/          model router (127.0.0.1:47821)
                        |
               ghoststated (background helper)
                        |
@@ -150,6 +163,8 @@ Ghost State.app (SwiftUI)        ghoststate (CLI)
 - Everything runs on your Mac. Ghost State sends no telemetry and needs no account.
 - The local API listens on `127.0.0.1` only, requires a random 256-bit token stored owner-only
   (`~/Library/Application Support/GhostState`), and rejects requests not addressed to localhost.
+- The model router also listens on `127.0.0.1` only, and refuses browser requests, so a web page
+  cannot start or use your models.
 - Files Ghost State creates go to `~/.ghoststate/models`; it never writes into other apps' folders.
 - Deleting always means moving to the Trash, after checks.
 

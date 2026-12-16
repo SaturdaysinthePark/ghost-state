@@ -10,6 +10,16 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var overrides: [String: ModelOverride]
     /// Stop a model after this many minutes without requests. Nil: never.
     public var idleUnloadMinutes: Int?
+    /// The model router (one OpenAI- and Anthropic-compatible address for every model).
+    public var routerPort: Int?
+    /// Context size used when the router starts a model on demand.
+    public var routerContextTokens: Int?
+    /// Model id used for requests that name no known model (such as a tool's own default name).
+    public var routerDefaultModelID: String?
+    /// Short names clients may use, mapped to model ids ("coder" → a model id).
+    public var routerAliases: [String: String]?
+    /// Engine to use per model id when the router starts it (otherwise the first compatible one).
+    public var routerEngines: [String: String]?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -53,14 +63,32 @@ public struct HelperInfo: Codable, Sendable, Hashable {
     public var port: Int
     public var pid: Int32
     public var version: String
-    public init(port: Int, pid: Int32, version: String) { self.port = port; self.pid = pid; self.version = version }
+    /// Port of the model router, when it is listening.
+    public var routerPort: Int?
+    public init(port: Int, pid: Int32, version: String, routerPort: Int? = nil) {
+        self.port = port; self.pid = pid; self.version = version; self.routerPort = routerPort
+    }
 }
 
 /// Settings the app and CLI change through the API.
+/// Fields left nil are not changed by an update.
 public struct GhostSettings: Codable, Sendable, Hashable {
-    /// Minutes without requests before a model is stopped; nil or 0 turns it off.
+    /// Minutes without requests before a model is stopped; 0 turns it off.
     public var idleUnloadMinutes: Int?
-    public init(idleUnloadMinutes: Int? = nil) { self.idleUnloadMinutes = idleUnloadMinutes }
+    /// Context for models the router starts on demand.
+    public var routerContextTokens: Int?
+    /// Model id for requests that name no known model; "" clears it.
+    public var routerDefaultModelID: String?
+    /// The router's port (read only here; change it in config.json).
+    public var routerPort: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case idleUnloadMinutes, routerContextTokens, routerDefaultModelID = "routerDefaultModelId", routerPort
+    }
+    public init(idleUnloadMinutes: Int? = nil, routerContextTokens: Int? = nil, routerDefaultModelID: String? = nil, routerPort: Int? = nil) {
+        self.idleUnloadMinutes = idleUnloadMinutes; self.routerContextTokens = routerContextTokens
+        self.routerDefaultModelID = routerDefaultModelID; self.routerPort = routerPort
+    }
 }
 
 public struct ServiceState: Codable, Sendable {
@@ -159,19 +187,57 @@ public actor GhostService {
         }
     }
 
+    public func currentConfig() -> GhostConfig {
+        config = GhostConfig.load(from: stateDirectory)
+        return config
+    }
+
+    /// Makes sure `model` is being served, starting it (as a normal job, visible in Activity) if not.
+    /// Waits for another start or stop in progress rather than failing.
+    public func ensureRunning(_ model: ModelRecord) async throws -> EngineRun {
+        for _ in 0..<3 {
+            if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
+            let cfg = currentConfig()
+            guard let engineID = cfg.routerEngines?[model.id].flatMap({ model.engines.contains($0) ? $0 : nil }) ?? model.engines.first else {
+                throw EngineError.incompatible("No installed engine can run \(model.name).")
+            }
+            let options = LaunchOptions(contextTokens: cfg.routerContextTokens ?? 32768)
+            let engines = self.engines
+            let job: JobRecord
+            do {
+                job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") {
+                    try JSONValue.from(try await engines.start(engineID: engineID, model: model, options: options), ok: true)
+                }
+            } catch is JobGroupBusy {
+                await jobs.waitForGroup("engine-control")
+                continue
+            }
+            let done = await jobs.wait(for: job.id)
+            if done?.status == .failed { throw EngineError.requestFailed(done?.error ?? "Could not start \(model.name).") }
+        }
+        if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
+        throw EngineError.requestFailed("\(model.name) could not be started: other starts kept getting in the way.")
+    }
+
     public func historySamples(hours: Double, points: Int) async -> [HistorySample] {
         (try? await history?.samples(since: Date().addingTimeInterval(-hours * 3600), points: points)) ?? []
     }
 
     public func settings() -> GhostSettings {
         config = GhostConfig.load(from: stateDirectory)
-        return GhostSettings(idleUnloadMinutes: config.idleUnloadMinutes)
+        return GhostSettings(idleUnloadMinutes: config.idleUnloadMinutes, routerContextTokens: config.routerContextTokens ?? 32768,
+                             routerDefaultModelID: config.routerDefaultModelID, routerPort: config.routerPort ?? ModelRouter.defaultPort)
     }
 
     public func update(_ s: GhostSettings) throws -> GhostSettings {
         config = GhostConfig.load(from: stateDirectory)
         if let m = s.idleUnloadMinutes, m < 0 || m > 24 * 60 { throw EngineError.requestFailed("Idle time must be between 0 and 1440 minutes.") }
-        config.idleUnloadMinutes = (s.idleUnloadMinutes ?? 0) > 0 ? s.idleUnloadMinutes : nil
+        if let m = s.idleUnloadMinutes { config.idleUnloadMinutes = m > 0 ? m : nil }
+        if let c = s.routerContextTokens {
+            guard (2048...1_048_576).contains(c) else { throw EngineError.requestFailed("Context must be between 2K and 1M tokens.") }
+            config.routerContextTokens = c
+        }
+        if let d = s.routerDefaultModelID { config.routerDefaultModelID = d.isEmpty ? nil : d }
         try config.save(to: stateDirectory)
         return settings()
     }

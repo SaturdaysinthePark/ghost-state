@@ -28,6 +28,8 @@ final class AppModel {
     var historyHours: Double = 1 { didSet { Task { await refreshHistory() } } }
     /// Minutes without requests before a model is stopped; nil = off.
     var idleMinutes: Int?
+    /// The model router's settings (port, context for on-demand starts, default model).
+    var router = GhostSettings()
 
     private var client: GhostClient?
     private var loop: Task<Void, Never>?
@@ -57,7 +59,7 @@ final class AppModel {
                 client = c
                 if models.isEmpty { await refreshModels() }
                 await refreshHistory()
-                idleMinutes = (try? await c.settings())?.idleUnloadMinutes
+                if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
                 for try await s in c.events() {
                     apply(s)
                     connection = .connected
@@ -124,6 +126,16 @@ final class AppModel {
     func refreshHistory() async {
         guard let client else { return }
         if let h = try? await client.history(hours: historyHours, points: 240) { history = h }
+    }
+
+    var routerPort: Int { router.routerPort ?? ModelRouter.defaultPort }
+
+    func updateRouter(context: Int? = nil, defaultModelID: String? = nil) {
+        guard let client else { return }
+        Task {
+            do { router = try await client.update(GhostSettings(routerContextTokens: context, routerDefaultModelID: defaultModelID)) }
+            catch { report(error) }
+        }
     }
 
     func setIdle(_ minutes: Int?) {

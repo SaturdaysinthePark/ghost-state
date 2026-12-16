@@ -1,0 +1,147 @@
+import Foundation
+
+/// One local address for every model: an OpenAI-compatible API (and Anthropic's Messages API, for
+/// Claude Code) at http://127.0.0.1:47821. A request names a model; the router starts it on the right
+/// engine if it is not already running (stopping another model first, as any start does), then
+/// passes the request through, streaming included.
+public actor ModelRouter {
+    public static let defaultPort = 47821
+    let service: GhostService
+
+    public init(service: GhostService) { self.service = service }
+
+    // MARK: entry
+
+    public func handle(_ req: HTTPRequest) async -> HTTPResponse {
+        // Local tools only: the Host must be loopback (blocks DNS rebinding), and browsers are
+        // refused (they send Origin), so a web page cannot drive your models.
+        let host = (req.headers["host"] ?? "").split(separator: ":").first.map(String.init) ?? ""
+        guard host == "127.0.0.1" || host == "localhost" else { return openAIError(403, "Requests must be addressed to 127.0.0.1") }
+        if let origin = req.headers["origin"], !origin.isEmpty, origin != "null" {
+            return openAIError(403, "Browser requests are not accepted")
+        }
+        if req.method == "POST", !(req.headers["content-type"] ?? "").contains("application/json") {
+            return openAIError(415, "Send JSON with Content-Type: application/json")
+        }
+        let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
+        switch (req.method, path) {
+        case ("GET", "/health"), ("GET", "/"):
+            return .json(["ok": true, "router": true] as JSONValue)
+        case ("GET", "/models"):
+            return .json(await modelList())
+        case ("POST", "/chat/completions"), ("POST", "/completions"), ("POST", "/embeddings"):
+            return await forwardOpenAI(path: path, body: req.body)
+        case ("POST", "/messages"):
+            return await AnthropicBridge.handle(body: req.body, router: self)
+        case ("POST", "/messages/count_tokens"):
+            return AnthropicBridge.countTokens(body: req.body)
+        default:
+            return openAIError(404, "Unknown endpoint \(req.method) \(req.path)")
+        }
+    }
+
+    // MARK: models
+
+    /// Runnable language models, plus aliases: what `GET /v1/models` lists.
+    func modelList() async -> JSONValue {
+        let models = await service.modelList().filter { $0.kind == .text && !$0.engines.isEmpty }
+        let cfg = await service.currentConfig()
+        var data: [JSONValue] = models.map { m in
+            ["id": .string(m.name), "object": "model", "owned_by": "ghoststate", "created": 0]
+        }
+        for alias in (cfg.routerAliases ?? [:]).keys.sorted() {
+            data.append(["id": .string(alias), "object": "model", "owned_by": "ghoststate", "created": 0])
+        }
+        return ["object": "list", "data": .array(data)]
+    }
+
+    /// Finds the model a request names: alias, id, exact name, name ignoring case, or the name an
+    /// engine serves it under. Names no model matches (a tool's own default, such as
+    /// "claude-sonnet-…") go to the running model, else the default model.
+    public func resolve(_ requested: String) async -> ModelRecord? {
+        let models = await service.modelList().filter { $0.kind == .text && !$0.engines.isEmpty }
+        let cfg = await service.currentConfig()
+        let runs = await service.engines.currentRuns()
+        var name = requested
+        if let target = cfg.routerAliases?[name] { name = target }
+        if let m = models.first(where: { $0.id == name || $0.name == name }) { return m }
+        if let m = models.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return m }
+        if let r = runs.first(where: { $0.servedModelName == name }), let m = models.first(where: { $0.id == r.modelID }) { return m }
+        if let r = runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
+        if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
+        return nil
+    }
+
+    /// The running engine for the request's model, starting it when needed.
+    func target(for requested: String) async throws -> (model: ModelRecord, run: EngineRun) {
+        guard let model = await resolve(requested) else {
+            throw EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
+        }
+        let run = try await service.ensureRunning(model)
+        return (model, run)
+    }
+
+    // MARK: OpenAI pass-through
+
+    func forwardOpenAI(path: String, body: Data) async -> HTTPResponse {
+        guard case .object(var json)? = try? JSONDecoder().decode(JSONValue.self, from: body) else {
+            return openAIError(400, "The request body is not a JSON object")
+        }
+        let requested = json["model"]?.stringValue ?? ""
+        let target: (model: ModelRecord, run: EngineRun)
+        do { target = try await self.target(for: requested) } catch { return openAIError(503, error.localizedDescription) }
+        json["model"] = .string(target.run.servedModelName)
+        let url = URL(string: target.run.baseURL + path)!
+        let stream = json["stream"]?.boolValue == true
+        return await send(url: url, body: .object(json), stream: stream, engineID: target.run.engineID)
+    }
+
+    /// Sends a request to an engine and returns its answer, streamed through when asked.
+    func send(url: URL, body: JSONValue, stream: Bool, engineID: String) async -> HTTPResponse {
+        let engines = service.engines
+        await engines.routedRequest(engineID: engineID, started: true)
+        if !stream {
+            defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
+            do {
+                let r = try await HTTPClient.request(url, method: "POST", json: body, timeout: 3600)
+                return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"], body: .data(r.body))
+            } catch {
+                return openAIError(502, "The engine did not answer: \(error.localizedDescription)")
+            }
+        }
+        let chunks = Self.rawStream(url: url, body: body) {
+            Task { await engines.routedRequest(engineID: engineID, started: false) }
+        }
+        return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"],
+                            body: .stream(chunks))
+    }
+
+    /// The engine's streamed answer, passed through line by line as it arrives.
+    static func rawStream(url: URL, body: JSONValue, onEnd: @escaping @Sendable () -> Void) -> AsyncStream<Data> {
+        AsyncStream { continuation in
+            let task = Task {
+                defer { onEnd(); continuation.finish() }
+                do {
+                    for try await line in HTTPClient.streamLines(url, json: body, timeout: 3600) {
+                        if line.hasPrefix("status: ") {
+                            let status = Int(line.dropFirst(8)) ?? 0
+                            if status != 200 {
+                                continuation.yield(Data("data: {\"error\":{\"message\":\"The engine returned HTTP \(status)\"}}\n\n".utf8))
+                            }
+                            continue
+                        }
+                        continuation.yield(Data((line + "\n" + (line.hasPrefix("data:") ? "\n" : "")).utf8))
+                    }
+                } catch {
+                    let message = error.localizedDescription.replacingOccurrences(of: "\"", with: "'")
+                    continuation.yield(Data("data: {\"error\":{\"message\":\"\(message)\"}}\n\n".utf8))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func openAIError(_ status: Int, _ message: String) -> HTTPResponse {
+        .json(["error": ["message": .string(message), "type": "ghoststate_error"]] as JSONValue, status: status)
+    }
+}

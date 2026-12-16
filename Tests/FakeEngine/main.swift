@@ -50,9 +50,20 @@ let server = HTTPServer(port: port) { req in
             }
         }
         return .init(status: 200, body: .events(stream))
+    case ("POST", "/v1/chat/completions") where String(decoding: req.body, as: UTF8.self).contains("\"tools\""):
+        // Asked with tools: call the first one, with a camelCase argument.
+        let request = (try? JSONDecoder().decode(JSONValue.self, from: req.body)) ?? .null
+        var name = "tool"
+        if case .array(let tools)? = request["tools"], let n = tools.first?["function"]?["name"]?.stringValue { name = n }
+        let body: JSONValue = ["choices": [["message": ["content": "", "tool_calls": [["id": "call_1", "type": "function",
+            "function": ["name": .string(name), "arguments": #"{"filePath":"/tmp/a.txt"}"#]]]], "finish_reason": "tool_calls"]],
+            "usage": ["prompt_tokens": 50, "completion_tokens": 7], "model": request["model"] ?? .null]
+        return .json(body)
     case ("POST", "/v1/chat/completions"):
         try? await Task.sleep(nanoseconds: UInt64(genSeconds * 1e9))
-        let body: JSONValue = ["choices": [["message": ["content": "def f(): pass"]]], "usage": ["completion_tokens": .number(Double(tokens))]]
+        let request = (try? JSONDecoder().decode(JSONValue.self, from: req.body)) ?? .null
+        let body: JSONValue = ["choices": [["message": ["content": "def f(): pass"], "finish_reason": "stop"]],
+                               "usage": ["prompt_tokens": 10, "completion_tokens": .number(Double(tokens))], "model": request["model"] ?? .null]
         return .json(body)
     default:
         return .error(404, "not found")
