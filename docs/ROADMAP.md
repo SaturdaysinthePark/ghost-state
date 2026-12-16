@@ -13,12 +13,18 @@ hands-on test with real models.
 | 5 | History and metrics: memory and swap history, real per-engine memory, fit estimate, live speed, idle unloading, better benchmarks | Done |
 | 6 | Use the models: one local OpenAI- and Anthropic-compatible address that starts models on demand; settings for Claude Code, OpenCode, Cline and Python; chat and side-by-side compare | Done |
 | 7 | Discover and ship: Hugging Face search and download with a fit check, first-run welcome, update check, DMG packaging and a release workflow (signing needs an Apple Developer account) | Done |
+| Wave 1 | Remember everything: Activity kept 30 days, every routed request recorded, idle reminders, audit fixes | Done |
+| Wave 2 | Discover: trending rows that fit, sort and filters, model cards, recommended quantization, download queue | Done |
+| Wave 3 | Spectral design: light and dark, the ghost, live cards, memory flow, tokens chart, staged loading, hold to Trash, saved chats | Done |
+| Wave 4 | Duplicates across apps, measured fit, per-tool usage, `ghoststate://` links, coding tests | Done |
 | 8 | First release: signed and notarized 0.1.0 on GitHub Releases, website | Next |
 
 ## Also planned
 
-- A coding test suite inside the app, to compare models on real tasks, not just speed.
-- Live speed and idle detection for more engines (today: llama.cpp).
+- A "Use this model" entry for Ghost State on Hugging Face model pages (the `ghoststate://` links
+  are ready; listing needs Hugging Face's approval).
+- Reordering and pausing queued downloads (today: queue, cancel and resume).
+- Saved comparisons, and more coding tasks (other languages, multi-file edits).
 - Memory figures for engines that run inside another app (LM Studio).
 
 Suggestions are welcome in [issues](https://github.com/SaturdaysinthePark/ghost-state/issues).

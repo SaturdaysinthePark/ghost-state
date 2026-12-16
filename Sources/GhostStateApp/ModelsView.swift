@@ -10,6 +10,7 @@ struct ModelsView: View {
     @State private var sortOrder = [KeyPathComparator(\ModelRecord.sizeBytes, order: .reverse)]
     @State private var showInspector = false
     @State private var pendingTrash: ModelRecord?
+    @State private var showDuplicates = false
 
     private var filtered: [ModelRecord] {
         app.models
@@ -23,6 +24,18 @@ struct ModelsView: View {
         VStack(spacing: 0) {
             kindFilter
                 .padding(.horizontal, 16).padding(.vertical, 10)
+            if !app.duplicates.isEmpty {
+                let total = app.duplicates.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
+                HStack(spacing: 10) {
+                    Image(systemName: "square.on.square").foregroundStyle(Spectral.amber)
+                    Text("\(app.duplicates.count) model\(app.duplicates.count == 1 ? " is" : "s are") stored more than once. Removing the extra copies frees \(Fmt.bytes(total)).")
+                        .font(.callout)
+                    Spacer()
+                    Button("Review Copies") { showDuplicates = true }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Spectral.amber.opacity(0.10))
+            }
             Divider()
             table
         }
@@ -50,6 +63,8 @@ struct ModelsView: View {
             .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
         .onChange(of: selection) { if selection != nil { showInspector = true } }
+        .task { await app.refreshDuplicates() }
+        .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
         .alert(item: $pendingTrash) { m in
             Alert(title: Text("Move “\(m.name)” to the Trash?"),
                   message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
@@ -358,5 +373,66 @@ struct ModelInspector: View {
         memoryLimit = 0
         vision = true
         draftID = ""
+    }
+}
+
+/// Identical copies of a model in different places: keep one, move the rest to the Trash.
+struct DuplicatesSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Copies of the same model").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Text("These files are byte-for-byte the same model, kept by different apps or folders. The first in each group is the one to keep (the one in use, else Ghost State's own copy, else the oldest). Apps that used a removed copy will need to be pointed at the kept one.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if app.duplicates.isEmpty {
+                EmptyState(title: "No copies left", systemImage: "checkmark.circle", message: "Every model is stored once.")
+                    .frame(maxWidth: .infinity, minHeight: 200)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(app.duplicates) { g in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(app.model(id: g.modelIDs[0])?.name ?? "Model") · \(Fmt.bytes(g.sizeBytes)) each · frees \(Fmt.bytes(g.reclaimableBytes))")
+                                .font(.headline)
+                            ForEach(Array(g.modelIDs.enumerated()), id: \.element) { i, id in
+                                HStack(spacing: 10) {
+                                    Image(systemName: i == 0 ? "star.fill" : "doc").foregroundStyle(i == 0 ? Spectral.mint : .secondary)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(app.model(id: id).map { sourceName($0) } ?? "").font(.callout)
+                                        Text(g.paths[i].replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                            .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    Button("Show") { app.reveal(g.paths[i]) }.buttonStyle(.borderless)
+                                    if i == 0 {
+                                        Text("Keep").font(.caption).foregroundStyle(Spectral.mint)
+                                    } else if let m = app.model(id: id), !app.isRunning(m) {
+                                        HoldToConfirmButton(title: "Hold to Trash") { app.trash(m) }
+                                    }
+                                }
+                            }
+                        }
+                        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 720, height: 560)
+    }
+
+    private func sourceName(_ m: ModelRecord) -> String {
+        if m.path.hasPrefix(GhostPaths.modelsDirectory) { return "Ghost State" }
+        switch m.sourceKind {
+        case .huggingface: return "Hugging Face cache"
+        case .lmstudio: return "LM Studio"
+        default: return m.source.isEmpty ? "Folder" : m.source
+        }
     }
 }

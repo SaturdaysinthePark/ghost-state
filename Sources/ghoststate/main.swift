@@ -29,6 +29,8 @@ MODELS AND SYSTEM
   ghoststate connect [TOOL] [--model NAME]   Settings for Claude Code, OpenCode, Cline, Python, curl
   ghoststate idle [MINUTES|off]              Stop models after this long without requests
   ghoststate history [--hours N] [--json]    Memory, swap and speed over time
+  ghoststate usage [--hours N] [--json]      Tokens generated through the router, by model and tool
+  ghoststate test MODEL [--json]             Coding tests: real tasks, the model's code checked in a sandbox
   ghoststate fit MODEL [--context N] [--memory GB]  Will the model fit in memory right now?
   ghoststate inspect FILE.gguf               Print a GGUF file's metadata
   ghoststate join MODEL                      Join a model's separate parts into one file (for Splash)
@@ -307,6 +309,20 @@ case "history":
         let speed = s.tokensPerSecond.map { $0 > 0 ? String(format: "%.0f tok/s", $0) : "idle" } ?? ""
         print("\(fmt.string(from: s.time).rightPad(8)) \(gb(Int64(s.availableBytes)).leftPad(8))  \(gb(Int64(s.swapUsedBytes)).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
     }
+
+case "test":
+    guard args.count >= 2 else { die("usage: ghoststate test MODEL", code: 2) }
+    let c = await client()
+    let port = (try? await c.settings())?.routerPort ?? ModelRouter.defaultPort
+    let name = await findModel(args[1], with: c).name
+    if !json { print("Coding tests for \(name): \(CodingSuite.tasks.count) tasks; the model's code runs in a sandbox (no network, no writes outside a scratch folder).\n") }
+    let summary = await CodingSuite.run(model: name, port: port) { r in
+        guard !json else { return }
+        let mark = r.passed ? "✓" : "✗"
+        print("\(mark) \(r.title.rightPad(18)) \(String(format: "%5.1f s", r.seconds))\(r.passed ? "" : "  " + r.detail.replacingOccurrences(of: "\n", with: " ").prefix(90))")
+    }
+    if json { printJSON(summary); break }
+    print("\n\(summary.passed) of \(summary.results.count) passed in \(String(format: "%.0f", summary.seconds)) s")
 
 case "usage":
     let c = await client()

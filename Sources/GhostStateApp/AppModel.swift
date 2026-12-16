@@ -14,6 +14,32 @@ final class AppModel {
     }
 
     var connection: Connection = .connecting
+    /// Set by a ghoststate:// link; the main window follows it.
+    var linkScreen: SidebarItem?
+    var discoverRequest: (query: String?, repo: String?)?
+    /// A model a link asked to start, waiting for the user to confirm.
+    var startRequest: ModelRecord?
+    var linkProblem: String?
+
+    func open(_ url: URL) {
+        guard let link = GhostLink(url) else { linkProblem = "Ghost State does not understand the link \(url.absoluteString)."; return }
+        switch link {
+        case .screen(let s):
+            if s == "settings" { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
+            else { linkScreen = SidebarItem(rawValue: s) }
+        case .discover(let q, let repo):
+            discoverRequest = (q, repo)
+            linkScreen = .discover
+        case .start(let name):
+            if let m = textModels.first(where: { $0.name == name || $0.id == name }) ?? textModels.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                startRequest = m
+                linkScreen = .overview
+            } else {
+                linkProblem = "A link asked to start “\(name)”, but there is no such model on this Mac."
+            }
+        }
+        NSApp.activate()
+    }
     var state: ServiceState?
     var models: [ModelRecord] = []
     var library: LibrarySummary?
@@ -93,7 +119,8 @@ final class AppModel {
             let before = previousJobs[job.id]
             guard before == .running, job.status != .running else { continue }
             if job.kind == "benchmark" { Task { await refreshBenchmarks() } }
-            if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary() } }
+            if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary(); await refreshDuplicates() } }
+            if job.kind == "stop" || job.kind == "idle-stop", let client { Task { if let m = try? await client.measurements() { measurements = m } } }
             Task { await refreshActivity() }
             notify(job)
         }
@@ -159,10 +186,21 @@ final class AppModel {
 
     // MARK: actions
 
+    /// Memory models really used when they ran (fit estimates prefer these).
+    var measurements: [MemoryMeasurement] = []
+    /// Identical model files kept in more than one place.
+    var duplicates: [DuplicateGroup] = []
+
+    func refreshDuplicates() async {
+        guard let client, let d = try? await client.duplicates() else { return }
+        duplicates = d
+    }
+
     func refreshModels(force: Bool = false) async {
         guard let client else { return }
         loadingModels = true
         defer { loadingModels = false }
+        if let m = try? await client.measurements() { measurements = m }
         do {
             models = try await client.models(refresh: force)
             library = try await client.library()
@@ -268,7 +306,7 @@ final class AppModel {
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
         return FitEstimate.estimate(model: model, contextTokens: context, options: options, draft: draft,
-                                    memory: s.system, freedByStopping: freed)
+                                    memory: s.system, freedByStopping: freed, measured: measurements)
     }
 
     func refreshBenchmarks() async {
@@ -304,6 +342,7 @@ final class AppModel {
             do {
                 _ = try await client.trash(modelID: model.id, confirmName: model.name)
                 await refreshLibrary()
+                await refreshDuplicates()
             } catch { report(error) }
         }
     }

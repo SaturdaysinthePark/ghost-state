@@ -70,6 +70,7 @@ struct DiscoverView: View {
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
+        .task(id: app.discoverRequest?.repo ?? app.discoverRequest?.query) { await followLink() }
         .onChange(of: sort) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
     }
 
@@ -155,6 +156,21 @@ struct DiscoverView: View {
             Section(title) {
                 ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
             }
+        }
+    }
+
+    /// A ghoststate://discover link: search for its text, or open its repository's card.
+    private func followLink() async {
+        guard let req = app.discoverRequest else { return }
+        app.discoverRequest = nil
+        if let repo = req.repo {
+            query = repo
+            results = await app.hubSearch(repo, sort: .downloads, limit: 10)
+            if !results.contains(where: { $0.id == repo }) { results.insert(HubModel(id: repo), at: 0) }
+            selected = repo
+        } else if let q = req.query {
+            query = q
+            await search()
         }
     }
 

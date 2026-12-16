@@ -136,6 +136,11 @@ public struct GhostClient: Sendable {
     }
     public func settings() async throws -> GhostSettings { try await call("/settings", as: GhostSettings.self) }
 
+    private struct DuplicatesBody: Decodable { var groups: [DuplicateGroup] }
+    public func duplicates() async throws -> [DuplicateGroup] { try await call("/duplicates", timeout: 120, as: DuplicatesBody.self).groups }
+    private struct MeasurementsBody: Decodable { var measurements: [MemoryMeasurement] }
+    public func measurements() async throws -> [MemoryMeasurement] { try await call("/measurements", as: MeasurementsBody.self).measurements }
+
     private struct ActivityBody: Decodable { var jobs: [JobRecord] }
     /// Activity for the last `days` (stored for 30 days), newest first.
     public func activity(days: Double = 30) async throws -> [JobRecord] {

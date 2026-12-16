@@ -139,9 +139,46 @@ public actor GhostService {
         self.history = try? HistoryStore(path: stateDirectory.appendingPathComponent("history.sqlite"))
         if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("benchmarks.json")),
            let saved = try? GhostJSON.decoder().decode([BenchmarkResult].self, from: data) { benchmarks = saved }
+        if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("measurements.json")),
+           let saved = try? GhostJSON.decoder().decode([MemoryMeasurement].self, from: data) { measurements = saved }
     }
 
     private let rootsOverride: ScanRoots?
+    /// Memory each model really used, by context size (see `MemoryMeasurement`).
+    private var measurements: [MemoryMeasurement] = []
+
+    public func memoryMeasurements() -> [MemoryMeasurement] { measurements }
+
+    /// Records what running models use, once they have settled (a minute after starting). Keeps the
+    /// largest seen during a run, one entry per model, engine and context size.
+    func measureRunning(_ states: [EngineState], now: Date = Date()) {
+        var changed = false
+        for e in states {
+            guard let run = e.run, e.status == .running, let bytes = e.footprintBytes, bytes > 0,
+                  now.timeIntervalSince(run.startedAt) > 60 else { continue }
+            let ctx = run.options.contextTokens ?? 0
+            guard ctx > 0 else { continue }
+            if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == e.id && $0.contextTokens == ctx }) {
+                let fresh = measurements[i].date < run.startedAt   // a new run replaces an older one's figure
+                if fresh || Int64(bytes) > measurements[i].bytes {
+                    measurements[i].bytes = fresh ? Int64(bytes) : max(measurements[i].bytes, Int64(bytes)); measurements[i].date = now; changed = true
+                }
+            } else {
+                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: e.id, contextTokens: ctx, bytes: Int64(bytes), date: now))
+                changed = true
+            }
+        }
+        if changed, let data = try? GhostJSON.encoder(pretty: true).encode(measurements) {
+            try? Files.writeAtomically(data, to: stateDirectory.appendingPathComponent("measurements.json"))
+        }
+    }
+
+    /// Identical model files kept in more than one place.
+    public func duplicates() async -> [DuplicateGroup] {
+        let models = await modelList()
+        let inUse = Set(await engines.currentRuns().map(\.modelID))
+        return Duplicates.find(models, inUse: inUse, ownFolder: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+    }
     /// Memory and speed history; nil if the database could not be opened (history is optional).
     public let history: HistoryStore?
     private var background: Task<Void, Never>?
@@ -213,6 +250,7 @@ public actor GhostService {
         let perMinute = max(1, Int(60 / interval))
         if tick % (perMinute * 60) == 0 { try? await history?.prune() }
         if tick % max(1, perMinute / 2) == 0 { await unloadIdle() }
+        if tick % perMinute == 0 { measureRunning(states) }
     }
 
     /// Stops models that have had no requests for the configured number of minutes.
@@ -414,6 +452,10 @@ public actor GhostService {
             let hours = min(24 * 7, max(0.05, Double(req.query["hours"] ?? "1") ?? 1))
             let points = min(2000, max(10, Int(req.query["points"] ?? "300") ?? 300))
             return .json(["samples": await historySamples(hours: hours, points: points)])
+        case ("GET", ["duplicates"]):
+            return .json(["groups": await duplicates()])
+        case ("GET", ["measurements"]):
+            return .json(["measurements": measurements])
         case ("GET", ["activity"]):
             let days = min(90, max(0.01, Double(req.query["days"] ?? "30") ?? 30))
             return .json(["jobs": await activity(days: days)])

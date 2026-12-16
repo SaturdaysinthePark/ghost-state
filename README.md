@@ -20,7 +20,7 @@ from the Dock, the menu bar or the command line.
 
 <br>
 
-<img src="docs/assets/overview.png" alt="Ghost State overview: memory, library, history and quick start" width="880">
+<img src="docs/assets/overview.png" alt="Ghost State overview: the running model, live, and where memory goes" width="880">
 
 </div>
 
@@ -44,9 +44,14 @@ treats memory as the scarce resource it is on a Mac.
 - Reads each model's own files (GGUF headers, `config.json`, `model_index.json`) to tell language
   models from image pipelines, speech, embedding and draft models, and parts such as vision projectors.
 - Models split into several files are shown as one; copies of the same model in different
-  quantizations are grouped, so duplicates are easy to spot.
-- **Discover** searches Hugging Face and shows which download fits this Mac *before* you download.
-  Downloads resume after interruptions and are checked against Hugging Face's checksums.
+  quantizations are grouped.
+- **Duplicates**: the same model file kept by several apps (the Hugging Face cache, LM Studio, a
+  downloads folder) is found byte for byte, with how much removing the extra copies frees.
+- **Discover** opens on what is trending and fits this Mac, with sort and filters (size, coding,
+  vision, reasoning, publisher). Each model's card has a Faster ↔ Smarter slider over its
+  quantizations with the right one for this Mac preselected.
+- Downloads queue, resume after interruptions, are checked against Hugging Face's checksums, and
+  can start the model when they finish.
 
 **Start anything, on the right engine**
 - Only engines that can actually run a model are offered, with a reason when none can.
@@ -59,15 +64,24 @@ treats memory as the scarce resource it is on a Mac.
 - Before starting, a **fit estimate** — weights, context and working memory against what is free —
   warns when a model will push the Mac into swap.
 - Real per-engine memory, including memory-mapped weights that other tools miss.
+- **Where memory goes**: a flow from installed memory through macOS, the model's weights and its
+  working memory to what is free, with a preview of any model before you start it.
+- Once a model has run, fit estimates use the memory it **really used**, not a formula.
 - **History** of free memory, swap, pressure and the running model's memory, kept for 7 days.
-- **Idle unloading** stops a model after a set time without requests.
+- **Idle unloading** stops a model after a set time without requests; with it off, an **idle
+  reminder** (a notification with a Stop button) says when a model has sat unused for a while.
 
 **One address for every model**
 - A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI and Anthropic APIs**. Ask for
   any model by name and Ghost State starts it on the right engine, switching models when needed.
 - Point **Claude Code**, OpenCode, Cline or your own scripts at it: the Connect screen (and
   `ghoststate connect`) gives ready-to-paste settings. Tool calls and streaming are translated both ways.
-- A **chat** window and a **side-by-side compare** for trying models on your own prompts.
+- **Tokens generated**: every request through the router is recorded (model, tool, tokens, speed),
+  charted by hour or day and filterable by model and tool. Connect shows which tools are connected.
+- A **chat** window with saved conversations, and a **side-by-side compare** for trying models on
+  your own prompts.
+- **Coding tests**: eight small Python tasks to compare models by whether their code works. The
+  model's code runs in a sandbox with no network and no writes outside a scratch folder.
 
 **Speed, measured properly**
 - Benchmarks report generation speed, time to first token and prompt speed separately.
@@ -76,10 +90,18 @@ treats memory as the scarce resource it is on a Mac.
 **A real Mac app**
 - Dock window and menu bar panel; a background helper keeps models running when the window closes.
 - Notifications when long operations finish, open at login, and a local API for scripts.
+- Activity is kept for 30 days, grouped by day, with filters.
+- Light and dark appearance, following the Mac or set in Settings.
+- `ghoststate://` links: `ghoststate://discover?repo=OWNER/NAME` opens a model's card,
+  `ghoststate://start?model=NAME` asks to start a model (Ghost State always confirms).
 - Move to Trash with checks: never a running model, never outside the folders Ghost State scans.
 
 <div align="center">
 <img src="docs/assets/models.png" alt="Models library with kinds, sizes and engines" width="880">
+</div>
+
+<div align="center">
+<img src="docs/assets/activity.png" alt="Tokens generated through the router, by model and tool, and the Activity list" width="880">
 </div>
 
 <div align="center">
@@ -116,6 +138,8 @@ ghoststate fit Qwen3.6 --context 32768    # will it fit in memory right now?
 ghoststate start Qwen3.6 --engine llamacpp
 ghoststate bench llamacpp                 # generation speed, first token, prompt speed
 ghoststate history --hours 24             # memory, swap and speed over time
+ghoststate usage --hours 168              # tokens generated through the router, by model and tool
+ghoststate test Qwen3.6                   # coding tests, the model's code checked in a sandbox
 ghoststate idle 30                        # stop models after 30 minutes without requests
 ghoststate join MODEL                     # one-file copy for engines that need it
 ghoststate trash MODEL                    # move a model to the Trash (asks for its name)

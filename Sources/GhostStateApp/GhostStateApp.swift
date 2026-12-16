@@ -12,6 +12,7 @@ struct GhostStateApp: App {
             MainView()
                 .environment(app)
                 .modifier(AppearanceModifier())
+                .onOpenURL { app.open($0) }
                 .frame(minWidth: 900, minHeight: 560)
                 .onAppear { app.start() }
         }
@@ -107,6 +108,19 @@ struct MainView: View {
             case .activity: ActivityView()
             }
         }
+        .onChange(of: app.linkScreen) { if let s = app.linkScreen { section = s; app.linkScreen = nil } }
+        .confirmationDialog("Start \(app.startRequest?.name ?? "")?",
+                            isPresented: Binding(get: { app.startRequest != nil }, set: { if !$0 { app.startRequest = nil } })) {
+            if let m = app.startRequest, let e = m.engines.first {
+                Button("Start on \(app.engineName(e))") { app.start(m, on: e); app.startRequest = nil }
+            }
+            Button("Cancel", role: .cancel) { app.startRequest = nil }
+        } message: {
+            Text("A link asked Ghost State to start this model. Starting it may stop the model that is running now.")
+        }
+        .alert("Link not opened", isPresented: Binding(get: { app.linkProblem != nil }, set: { if !$0 { app.linkProblem = nil } })) {
+            Button("OK") { app.linkProblem = nil }
+        } message: { Text(app.linkProblem ?? "") }
         .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
         .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") { showWelcome = true } }
         .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {

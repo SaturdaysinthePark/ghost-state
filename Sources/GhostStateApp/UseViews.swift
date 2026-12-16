@@ -45,6 +45,8 @@ struct ConnectView: View {
                 }
                 .glassCard()
 
+                ConnectedTools()
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Picker("Tool", selection: $tool) {
@@ -87,6 +89,49 @@ struct ConnectView: View {
                 modelName = app.runningEngine?.run?.modelName ?? models.first?.name ?? ""
             }
         }
+    }
+}
+
+/// Coding test results: a row per task, a column per model.
+struct SuiteGrid: View {
+    let models: [String]
+    let results: [String: [CodingSuite.Result]]
+    let running: String?
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
+            GridRow {
+                Text("Coding tests").font(.callout.weight(.semibold))
+                ForEach(models, id: \.self) { m in
+                    let r = results[m] ?? []
+                    HStack(spacing: 6) {
+                        Text(m).lineLimit(1).truncationMode(.middle)
+                        Text("\(r.filter(\.passed).count)/\(CodingSuite.tasks.count)").font(Spectral.number(15))
+                            .foregroundStyle(Spectral.mint)
+                        if running == m { ProgressView().controlSize(.mini) }
+                    }
+                    .font(.callout.weight(.semibold))
+                }
+            }
+            ForEach(CodingSuite.tasks, id: \.id) { t in
+                GridRow {
+                    Text(t.title).foregroundStyle(.secondary)
+                    ForEach(models, id: \.self) { m in
+                        if let r = results[m]?.first(where: { $0.taskID == t.id }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: r.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .foregroundStyle(r.passed ? Spectral.ok : Spectral.danger)
+                                Text(String(format: "%.1f s", r.seconds)).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            .help(r.detail)
+                        } else {
+                            Text("—").foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+        }
+        .font(.callout)
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 }
 
@@ -151,6 +196,8 @@ struct CompareView: View {
     @State private var results: [String: ChatTurn] = [:]
     @State private var running: String?
     @State private var task: Task<Void, Never>?
+    @State private var suite: [String: [CodingSuite.Result]] = [:]
+    @State private var suiteTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -160,6 +207,13 @@ struct CompareView: View {
             HStack {
                 Text("Models run one after the other, so each gets the whole Mac's memory.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if suiteTask != nil {
+                    Button("Stop Tests", systemImage: "stop.fill") { suiteTask?.cancel(); suiteTask = nil; running = nil }
+                } else {
+                    Button("Coding Tests", systemImage: "checklist") { runSuite() }
+                        .disabled(left.isEmpty || right.isEmpty || left == right || task != nil)
+                        .help("\(CodingSuite.tasks.count) small Python tasks for each model; their code is checked in a sandbox (no network, no writes outside a scratch folder)")
+                }
                 if task != nil {
                     Button("Stop", systemImage: "stop.fill") { task?.cancel(); task = nil; running = nil }
                 } else {
@@ -168,6 +222,7 @@ struct CompareView: View {
                         .disabled(left.isEmpty || right.isEmpty || left == right || prompt.isEmpty)
                 }
             }
+            if !suite.isEmpty { SuiteGrid(models: [left, right], results: suite, running: suiteTask != nil ? running : nil) }
             if let a = results[left]?.stats, let b = results[right]?.stats, running == nil {
                 ResultStrip(left: (left, a), right: (right, b))
             }
@@ -212,6 +267,23 @@ struct CompareView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    private func runSuite() {
+        suite = [:]
+        let models = [left, right], port = app.routerPort
+        suiteTask = Task {
+            for m in models {
+                if Task.isCancelled { break }
+                running = m
+                suite[m] = []
+                _ = await CodingSuite.run(model: m, port: port) { r in
+                    Task { @MainActor in suite[m, default: []].append(r) }
+                }
+            }
+            running = nil
+            suiteTask = nil
+        }
+    }
+
     private func run() {
         results = [:]
         let models = [left, right], text = prompt, port = app.routerPort
@@ -236,5 +308,42 @@ struct CompareView: View {
             running = nil
             task = nil
         }
+    }
+}
+
+/// Which tools have used the router lately: a pill per tool, live (particle border) when it sent
+/// a request in the last 10 minutes.
+struct ConnectedTools: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        let day = Date().addingTimeInterval(-86_400)
+        let recent = app.requests.filter { $0.time > day }
+        let tools = Dictionary(grouping: recent, by: \.tool).map { (tool: $0.key, last: $0.value.map(\.time).max()!, tokens: $0.value.compactMap(\.completionTokens).reduce(0, +), count: $0.value.count) }
+            .sorted { $0.last > $1.last }
+        VStack(alignment: .leading, spacing: 12) {
+            CardTitle(title: "Connected tools", systemImage: "dot.radiowaves.left.and.right")
+            if tools.isEmpty {
+                Text("No tool has used the router in the last 24 hours. Paste the settings below into a tool, send it a message, and it shows up here.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            FlowRow(spacing: 10) {
+                ForEach(tools, id: \.tool) { t in
+                    let live = Date().timeIntervalSince(t.last) < 600
+                    let own = t.tool.hasPrefix("Ghost State")
+                    HStack(spacing: 10) {
+                        Circle().fill(live ? Spectral.mint : Spectral.inkTertiary).frame(width: 8, height: 8)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(t.tool + (live && !own ? " connected" : "")).font(.callout.weight(.semibold))
+                            Text("\(t.count) request\(t.count == 1 ? "" : "s") · \(t.tokens) tokens · \(t.last.formatted(.relative(presentation: .named)))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Capsule().fill(Spectral.inset))
+                    .particleBorder(radius: 30, active: live)
+                }
+            }
+        }
+        .glassCard()
     }
 }
