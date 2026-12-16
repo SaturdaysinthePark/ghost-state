@@ -29,12 +29,13 @@ public enum HTTPClient {
 
     /// POSTs JSON and yields the response's lines as they arrive (server-sent events).
     /// The first value is the HTTP status as "status: N".
-    public static func streamLines(_ url: URL, json body: JSONValue, timeout: Double) -> AsyncThrowingStream<String, Error> {
+    public static func streamLines(_ url: URL, json body: JSONValue, timeout: Double, headers: [String: String] = [:]) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
                 req.httpMethod = "POST"
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
                 req.httpBody = try? JSONEncoder().encode(body)
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = timeout

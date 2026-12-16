@@ -11,6 +11,7 @@ struct GhostStateApp: App {
         Window("Ghost State", id: "main") {
             MainView()
                 .environment(app)
+                .modifier(AppearanceModifier())
                 .frame(minWidth: 900, minHeight: 560)
                 .onAppear { app.start() }
         }
@@ -23,14 +24,14 @@ struct GhostStateApp: App {
         }
 
         MenuBarExtra {
-            MenuBarView().environment(app).onAppear { app.start() }
+            MenuBarView().environment(app).modifier(AppearanceModifier()).onAppear { app.start() }
         } label: {
             MenuBarIcon().environment(app)
         }
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView().environment(app)
+            SettingsView().environment(app).modifier(AppearanceModifier())
         }
     }
 }

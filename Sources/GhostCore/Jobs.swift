@@ -44,7 +44,12 @@ public actor JobManager {
     private let keep: Int
     private var waiters: [String: [CheckedContinuation<JobRecord, Never>]] = [:]
 
+    private var onFinish: (@Sendable (JobRecord) -> Void)?
+
     public init(keep: Int = 20) { self.keep = keep }
+
+    /// Called with each job as it finishes (the helper stores them so Activity outlives restarts).
+    public func setOnFinish(_ f: @escaping @Sendable (JobRecord) -> Void) { onFinish = f }
 
     @discardableResult
     public func submit(kind: String, label: String, group: String? = nil,
@@ -121,6 +126,7 @@ public actor JobManager {
             r.result = value
         }
         records[id] = r
+        onFinish?(r)
         for w in waiters.removeValue(forKey: id) ?? [] { w.resume(returning: r) }
         trim()
     }

@@ -263,7 +263,11 @@ struct CompareView: View {
         .padding(16)
         .navigationTitle("Compare")
         .onAppear {
-            let names = app.textModels.map(\.name)
+            // The two smallest models that fit (each runs alone, so each needs the whole Mac).
+            let fitting = app.textModels
+                .filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict != .tooBig }
+                .sorted { $0.sizeBytes < $1.sizeBytes }
+            let names = (fitting.isEmpty ? app.textModels.sorted { $0.sizeBytes < $1.sizeBytes } : fitting).map(\.name)
             if left.isEmpty { left = names.first ?? "" }
             if right.isEmpty { right = names.dropFirst().first ?? "" }
         }
@@ -301,7 +305,7 @@ struct CompareView: View {
                 running = m
                 results[m] = ChatTurn(role: "assistant", text: "")
                 do {
-                    for try await event in RouterChat.stream(model: m, messages: [.init(role: "user", content: text)], temperature: 0, port: port) {
+                    for try await event in RouterChat.stream(model: m, messages: [.init(role: "user", content: text)], temperature: 0, port: port, client: "Ghost State Compare") {
                         switch event {
                         case .thinking(let t): results[m]?.thinking += t
                         case .text(let t): results[m]?.text += t

@@ -190,8 +190,8 @@ public actor EngineManager {
                                    footprintBytes: footprint,
                                    weightsBytes: run?.weightsBytes.map { UInt64(max(0, $0)) }, workingBytes: working,
                                    liveTokensPerSecond: run == nil ? nil : activity[a.id]?.tokensPerSecond,
-                                   lastActive: run == nil ? nil : activity[a.id]?.lastActive,
-                                   reportsActivity: run == nil ? nil : activity[a.id] != nil,
+                                   lastActive: run == nil ? nil : [activity[a.id]?.lastActive, routedLast[a.id]].compactMap { $0 }.max(),
+                                   reportsActivity: run == nil ? nil : activity[a.id] != nil || routedLast[a.id] != nil,
                                    lastExit: lastExit[a.id], install: a.install,
                                    api: a.api, isService: a is any ServiceEngineAdapter, webURL: web))
         }

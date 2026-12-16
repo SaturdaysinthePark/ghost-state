@@ -121,7 +121,7 @@ public enum RouterChat {
     }
 
     public static func stream(model: String, messages: [Message], maxTokens: Int = 2048, temperature: Double? = nil,
-                              port: Int = ModelRouter.defaultPort) -> AsyncThrowingStream<Event, Error> {
+                              port: Int = ModelRouter.defaultPort, client: String = "Ghost State Chat") -> AsyncThrowingStream<Event, Error> {
         var body: [String: JSONValue] = [
             "model": .string(model), "stream": true, "max_tokens": .number(Double(maxTokens)),
             "stream_options": ["include_usage": true],
@@ -137,7 +137,7 @@ public enum RouterChat {
                 var chunks = 0
                 var usage: (Int?, Int?) = (nil, nil)
                 do {
-                    for try await line in HTTPClient.streamLines(url, json: request, timeout: 3600) {
+                    for try await line in HTTPClient.streamLines(url, json: request, timeout: 3600, headers: ["X-GhostState-Client": client]) {
                         if line.hasPrefix("status: ") {
                             let status = Int(line.dropFirst(8)) ?? 0
                             if status != 200 { throw EngineError.requestFailed("The router answered HTTP \(status)") }

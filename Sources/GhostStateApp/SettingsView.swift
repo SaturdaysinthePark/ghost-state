@@ -7,6 +7,10 @@ struct SettingsView: View {
     @AppStorage("showInDock") private var showInDock = true
     @State private var folders: [String] = []
     @State private var loginItem = false
+    @AppStorage("idleReminderMinutes") private var reminderMinutes = 30
+    @AppStorage("notifyDownloads") private var notifyDownloads = true
+    @AppStorage("notifyFinished") private var notifyFinished = true
+    @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
         Form {
@@ -47,10 +51,29 @@ struct SettingsView: View {
                     Text("After 1 hour").tag(60)
                     Text("After 2 hours").tag(120)
                 }
-                Text("Frees memory when a model has had no requests for a while. Works for engines that report their activity (llama.cpp).")
+                Text("Frees memory when a model has had no requests for a while. Works for any model whose requests go through Ghost State's router, and for engines that report their own activity (llama.cpp, Splash).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Notifications") {
+                Picker("Remind me about idle models", selection: $reminderMinutes) {
+                    Text("Never").tag(0)
+                    Text("After 15 minutes").tag(15)
+                    Text("After 30 minutes").tag(30)
+                    Text("After 1 hour").tag(60)
+                }
+                Text("A reminder with a Stop button, once per idle stretch. When your Mac is short of memory it comes after 10 minutes. Not sent if Ghost State would stop the model sooner itself.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("When a download finishes", isOn: $notifyDownloads)
+                Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished)
+                Text("Failures are always shown. Notifications appear only while Ghost State is in the background.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("App") {
+                Picker("Appearance", selection: $appearance) {
+                    Text("Match the Mac").tag("system")
+                    Text("Light").tag("light")
+                    Text("Dark").tag("dark")
+                }
                 Toggle("Open at login", isOn: Binding(get: { loginItem }, set: { app.opensAtLogin = $0; loginItem = app.opensAtLogin }))
                 Toggle("Show in Dock", isOn: $showInDock)
                     .onChange(of: showInDock) { applyDockPolicy(showInDock) }
@@ -76,7 +99,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 600)
+        .frame(width: 560, height: 680)
         .onAppear { reload(); loginItem = app.opensAtLogin }
     }
 

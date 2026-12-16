@@ -46,7 +46,13 @@ final class AppModel {
         guard loop == nil else { return }
         loop = Task { [weak self] in await self?.run() }
         if Self.isBundled {
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            let center = UNUserNotificationCenter.current()
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+            let stop = UNNotificationAction(identifier: "stop", title: "Stop Model")
+            let keep = UNNotificationAction(identifier: "keep", title: "Keep Running")
+            center.setNotificationCategories([UNNotificationCategory(identifier: "idle", actions: [stop, keep], intentIdentifiers: [])])
+            NotificationHandler.shared.onStop = { [weak self] engineID in self?.stop(engineID) }
+            center.delegate = NotificationHandler.shared
         }
     }
 
@@ -59,6 +65,7 @@ final class AppModel {
                 client = c
                 if models.isEmpty { await refreshModels() }
                 await refreshHistory()
+                await refreshActivity()
                 if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
                 Task { await checkForUpdates() }
                 for try await s in c.events() {
@@ -87,9 +94,54 @@ final class AppModel {
             guard before == .running, job.status != .running else { continue }
             if job.kind == "benchmark" { Task { await refreshBenchmarks() } }
             if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary() } }
+            Task { await refreshActivity() }
             notify(job)
         }
         previousJobs = Dictionary(uniqueKeysWithValues: s.jobs.map { ($0.id, $0.status) })
+        checkIdle(s)
+    }
+
+    // MARK: idle reminders
+
+    /// Runs already reminded about (engine id + start time), so each run is reminded once.
+    private var reminded: Set<String> = []
+
+    /// What an idle reminder would say now, if one is due: shown in the app too, not only as a notification.
+    struct IdleNotice: Equatable { var engineID: String; var model: String; var minutes: Int; var gigabytes: Double; var pressure: Bool }
+    var idleNotice: IdleNotice?
+
+    /// Minutes after which an idle model earns a reminder (0: never). Sooner under memory pressure.
+    static var reminderMinutes: Int { UserDefaults.standard.object(forKey: "idleReminderMinutes") as? Int ?? 30 }
+
+    private func checkIdle(_ s: ServiceState, now: Date = Date()) {
+        let minutes = Self.reminderMinutes
+        var notice: IdleNotice?
+        for e in s.engines {
+            guard let run = e.run, e.status == .running, let last = e.lastActive else { continue }
+            let pressure = s.system.pressure == .warning || s.system.pressure == .critical
+            let due = Double(pressure ? min(10, minutes) : minutes) * 60
+            // Only when Ghost State would not stop it itself before then.
+            if let unload = idleMinutes, unload > 0, unload <= (pressure ? min(10, minutes) : minutes) { continue }
+            let idle = now.timeIntervalSince(last)
+            guard minutes > 0, idle >= due else { continue }
+            let n = IdleNotice(engineID: e.id, model: run.modelName, minutes: Int(idle / 60),
+                               gigabytes: Double(e.footprintBytes ?? 0) / 1_073_741_824, pressure: pressure)
+            notice = n
+            let key = e.id + "@" + String(run.startedAt.timeIntervalSince1970) + "@" + String(Int(last.timeIntervalSince1970))
+            if !reminded.contains(key) { reminded.insert(key); remind(n) }
+        }
+        if idleNotice != notice { idleNotice = notice }
+    }
+
+    private func remind(_ n: IdleNotice) {
+        guard Self.isBundled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(n.model) has been idle for \(n.minutes) minutes"
+        content.body = String(format: "It is holding %.1f GB of memory%@. Stop it to free that up; the router starts it again on the next request.",
+                              n.gigabytes, n.pressure ? " while your Mac is short of memory" : "")
+        content.categoryIdentifier = "idle"
+        content.userInfo = ["engine": n.engineID]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "idle-" + n.engineID, content: content, trigger: nil))
     }
 
     // MARK: derived
@@ -123,6 +175,27 @@ final class AppModel {
         if let m = try? await client.models(refresh: true) { models = m }
         if let l = try? await client.library() { library = l }
     }
+
+    // MARK: activity
+
+    /// Stored activity (30 days) and routed requests, for the Activity screen.
+    var activity: [JobRecord] = []
+    var requests: [RequestRecord] = []
+    var requestHours: Double = 24
+
+    func refreshActivity() async {
+        guard let client else { return }
+        if let a = try? await client.activity(days: 30) { activity = a }
+        if let r = try? await client.requests(hours: max(requestHours, 24 * 30)) { requests = r }
+    }
+
+    func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
+        guard let client else { return nil }
+        return try? await client.usage(hours: hours, buckets: buckets, models: models, tools: tools)
+    }
+
+    /// When each model last answered a request through the router.
+    func lastUsed(_ model: ModelRecord) -> Date? { requests.first { $0.model == model.name }?.time }
 
     func refreshHistory() async {
         guard let client else { return }
@@ -282,6 +355,9 @@ final class AppModel {
 
     private func notify(_ job: JobRecord) {
         guard Self.isBundled, !NSApp.isActive else { return }
+        let defaults = UserDefaults.standard
+        if job.kind == "download", defaults.object(forKey: "notifyDownloads") as? Bool == false { return }
+        if job.kind != "download", job.status != .failed, defaults.object(forKey: "notifyFinished") as? Bool == false { return }
         let content = UNMutableNotificationContent()
         content.title = job.status == .failed ? "\(job.label) failed" : job.label
         if job.status == .failed {
@@ -292,5 +368,25 @@ final class AppModel {
             content.body = String(format: "Done in %.1f s", job.elapsed())
         }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: job.id, content: content, trigger: nil))
+    }
+}
+
+/// Handles the buttons on Ghost State's notifications.
+final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = NotificationHandler()
+    @MainActor var onStop: ((String) -> Void)?
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        let engine = response.notification.request.content.userInfo["engine"] as? String
+        let action = response.actionIdentifier
+        done()
+        guard action == "stop", let engine else { return }
+        Task { @MainActor in self.onStop?(engine) }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound])
     }
 }

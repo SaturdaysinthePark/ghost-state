@@ -308,6 +308,19 @@ case "history":
         print("\(fmt.string(from: s.time).rightPad(8)) \(gb(Int64(s.availableBytes)).leftPad(8))  \(gb(Int64(s.swapUsedBytes)).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
     }
 
+case "usage":
+    let c = await client()
+    let hours = option("--hours", in: args).flatMap(Double.init) ?? 24
+    let report: UsageReport
+    do { report = try await c.usage(hours: hours, buckets: 1) } catch { die(error.localizedDescription) }
+    if json { printJSON(report); break }
+    if report.requests == 0 { print("No requests through the router in the last \(Int(hours)) hours."); break }
+    print("\(report.totalTokens) tokens in \(report.requests) requests" + (report.averageTokensPerSecond.map { String(format: ", %.0f tok/s on average", $0) } ?? ""))
+    print("\nBy model")
+    for (m, t) in report.tokensByModel.sorted(by: { $0.value > $1.value }) { print("  \(m.rightPad(40)) \(t)") }
+    print("\nBy tool")
+    for (m, t) in report.tokensByTool.sorted(by: { $0.value > $1.value }) { print("  \(m.rightPad(40)) \(t)") }
+
 case "chat":
     guard args.count >= 3 else { die("usage: ghoststate chat MODEL \"message\"", code: 2) }
     let c = await client()

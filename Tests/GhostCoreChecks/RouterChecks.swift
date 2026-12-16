@@ -149,6 +149,44 @@ func makeRouterChecks() -> [Check] { [
             expect((count.json?["input_tokens"]?.numberValue ?? 0) >= 100, "token estimate")
         }
     }),
+    ("router: requests are recorded with tool, tokens and speed; Activity is stored", {
+        try await RouterHarness.with { r in
+            await r.h.service.restore()   // wires finished jobs into the history database
+            _ = try await r.post("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "messages": [["role": "user", "content": "hi"]]],
+                                 headers: ["Content-Type": "application/json", "User-Agent": "OpenAI/Python 1.40"])
+            _ = try await r.stream("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "stream": true, "messages": [["role": "user", "content": "hi"]]])
+            _ = try await r.post("/v1/messages", ["model": "Tiny-Q4_K_M", "max_tokens": 50, "messages": [["role": "user", "content": "hi"]]],
+                                 headers: ["Content-Type": "application/json", "User-Agent": "claude-cli/2.1.0 (external, cli)"])
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let reqs = try await r.h.client.requests(hours: 1)
+            expectEqual(reqs.count, 3)
+            expectEqual(Set(reqs.map(\.tool)), ["Python", "Claude Code", "Other"])   // URLSession sends its own agent
+            expect(reqs.allSatisfy { $0.model == "Tiny-Q4_K_M" && $0.status == 200 }, "\(reqs)")
+            expect(reqs.allSatisfy { ($0.completionTokens ?? 0) > 0 }, "tokens counted: \(reqs.map(\.completionTokens))")
+            let streamed = reqs.first { $0.tool == "Other" }
+            expect(streamed?.timeToFirstToken != nil, "first token time for streams")
+            let usage = try await r.h.client.usage(hours: 1, buckets: 12)
+            expectEqual(usage.requests, 3)
+            expectEqual(usage.buckets.count, 12)
+            expectEqual(usage.totalTokens, reqs.compactMap(\.completionTokens).reduce(0, +))
+            let onlyCC = try await r.h.client.usage(hours: 1, buckets: 12, tools: ["Claude Code"])
+            expectEqual(onlyCC.requests, 1)
+            expectEqual(onlyCC.tools.count, 3)   // the chips still list every tool
+            let activity = try await r.h.client.activity(days: 1)
+            expect(activity.contains { $0.label.contains("for an API request") }, "start in Activity")
+            let stored = try await r.h.service.history?.jobs(since: Date().addingTimeInterval(-60)) ?? []
+            expect(stored.contains { $0.kind == "start" && $0.status == .done }, "start stored: \(stored.map(\.label))")
+        }
+    }),
+    ("usage: names tools from their User-Agent", {
+        expectEqual(RequestRecord.tool(userAgent: "claude-cli/2.1.0 (external, cli)", client: nil), "Claude Code")
+        expectEqual(RequestRecord.tool(userAgent: "opencode/0.9", client: nil), "OpenCode")
+        expectEqual(RequestRecord.tool(userAgent: "curl/8.7", client: nil), "curl")
+        expectEqual(RequestRecord.tool(userAgent: "anything", client: "Ghost State Chat"), "Ghost State Chat")
+        let r = RequestRecord(time: Date(), model: "m", engine: "e", tool: "t", api: "openai", promptTokens: 10, completionTokens: 101,
+                              seconds: 6, timeToFirstToken: 1, status: 200)
+        expectEqual(r.tokensPerSecond, 20)
+    }),
     ("router: browsers, other hosts and non-JSON posts are refused", {
         try await RouterHarness.with { r in
             let body: JSONValue = ["model": "Tiny-Q4_K_M", "messages": []]

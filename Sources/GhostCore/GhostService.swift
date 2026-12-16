@@ -152,7 +152,36 @@ public actor GhostService {
     public func setBoundPort(_ p: Int) { port = p }
     public func authToken() -> String { token }
 
-    public func restore() async { await engines.restore() }
+    public func restore() async {
+        if let history {
+            await jobs.setOnFinish { job in Task { try? await history.record(job: job) } }
+        }
+        await engines.restore()
+    }
+
+    // MARK: activity and usage
+
+    /// Stores one routed request (the router calls this as each request ends).
+    public func recordRequest(_ r: RequestRecord) async {
+        try? await history?.record(request: r)
+    }
+
+    /// Activity for the last `days`: jobs still in memory (running ones included) merged with stored ones.
+    public func activity(days: Double) async -> [JobRecord] {
+        let live = await jobs.snapshot()
+        let stored = (try? await history?.jobs(since: Date().addingTimeInterval(-days * 86_400))) ?? []
+        let liveIDs = Set(live.map(\.id))
+        return (live + stored.filter { !liveIDs.contains($0.id) }).sorted { $0.started > $1.started }
+    }
+
+    public func requests(hours: Double) async -> [RequestRecord] {
+        (try? await history?.requests(since: Date().addingTimeInterval(-hours * 3600))) ?? []
+    }
+
+    public func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport {
+        let until = Date(), since = until.addingTimeInterval(-hours * 3600)
+        return UsageReport.make(await requests(hours: hours), since: since, until: until, count: buckets, models: models, tools: tools)
+    }
 
     /// Starts the helper's background work: sampling activity and memory every `interval`
     /// seconds into the history, and unloading models idle longer than the configured time.
@@ -382,6 +411,19 @@ public actor GhostService {
             let hours = min(24 * 7, max(0.05, Double(req.query["hours"] ?? "1") ?? 1))
             let points = min(2000, max(10, Int(req.query["points"] ?? "300") ?? 300))
             return .json(["samples": await historySamples(hours: hours, points: points)])
+        case ("GET", ["activity"]):
+            let days = min(90, max(0.01, Double(req.query["days"] ?? "30") ?? 30))
+            return .json(["jobs": await activity(days: days)])
+        case ("GET", ["requests"]):
+            let hours = min(24 * 90, max(0.05, Double(req.query["hours"] ?? "24") ?? 24))
+            return .json(["requests": await requests(hours: hours)])
+        case ("GET", ["usage"]):
+            let hours = min(24 * 90, max(0.05, Double(req.query["hours"] ?? "24") ?? 24))
+            let buckets = min(400, max(1, Int(req.query["buckets"] ?? "48") ?? 48))
+            func set(_ k: String) -> Set<String>? {
+                req.query[k].map { Set($0.split(separator: ",").map { String($0).removingPercentEncoding ?? String($0) }) }
+            }
+            return .json(await usage(hours: hours, buckets: buckets, models: set("models"), tools: set("tools")))
         case ("GET", ["settings"]):
             return .json(settings())
         case ("PUT", ["settings"]):

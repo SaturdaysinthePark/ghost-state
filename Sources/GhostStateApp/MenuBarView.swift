@@ -39,7 +39,7 @@ struct MenuBarView: View {
                         }
                         Text(run.modelName).font(.callout.weight(.medium)).lineLimit(2)
                         HStack(spacing: 6) {
-                            Text("127.0.0.1:\(run.port)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Text(verbatim: "127.0.0.1:\(run.port)").font(.caption.monospaced()).foregroundStyle(.secondary)
                             CopyButton(text: "http://127.0.0.1:\(run.port)/v1")
                             Spacer()
                             if let b = app.latestBenchmark(engineID: e.id, modelID: run.modelID) {

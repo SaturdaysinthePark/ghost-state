@@ -223,7 +223,7 @@ public enum AnthropicBridge {
         .json(["type": "error", "error": ["type": .string(type), "message": .string(message)]] as JSONValue, status: status)
     }
 
-    static func handle(body: Data, router: ModelRouter) async -> HTTPResponse {
+    static func handle(body: Data, router: ModelRouter, tool: String = "Unknown") async -> HTTPResponse {
         guard let request = try? JSONDecoder().decode(JSONValue.self, from: body), case .object = request else {
             return error(400, "invalid_request_error", "The request body is not a JSON object")
         }
@@ -236,17 +236,21 @@ public enum AnthropicBridge {
         let url = URL(string: target.run.baseURL + "/chat/completions")!
         let engines = router.service.engines
         let engineID = target.run.engineID
+        let meter = await router.meter(model: target.model, run: target.run, tool: tool, api: "anthropic")
         await engines.routedRequest(engineID: engineID, started: true)
 
         if request["stream"]?.boolValue != true {
             defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
             do {
                 let r = try await HTTPClient.request(url, method: "POST", json: .object(openAI), timeout: 3600)
+                if let j = r.json { meter.observe(j) }
+                meter.finish(status: r.status)
                 guard r.status == 200, let json = r.json else {
                     return error(502, "api_error", "The engine returned HTTP \(r.status): \(String(decoding: r.body.prefix(300), as: UTF8.self))")
                 }
                 return .json(anthropicResponse(from: json, model: requested))
             } catch {
+                meter.finish(status: 0)
                 return Self.error(502, "api_error", "The engine did not answer: \(error.localizedDescription)")
             }
         }
@@ -255,14 +259,16 @@ public enum AnthropicBridge {
         let events = AsyncStream<Data> { continuation in
             let task = Task {
                 var translator = StreamTranslator(model: requested)
+                var status = 200
                 defer {
+                    meter.finish(status: status)
                     Task { await engines.routedRequest(engineID: engineID, started: false) }
                     continuation.finish()
                 }
                 do {
                     for try await line in HTTPClient.streamLines(url, json: upstream, timeout: 3600) {
                         if line.hasPrefix("status: ") {
-                            let status = Int(line.dropFirst(8)) ?? 0
+                            status = Int(line.dropFirst(8)) ?? 0
                             if status != 200 {
                                 continuation.yield(Data(StreamTranslator.event("error", ["type": "error", "error": [
                                     "type": "api_error", "message": .string("The engine returned HTTP \(status)")]]).utf8))
@@ -274,11 +280,13 @@ public enum AnthropicBridge {
                         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         if payload == "[DONE]" { break }
                         guard let chunk = try? JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8)) else { continue }
+                        meter.observe(chunk)
                         let out = translator.translate(chunk)
                         if !out.isEmpty { continuation.yield(Data(out.utf8)) }
                     }
                     continuation.yield(Data(translator.finish().utf8))
                 } catch {
+                    status = 0
                     continuation.yield(Data(StreamTranslator.event("error", ["type": "error", "error": [
                         "type": "api_error", "message": .string(error.localizedDescription)]]).utf8))
                 }

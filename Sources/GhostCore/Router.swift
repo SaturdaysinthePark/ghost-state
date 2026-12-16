@@ -23,6 +23,7 @@ public actor ModelRouter {
         if req.method == "POST", !(req.headers["content-type"] ?? "").contains("application/json") {
             return openAIError(415, "Send JSON with Content-Type: application/json")
         }
+        let tool = RequestRecord.tool(userAgent: req.headers["user-agent"], client: req.headers["x-ghoststate-client"])
         let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
         switch (req.method, path) {
         case ("GET", "/health"), ("GET", "/"):
@@ -30,9 +31,9 @@ public actor ModelRouter {
         case ("GET", "/models"):
             return .json(await modelList())
         case ("POST", "/chat/completions"), ("POST", "/completions"), ("POST", "/embeddings"):
-            return await forwardOpenAI(path: path, body: req.body)
+            return await forwardOpenAI(path: path, body: req.body, tool: tool)
         case ("POST", "/messages"):
-            return await AnthropicBridge.handle(body: req.body, router: self)
+            return await AnthropicBridge.handle(body: req.body, router: self, tool: tool)
         case ("POST", "/messages/count_tokens"):
             return AnthropicBridge.countTokens(body: req.body)
         default:
@@ -83,7 +84,15 @@ public actor ModelRouter {
 
     // MARK: OpenAI pass-through
 
-    func forwardOpenAI(path: String, body: Data) async -> HTTPResponse {
+    /// A meter that stores the request in the history when it ends.
+    func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
+        let service = self.service
+        return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api) { record in
+            Task { await service.recordRequest(record) }
+        }
+    }
+
+    func forwardOpenAI(path: String, body: Data, tool: String = "Unknown") async -> HTTPResponse {
         guard case .object(var json)? = try? JSONDecoder().decode(JSONValue.self, from: body) else {
             return openAIError(400, "The request body is not a JSON object")
         }
@@ -93,23 +102,26 @@ public actor ModelRouter {
         json["model"] = .string(target.run.servedModelName)
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true
-        return await send(url: url, body: .object(json), stream: stream, engineID: target.run.engineID)
+        let meter = path == "/embeddings" ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")
+        return await send(url: url, body: .object(json), stream: stream, engineID: target.run.engineID, meter: meter)
     }
 
     /// Sends a request to an engine and returns its answer, streamed through when asked.
-    func send(url: URL, body: JSONValue, stream: Bool, engineID: String) async -> HTTPResponse {
+    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil) async -> HTTPResponse {
         let engines = service.engines
         await engines.routedRequest(engineID: engineID, started: true)
         if !stream {
             defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
             do {
                 let r = try await HTTPClient.request(url, method: "POST", json: body, timeout: 3600)
+                if let meter { if let j = r.json { meter.observe(j) }; meter.finish(status: r.status) }
                 return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"], body: .data(r.body))
             } catch {
+                meter?.finish(status: 0)
                 return openAIError(502, "The engine did not answer: \(error.localizedDescription)")
             }
         }
-        let chunks = Self.rawStream(url: url, body: body) {
+        let chunks = Self.rawStream(url: url, body: body, meter: meter) {
             Task { await engines.routedRequest(engineID: engineID, started: false) }
         }
         return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"],
@@ -117,22 +129,25 @@ public actor ModelRouter {
     }
 
     /// The engine's streamed answer, passed through line by line as it arrives.
-    static func rawStream(url: URL, body: JSONValue, onEnd: @escaping @Sendable () -> Void) -> AsyncStream<Data> {
+    static func rawStream(url: URL, body: JSONValue, meter: RequestMeter? = nil, onEnd: @escaping @Sendable () -> Void) -> AsyncStream<Data> {
         AsyncStream { continuation in
             let task = Task {
-                defer { onEnd(); continuation.finish() }
+                var status = 200
+                defer { meter?.finish(status: status); onEnd(); continuation.finish() }
                 do {
                     for try await line in HTTPClient.streamLines(url, json: body, timeout: 3600) {
                         if line.hasPrefix("status: ") {
-                            let status = Int(line.dropFirst(8)) ?? 0
+                            status = Int(line.dropFirst(8)) ?? 0
                             if status != 200 {
                                 continuation.yield(Data("data: {\"error\":{\"message\":\"The engine returned HTTP \(status)\"}}\n\n".utf8))
                             }
                             continue
                         }
+                        meter?.observe(line: line)
                         continuation.yield(Data((line + "\n" + (line.hasPrefix("data:") ? "\n" : "")).utf8))
                     }
                 } catch {
+                    status = 0
                     let message = error.localizedDescription.replacingOccurrences(of: "\"", with: "'")
                     continuation.yield(Data("data: {\"error\":{\"message\":\"\(message)\"}}\n\n".utf8))
                 }

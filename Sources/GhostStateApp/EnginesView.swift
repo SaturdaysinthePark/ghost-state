@@ -64,7 +64,7 @@ struct EngineDetail: View {
                     .buttonStyle(.borderedProminent)
             }
             if let run = engine.run {
-                Text("\(run.modelName) · port \(run.port)\(engine.footprintBytes.map { " · " + Fmt.bytes($0) } ?? "")")
+                Text("\(run.modelName) · port \(String(run.port))\(engine.footprintBytes.map { " · " + Fmt.bytes($0) } ?? "")")
                     .foregroundStyle(.secondary)
             }
             if let why = engine.lastExit {
@@ -142,20 +142,5 @@ struct InstallPanel: View {
         } message: {
             Text("Ghost State will run:\n\(engine.install?.command?.joined(separator: " ") ?? "")\n\nThis downloads the engine from its official source and can take a few minutes.")
         }
-    }
-}
-
-struct ActivityView: View {
-    @Environment(AppModel.self) private var app
-    var body: some View {
-        List {
-            ForEach(app.state?.jobs ?? []) { JobRow(job: $0).padding(.vertical, 3) }
-        }
-        .overlay {
-            if (app.state?.jobs ?? []).isEmpty {
-                EmptyState(title: "No activity yet", systemImage: "clock", message: "Starts, stops and benchmarks show up here.")
-            }
-        }
-        .navigationTitle("Activity")
     }
 }

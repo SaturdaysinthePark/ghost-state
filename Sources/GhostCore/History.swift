@@ -56,7 +56,19 @@ public actor HistoryStore {
                       compressed INTEGER NOT NULL, pressure INTEGER NOT NULL,
                       engine TEXT, engine_bytes INTEGER, tps REAL)
                     """,
-                    "CREATE INDEX IF NOT EXISTS samples_t ON samples(t)"] {
+                    "CREATE INDEX IF NOT EXISTS samples_t ON samples(t)",
+                    """
+                    CREATE TABLE IF NOT EXISTS activity (
+                      id TEXT PRIMARY KEY, t REAL NOT NULL, finished REAL, kind TEXT NOT NULL, label TEXT NOT NULL,
+                      status TEXT NOT NULL, error TEXT, result TEXT)
+                    """,
+                    "CREATE INDEX IF NOT EXISTS activity_t ON activity(t)",
+                    """
+                    CREATE TABLE IF NOT EXISTS requests (
+                      t REAL NOT NULL, model TEXT NOT NULL, engine TEXT NOT NULL, tool TEXT NOT NULL, api TEXT NOT NULL,
+                      prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL NOT NULL, ttft REAL, status INTEGER NOT NULL)
+                    """,
+                    "CREATE INDEX IF NOT EXISTS requests_t ON requests(t)"] {
             guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
                 let msg = String(cString: sqlite3_errmsg(handle))
                 sqlite3_close(handle)
@@ -90,12 +102,96 @@ public actor HistoryStore {
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(db))) }
     }
 
-    /// Deletes samples older than `keepDays`.
-    public func prune(now: Date = Date()) throws {
-        let stmt = try prepare("DELETE FROM samples WHERE t < ?")
+    /// Deletes samples older than `keepDays`, and activity and requests older than `activityDays`.
+    public func prune(now: Date = Date(), activityDays: Double = 30) throws {
+        for (sql, days) in [("DELETE FROM samples WHERE t < ?", keepDays), ("DELETE FROM activity WHERE t < ?", activityDays),
+                            ("DELETE FROM requests WHERE t < ?", activityDays)] {
+            let stmt = try prepare(sql)
+            sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970 - days * 86_400)
+            _ = sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    // MARK: activity
+
+    private func bindText(_ stmt: OpaquePointer, _ i: Int32, _ s: String?) {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        if let s { sqlite3_bind_text(stmt, i, s, -1, transient) } else { sqlite3_bind_null(stmt, i) }
+    }
+    private func text(_ stmt: OpaquePointer, _ i: Int32) -> String? {
+        sqlite3_column_type(stmt, i) == SQLITE_NULL ? nil : sqlite3_column_text(stmt, i).map { String(cString: $0) }
+    }
+
+    /// Stores a finished job (start, stop, download…) so Activity survives restarts.
+    public func record(job: JobRecord) throws {
+        let stmt = try prepare("INSERT OR REPLACE INTO activity VALUES (?,?,?,?,?,?,?,?)")
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970 - keepDays * 86_400)
-        _ = sqlite3_step(stmt)
+        bindText(stmt, 1, job.id)
+        sqlite3_bind_double(stmt, 2, job.started.timeIntervalSince1970)
+        if let f = job.finished { sqlite3_bind_double(stmt, 3, f.timeIntervalSince1970) } else { sqlite3_bind_null(stmt, 3) }
+        bindText(stmt, 4, job.kind); bindText(stmt, 5, job.label); bindText(stmt, 6, job.status.rawValue); bindText(stmt, 7, job.error)
+        bindText(stmt, 8, job.result.flatMap { try? String(decoding: GhostJSON.compactEncoder().encode($0), as: UTF8.self) })
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    /// Stored jobs since `since`, newest first.
+    public func jobs(since: Date, limit: Int = 500) throws -> [JobRecord] {
+        let stmt = try prepare("SELECT id, t, finished, kind, label, status, error, result FROM activity WHERE t >= ? ORDER BY t DESC LIMIT ?")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 2, Int32(limit))
+        var out: [JobRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let result = text(stmt, 7).flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+            out.append(JobRecord(id: text(stmt, 0) ?? "", kind: text(stmt, 3) ?? "", label: text(stmt, 4) ?? "", group: nil,
+                                 status: JobStatus(rawValue: text(stmt, 5) ?? "done") ?? .done,
+                                 started: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)),
+                                 finished: sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)),
+                                 result: result, error: text(stmt, 6)))
+        }
+        return out
+    }
+
+    // MARK: requests
+
+    public func record(request r: RequestRecord) throws {
+        let stmt = try prepare("INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?)")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, r.time.timeIntervalSince1970)
+        bindText(stmt, 2, r.model); bindText(stmt, 3, r.engine); bindText(stmt, 4, r.tool); bindText(stmt, 5, r.api)
+        if let p = r.promptTokens { sqlite3_bind_int64(stmt, 6, Int64(p)) } else { sqlite3_bind_null(stmt, 6) }
+        if let c = r.completionTokens { sqlite3_bind_int64(stmt, 7, Int64(c)) } else { sqlite3_bind_null(stmt, 7) }
+        sqlite3_bind_double(stmt, 8, r.seconds)
+        if let f = r.timeToFirstToken { sqlite3_bind_double(stmt, 9, f) } else { sqlite3_bind_null(stmt, 9) }
+        sqlite3_bind_int(stmt, 10, Int32(r.status))
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(db))) }
+    }
+
+    public func requests(since: Date, limit: Int = 5000) throws -> [RequestRecord] {
+        let stmt = try prepare("SELECT t, model, engine, tool, api, prompt_tokens, completion_tokens, seconds, ttft, status FROM requests WHERE t >= ? ORDER BY t DESC LIMIT ?")
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 2, Int32(limit))
+        var out: [RequestRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            func optInt(_ i: Int32) -> Int? { sqlite3_column_type(stmt, i) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, i)) }
+            out.append(RequestRecord(time: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0)), model: text(stmt, 1) ?? "",
+                                     engine: text(stmt, 2) ?? "", tool: text(stmt, 3) ?? "", api: text(stmt, 4) ?? "",
+                                     promptTokens: optInt(5), completionTokens: optInt(6), seconds: sqlite3_column_double(stmt, 7),
+                                     timeToFirstToken: sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 8),
+                                     status: Int(sqlite3_column_int(stmt, 9))))
+        }
+        return out
+    }
+
+    /// When each model last answered a request.
+    public func lastUsed() throws -> [String: Date] {
+        let stmt = try prepare("SELECT model, MAX(t) FROM requests GROUP BY model")
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: Date] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW { if let m = text(stmt, 0) { out[m] = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)) } }
+        return out
     }
 
     /// Samples since `since`, averaged into at most `points` buckets. In each bucket memory is

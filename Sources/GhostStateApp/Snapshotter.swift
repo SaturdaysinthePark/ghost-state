@@ -14,17 +14,17 @@ import SwiftUI
                 try? await Task.sleep(for: .milliseconds(200))
             }
             for item in SidebarItem.allCases {
-                render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
+                await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                        to: "\(dir)/\(item.rawValue).png")
             }
-            render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
-            render(SettingsView().environment(app), size: NSSize(width: 540, height: 600), to: "\(dir)/settings.png")
-            render(WelcomeView().environment(app), size: NSSize(width: 560, height: 560), to: "\(dir)/welcome.png")
+            await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
+            await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
+            await render(WelcomeView().environment(app), size: NSSize(width: 560, height: 560), to: "\(dir)/welcome.png")
             NSApp.terminate(nil)
         }
     }
 
-    private static func render<V: View>(_ view: V, size: NSSize, to path: String) {
+    private static func render<V: View>(_ view: V, size: NSSize, to path: String) async {
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -33,7 +33,8 @@ import SwiftUI
         window.contentView = host
         window.orderFrontRegardless()
         // Let SwiftUI lay out and the tables load.
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        // Sleep rather than spin the run loop, so the views' own tasks (.task loaders) get to run.
+        try? await Task.sleep(for: .seconds(2.5))
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))

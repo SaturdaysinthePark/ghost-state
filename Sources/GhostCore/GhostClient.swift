@@ -125,6 +125,26 @@ public struct GhostClient: Sendable {
         try await call("/history?hours=\(hours)&points=\(points)", as: HistoryBody.self).samples
     }
     public func settings() async throws -> GhostSettings { try await call("/settings", as: GhostSettings.self) }
+
+    private struct ActivityBody: Decodable { var jobs: [JobRecord] }
+    /// Activity for the last `days` (stored for 30 days), newest first.
+    public func activity(days: Double = 30) async throws -> [JobRecord] {
+        try await call("/activity?days=\(days)", as: ActivityBody.self).jobs
+    }
+    private struct RequestsBody: Decodable { var requests: [RequestRecord] }
+    public func requests(hours: Double = 24) async throws -> [RequestRecord] {
+        try await call("/requests?hours=\(hours)", as: RequestsBody.self).requests
+    }
+    /// Tokens generated, bucketed, filtered to some models and tools (nil: all).
+    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil) async throws -> UsageReport {
+        func list(_ s: Set<String>) -> String {
+            s.sorted().map { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0 }.joined(separator: ",")
+        }
+        var path = "/usage?hours=\(hours)&buckets=\(buckets)"
+        if let models { path += "&models=" + list(models) }
+        if let tools { path += "&tools=" + list(tools) }
+        return try await call(path, as: UsageReport.self)
+    }
     public func update(_ settings: GhostSettings) async throws -> GhostSettings {
         try await call("/settings", method: "PUT", body: try JSONValue.from(settings), as: GhostSettings.self)
     }
