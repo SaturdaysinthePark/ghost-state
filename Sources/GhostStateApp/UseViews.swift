@@ -315,11 +315,24 @@ struct CompareView: View {
 /// a request in the last 10 minutes.
 struct ConnectedTools: View {
     @Environment(AppModel.self) private var app
+
+    struct ToolUse { var tool: String; var last: Date; var tokens: Int; var count: Int }
+
+    static func summarize(_ requests: [RequestRecord]) -> [ToolUse] {
+        var byTool: [String: ToolUse] = [:]
+        for r in requests {
+            var u = byTool[r.tool] ?? ToolUse(tool: r.tool, last: r.time, tokens: 0, count: 0)
+            u.last = max(u.last, r.time)
+            u.tokens += r.completionTokens ?? 0
+            u.count += 1
+            byTool[r.tool] = u
+        }
+        return byTool.values.sorted { $0.last > $1.last }
+    }
     var body: some View {
         let day = Date().addingTimeInterval(-86_400)
         let recent = app.requests.filter { $0.time > day }
-        let tools = Dictionary(grouping: recent, by: \.tool).map { (tool: $0.key, last: $0.value.map(\.time).max()!, tokens: $0.value.compactMap(\.completionTokens).reduce(0, +), count: $0.value.count) }
-            .sorted { $0.last > $1.last }
+        let tools: [ToolUse] = Self.summarize(recent)
         VStack(alignment: .leading, spacing: 12) {
             CardTitle(title: "Connected tools", systemImage: "dot.radiowaves.left.and.right")
             if tools.isEmpty {

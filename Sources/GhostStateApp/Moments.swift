@@ -13,27 +13,34 @@ struct PixelProgress: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { ctx in
             Canvas { g, size in
-                let cell: CGFloat = 3, gap: CGFloat = 1, step = cell + gap
-                let cols = Int(size.width / step), rows = max(1, Int(size.height / step))
-                let edge = Double(cols) * min(1, max(0, value))
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                var on = Path(), off = Path()
-                for c in 0..<cols {
-                    for r in 0..<rows {
-                        let rect = CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: cell, height: cell)
-                        let d = Double(c) - edge
-                        let h = sin(Double(c) * 12.9898 + Double(r) * 78.233 + (reduceMotion ? 0 : floor(t * 8))) * 43758.5453
-                        let noise = h - floor(h)
-                        if d < -3 || (d < 3 && noise < 0.5 - d / 6) { on.addRect(rect) } else { off.addRect(rect) }
-                    }
-                }
-                g.fill(off, with: .color(Spectral.inkTertiary.opacity(0.18)))
-                g.fill(on, with: .color(color))
+                draw(g, size: size, t: ctx.date.timeIntervalSinceReferenceDate)
             }
         }
         .accessibilityElement()
         .accessibilityLabel("Progress")
         .accessibilityValue("\(Int(value * 100)) percent")
+    }
+
+    // Kept out of `body`, with explicit types, so older compilers type-check it quickly.
+    private func draw(_ g: GraphicsContext, size: CGSize, t: Double) {
+        let cell: CGFloat = 3, step: CGFloat = 4
+        let cols: Int = Int(size.width / step)
+        let rows: Int = max(1, Int(size.height / step))
+        let edge: Double = Double(cols) * min(1, max(0, value))
+        let frame: Double = reduceMotion ? 0 : floor(t * 8)
+        var on = Path(), off = Path()
+        for c in 0..<cols {
+            for r in 0..<rows {
+                let rect = CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: cell, height: cell)
+                let d: Double = Double(c) - edge
+                let h: Double = sin(Double(c) * 12.9898 + Double(r) * 78.233 + frame) * 43758.5453
+                let noise: Double = h - floor(h)
+                let lit: Bool = d < -3 || (d < 3 && noise < 0.5 - d / 6)
+                if lit { on.addRect(rect) } else { off.addRect(rect) }
+            }
+        }
+        g.fill(off, with: .color(Spectral.inkTertiary.opacity(0.18)))
+        g.fill(on, with: .color(color))
     }
 }
 
@@ -127,28 +134,33 @@ struct ParticleBorder: ViewModifier {
             if active {
                 TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
                     Canvas { g, size in
-                        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-                        let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
-                        let per = 2 * (rect.width + rect.height)
-                        let n = Int(per / 7)
-                        let t = reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate
-                        var glow = g
-                        glow.addFilter(.blur(radius: 2.5))
-                        for k in 0..<n {
-                            let f = (Double(k) / Double(n) + t * 0.025).truncatingRemainder(dividingBy: 1)
-                            guard let p = path.trimmedPath(from: f, to: min(1, f + 0.0001)).currentPoint else { continue }
-                            let wave = 0.5 + 0.5 * sin(Double(k) * 0.35 - t * 2.2)
-                            let c = colors[(k * colors.count * 3 / max(n, 1)) % colors.count]
-                            let r = 0.8 + 0.7 * wave
-                            let dot = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-                            g.fill(dot, with: .color(c.opacity(0.3 + 0.7 * wave)))
-                            if wave > 0.8 { glow.fill(dot, with: .color(c.opacity(0.6))) }
-                        }
+                        draw(g, size: size, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate)
                     }
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
+        }
+    }
+}
+
+extension ParticleBorder {
+    func draw(_ g: GraphicsContext, size: CGSize, t: Double) {
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+        let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        let per: CGFloat = 2 * (rect.width + rect.height)
+        let n: Int = max(1, Int(per / 7))
+        var glow = g
+        glow.addFilter(.blur(radius: 2.5))
+        for k in 0..<n {
+            let f: Double = (Double(k) / Double(n) + t * 0.025).truncatingRemainder(dividingBy: 1)
+            guard let p = path.trimmedPath(from: f, to: min(1, f + 0.0001)).currentPoint else { continue }
+            let wave: Double = 0.5 + 0.5 * sin(Double(k) * 0.35 - t * 2.2)
+            let c: Color = colors[(k * colors.count * 3 / n) % colors.count]
+            let r: CGFloat = 0.8 + 0.7 * CGFloat(wave)
+            let dot = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+            g.fill(dot, with: .color(c.opacity(0.3 + 0.7 * wave)))
+            if wave > 0.8 { glow.fill(dot, with: .color(c.opacity(0.6))) }
         }
     }
 }
