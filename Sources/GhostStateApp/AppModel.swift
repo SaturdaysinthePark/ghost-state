@@ -60,6 +60,7 @@ final class AppModel {
                 if models.isEmpty { await refreshModels() }
                 await refreshHistory()
                 if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
+                Task { await checkForUpdates() }
                 for try await s in c.events() {
                     apply(s)
                     connection = .connected
@@ -85,7 +86,7 @@ final class AppModel {
             let before = previousJobs[job.id]
             guard before == .running, job.status != .running else { continue }
             if job.kind == "benchmark" { Task { await refreshBenchmarks() } }
-            if ["trash", "start", "install", "join"].contains(job.kind) { Task { await refreshLibrary() } }
+            if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary() } }
             notify(job)
         }
         previousJobs = Dictionary(uniqueKeysWithValues: s.jobs.map { ($0.id, $0.status) })
@@ -129,6 +130,38 @@ final class AppModel {
     }
 
     var routerPort: Int { router.routerPort ?? ModelRouter.defaultPort }
+
+    // MARK: updates
+
+    /// A newer release on GitHub, when there is one.
+    var update: UpdateCheck.Release?
+    var lastUpdateCheck: String?
+
+    /// Checks GitHub Releases at most once a day unless asked.
+    func checkForUpdates(force: Bool = false) async {
+        let key = "lastUpdateCheck"
+        if !force, let last = UserDefaults.standard.object(forKey: key) as? Date, Date().timeIntervalSince(last) < 86_400 { return }
+        UserDefaults.standard.set(Date(), forKey: key)
+        do {
+            let r = try await UpdateCheck.latest()
+            update = r?.isNewer == true ? r : nil
+            lastUpdateCheck = r == nil ? "No releases published yet." : r!.isNewer ? "Version \(r!.version) is available." : "Ghost State is up to date."
+        } catch {
+            lastUpdateCheck = "Could not check: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Hugging Face
+
+    func hubSearch(_ q: String) async -> [HubModel] {
+        guard let client else { return [] }
+        do { return try await client.hubSearch(q) } catch { report(error); return [] }
+    }
+    func hubChoices(_ repo: String) async -> [HubChoice] {
+        guard let client else { return [] }
+        do { return try await client.hubVariants(repo: repo) } catch { report(error); return [] }
+    }
+    func download(repo: String, variant: String) { perform { try await $0.hubDownload(repo: repo, variant: variant) } }
 
     func updateRouter(context: Int? = nil, defaultModelID: String? = nil) {
         guard let client else { return }

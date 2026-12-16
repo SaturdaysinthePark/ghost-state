@@ -70,6 +70,13 @@ public struct HelperInfo: Codable, Sendable, Hashable {
     }
 }
 
+/// A download choice with whether it fits and whether it is already here.
+public struct HubChoice: Codable, Sendable, Hashable {
+    public var variant: HubVariant
+    public var fit: FitEstimate
+    public var downloaded: Bool
+}
+
 /// Settings the app and CLI change through the API.
 /// Fields left nil are not changed by an update.
 public struct GhostSettings: Codable, Sendable, Hashable {
@@ -113,7 +120,9 @@ public actor GhostService {
 
     public init(stateDirectory: URL, adapters: [any EngineAdapter] = EngineManager.standardAdapters(),
                 roots: ScanRoots? = nil, healthInterval: Double = 0.5,
-                trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash) throws {
+                trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
+                hubBase: URL = Hub.defaultBase) throws {
+        self.hubBase = hubBase
         self.stateDirectory = stateDirectory
         self.trashMover = trash
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
@@ -136,6 +145,8 @@ public actor GhostService {
     public let history: HistoryStore?
     private var background: Task<Void, Never>?
     private let trashMover: @Sendable (URL) throws -> URL?
+    /// Hugging Face (or a stand-in, in checks).
+    public let hubBase: URL
 
     public func configuredPort() -> Int { config.port }
     public func setBoundPort(_ p: Int) { port = p }
@@ -357,6 +368,16 @@ public actor GhostService {
             }
         case ("POST", let p) where p.count == 3 && p[0] == "models" && p[2] == "join":
             return await joinModel(id: p[1])
+        case ("GET", ["hub", "search"]):
+            guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
+            do { return .json(["models": try await Hub.search(q, base: hubBase)]) }
+            catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
+        case ("GET", ["hub", "variants"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            do { return .json(["variants": try await hubVariants(repo: repo)]) }
+            catch { return .error(502, "Could not list \(repo): \(error.localizedDescription)") }
+        case ("POST", ["hub", "download"]):
+            return await hubDownload(body: req.body)
         case ("GET", ["history"]):
             let hours = min(24 * 7, max(0.05, Double(req.query["hours"] ?? "1") ?? 1))
             let points = min(2000, max(10, Int(req.query["points"] ?? "300") ?? 300))
@@ -421,6 +442,52 @@ public actor GhostService {
             return .json(job, status: 202)
         } catch {
             return .error(409, "Another library operation is already in progress")
+        }
+    }
+
+    static func validRepo(_ repo: String) -> Bool {
+        let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { p in !p.isEmpty && p != "." && p != ".." &&
+            p.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) } }
+    }
+
+    /// A repository's download choices, each with a fit estimate for this Mac right now.
+    public func hubVariants(repo: String) async throws -> [HubChoice] {
+        let files = try await Hub.files(repo: repo, base: hubBase)
+        let mem = SystemStats.memory()
+        let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+        let dest = Hub.destination(repo: repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+        return Hub.variants(from: files).map { v in
+            let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: .gguf, quant: v.quant,
+                                    source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
+            let fit = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mem, freedByStopping: freed)
+            let have = v.files.allSatisfy { Files.size(atPath: dest + "/" + ($0.path as NSString).lastPathComponent) == $0.size }
+            return HubChoice(variant: v, fit: fit, downloaded: have)
+        }
+    }
+
+    private struct DownloadBody: Decodable { var repo: String; var variant: String }
+
+    private func hubDownload(body: Data) async -> HTTPResponse {
+        guard let b = try? GhostJSON.decoder().decode(DownloadBody.self, from: body), Self.validRepo(b.repo) else {
+            return .error(400, "Expected {\"repo\": \"OWNER/NAME\", \"variant\": \"…\"}")
+        }
+        let choices: [HubChoice]
+        do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
+        guard let choice = choices.first(where: { $0.variant.name == b.variant }) else { return .error(404, "No \(b.variant) in \(b.repo)") }
+        let dest = Hub.destination(repo: b.repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+        let base = hubBase
+        do {
+            let job = try await jobs.submit(kind: "download", label: "Download \(choice.variant.name)", group: "download") { [weak self] report in
+                let paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
+                                                   progress: { done, total in report(total > 0 ? Double(done) / Double(total) : 0) },
+                                                   isCancelled: { Task.isCancelled })
+                _ = await self?.modelList(refresh: true)
+                return ["ok": true, "paths": .array(paths.map { .string($0) })]
+            }
+            return .json(job, status: 202)
+        } catch {
+            return .error(409, "Another download is in progress")
         }
     }
 

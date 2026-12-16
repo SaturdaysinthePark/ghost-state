@@ -1,0 +1,293 @@
+import CryptoKit
+import Foundation
+
+/// A model repository on Hugging Face, as search returns it.
+public struct HubModel: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var downloads: Int?
+    public var likes: Int?
+    public var pipelineTag: String?
+    public var tags: [String]?
+    public var gated: Bool?
+
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated }
+
+    public init(id: String, downloads: Int? = nil, likes: Int? = nil, pipelineTag: String? = nil, tags: [String]? = nil, gated: Bool? = nil) {
+        self.id = id; self.downloads = downloads; self.likes = likes; self.pipelineTag = pipelineTag; self.tags = tags; self.gated = gated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        downloads = try c.decodeIfPresent(Int.self, forKey: .downloads)
+        likes = try c.decodeIfPresent(Int.self, forKey: .likes)
+        pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        // "gated" is false, or a string such as "auto" / "manual".
+        if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
+        else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }
+    }
+}
+
+public struct HubFile: Codable, Sendable, Hashable {
+    public var path: String
+    public var size: Int64
+    /// SHA-256 of a large (LFS) file, used to check the download.
+    public var sha256: String?
+    public init(path: String, size: Int64, sha256: String? = nil) { self.path = path; self.size = size; self.sha256 = sha256 }
+}
+
+/// One downloadable choice in a repository: a quantization (all its shards), with a vision
+/// projector added when the repo has one.
+public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
+    public var id: String { name }
+    public var name: String
+    public var quant: String
+    public var files: [HubFile]
+    public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
+}
+
+public enum HubError: Error, LocalizedError, Equatable {
+    case http(Int, String)
+    case needsAccess(String)
+    case checksumMismatch(String)
+    case incomplete(String)
+    case notEnoughSpace(needed: Int64, free: Int64)
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .http(let s, let what): return "Hugging Face answered HTTP \(s) for \(what)."
+        case .needsAccess(let repo):
+            return "\(repo) is gated: accept its license on huggingface.co, then sign in with `hf auth login` (or set HF_TOKEN)."
+        case .checksumMismatch(let f): return "\(f) did not match its published checksum; the download was discarded. Try again."
+        case .incomplete(let f): return "\(f) stopped part way; downloading it again picks up where it left off."
+        case .notEnoughSpace(let need, let free):
+            return String(format: "The download needs %.1f GB of free disk space; %.1f GB is free.", Double(need) / 1e9, Double(free) / 1e9)
+        case .cancelled: return "Cancelled."
+        }
+    }
+}
+
+public enum Hub {
+    public static let defaultBase = URL(string: "https://huggingface.co")!
+
+    static func get(_ url: URL, token: String? = nil) async throws -> Data {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        req.setValue("GhostState/\(ghostStateVersion)", forHTTPHeaderField: "User-Agent")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw HubError.http(status, url.path) }
+        return data
+    }
+
+    /// GGUF model repositories matching `query`, most downloaded first.
+    public static func search(_ query: String, limit: Int = 25, base: URL = defaultBase) async throws -> [HubModel] {
+        var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "search", value: query), .init(name: "filter", value: "gguf"),
+                        .init(name: "sort", value: "downloads"), .init(name: "limit", value: String(limit))]
+        return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))
+    }
+
+    private struct TreeEntry: Decodable {
+        struct LFS: Decodable { var oid: String?; var size: Int64? }
+        var type: String
+        var path: String
+        var size: Int64?
+        var lfs: LFS?
+    }
+
+    /// Every file in a repository (main branch), with sizes and checksums.
+    public static func files(repo: String, base: URL = defaultBase, token: String? = nil) async throws -> [HubFile] {
+        let url = base.appendingPathComponent("api/models/\(repo)/tree/main")
+        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "recursive", value: "true")]
+        let entries = try JSONDecoder().decode([TreeEntry].self, from: try await get(c.url!, token: token))
+        return entries.filter { $0.type == "file" }.map {
+            HubFile(path: $0.path, size: $0.lfs?.size ?? $0.size ?? 0, sha256: $0.lfs?.oid)
+        }
+    }
+
+    /// GGUF choices in a file list: one per quantization (shards together), each with the
+    /// repository's vision projector when there is one. Smallest first.
+    public static func variants(from files: [HubFile]) -> [HubVariant] {
+        let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
+        let mmproj = ggufs.filter { ($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
+            .min { $0.size < $1.size }   // the smallest projector (usually F16 over F32)
+        var groups: [String: [HubFile]] = [:]
+        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") {
+            let key = Shards.parse(f.path).map { ($0.name as NSString).lastPathComponent }
+                ?? Registry.stripExtension((f.path as NSString).lastPathComponent)
+            groups[key, default: []].append(f)
+        }
+        return groups.map { name, files in
+            HubVariant(name: name, quant: Quant.guess(name), files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []))
+        }
+        .sorted { $0.totalBytes < $1.totalBytes }
+    }
+
+    /// The Hugging Face token, if the user has signed in (`hf auth login`) or set HF_TOKEN.
+    /// Only sent for gated repositories.
+    public static func storedToken(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                   home: String = NSHomeDirectory()) -> String? {
+        if let t = environment["HF_TOKEN"], !t.isEmpty { return t }
+        let hfHome = environment["HF_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.cache/huggingface"
+        let t = (try? String(contentsOfFile: hfHome + "/token", encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t?.isEmpty == false ? t : nil
+    }
+
+    /// Where a repository's files are kept: ~/.ghoststate/models/OWNER/REPO/.
+    public static func destination(repo: String, root: String = GhostPaths.modelsDirectory) -> String {
+        root + "/" + repo.split(separator: "/").map(String.init).joined(separator: "/")
+    }
+
+    /// Downloads `files` from `repo` into `directory`, resuming partial downloads and checking each
+    /// large file against its published SHA-256. `progress` gets bytes done and total.
+    public static func download(repo: String, files: [HubFile], to directory: String, base: URL = defaultBase,
+                                token: String? = storedToken(),
+                                progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in },
+                                isCancelled: @escaping @Sendable () -> Bool = { false }) async throws -> [String] {
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let total = files.reduce(0) { $0 + $1.size }
+        let partialBytes = files.reduce(Int64(0)) { $0 + Files.size(atPath: directory + "/" + ($1.path as NSString).lastPathComponent + ".partial") }
+        if let free = try? URL(fileURLWithPath: directory).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free < total - partialBytes + (1 << 30) {
+            throw HubError.notEnoughSpace(needed: total - partialBytes + (1 << 30), free: free)
+        }
+        var done: Int64 = 0
+        var paths: [String] = []
+        for file in files {
+            let dest = directory + "/" + (file.path as NSString).lastPathComponent
+            if Files.isFile(atPath: dest), Files.size(atPath: dest) == file.size {
+                done += file.size; progress(done, total); paths.append(dest); continue   // already here
+            }
+            let url = base.appendingPathComponent("\(repo)/resolve/main/\(file.path)")
+            let before = done
+            do {
+                try await FileDownload.run(url: url, to: dest, expectedSize: file.size, sha256: file.sha256, token: nil,
+                                           progress: { progress(before + $0, total) }, isCancelled: isCancelled)
+            } catch HubError.http(let status, _) where (status == 401 || status == 403) {
+                guard let token else { throw HubError.needsAccess(repo) }
+                do {
+                    try await FileDownload.run(url: url, to: dest, expectedSize: file.size, sha256: file.sha256, token: token,
+                                               progress: { progress(before + $0, total) }, isCancelled: isCancelled)
+                } catch HubError.http(let s, _) where s == 401 || s == 403 {
+                    throw HubError.needsAccess(repo)
+                }
+            }
+            done += file.size
+            paths.append(dest)
+        }
+        return paths
+    }
+}
+
+/// One file, streamed to `<dest>.partial` and renamed when complete and verified.
+final class FileDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let dest: String
+    private let partial: String
+    private let expectedSize: Int64
+    private let sha256: String?
+    private let progress: @Sendable (Int64) -> Void
+    private let isCancelled: @Sendable () -> Bool
+    private var handle: FileHandle?
+    private var hasher = SHA256()
+    private var received: Int64 = 0
+    private var status = 0
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var lastReport = Date.distantPast
+
+    private init(dest: String, expectedSize: Int64, sha256: String?, progress: @escaping @Sendable (Int64) -> Void,
+                 isCancelled: @escaping @Sendable () -> Bool) {
+        self.dest = dest; self.partial = dest + ".partial"; self.expectedSize = expectedSize; self.sha256 = sha256
+        self.progress = progress; self.isCancelled = isCancelled
+    }
+
+    static func run(url: URL, to dest: String, expectedSize: Int64, sha256: String?, token: String?,
+                    progress: @escaping @Sendable (Int64) -> Void, isCancelled: @escaping @Sendable () -> Bool) async throws {
+        let d = FileDownload(dest: dest, expectedSize: expectedSize, sha256: sha256, progress: progress, isCancelled: isCancelled)
+        try await d.start(url: url, token: token)
+    }
+
+    private func start(url: URL, token: String?) async throws {
+        // Resume: hash what is already there, then ask for the rest.
+        var offset: Int64 = 0
+        if Files.isFile(atPath: partial) {
+            offset = Files.size(atPath: partial)
+            if offset > expectedSize && expectedSize > 0 { try? FileManager.default.removeItem(atPath: partial); offset = 0 }
+            else if let h = FileHandle(forReadingAtPath: partial) {
+                while let chunk = try h.read(upToCount: 8 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+                try? h.close()
+            }
+        } else {
+            FileManager.default.createFile(atPath: partial, contents: nil)
+        }
+        received = offset
+        if expectedSize > 0 && offset == expectedSize { try finish(); return }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue("GhostState/\(ghostStateVersion)", forHTTPHeaderField: "User-Agent")
+        if offset > 0 { req.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 7 * 86_400
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            self.continuation = c
+            session.dataTask(with: req).resume()
+        }
+        try finish()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 || status == 206 else { completionHandler(.cancel); return }
+        if status == 200 && received > 0 {
+            // The server ignored the range: start over.
+            try? FileManager.default.removeItem(atPath: partial)
+            FileManager.default.createFile(atPath: partial, contents: nil)
+            hasher = SHA256(); received = 0
+        }
+        handle = FileHandle(forWritingAtPath: partial)
+        _ = try? handle?.seekToEnd()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if isCancelled() { dataTask.cancel(); return }
+        do { try handle?.write(contentsOf: data) } catch { dataTask.cancel(); return }
+        hasher.update(data: data)
+        received += Int64(data.count)
+        if Date().timeIntervalSince(lastReport) > 0.25 { lastReport = Date(); progress(received) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        try? handle?.close()
+        handle = nil
+        let c = continuation; continuation = nil
+        if isCancelled() { c?.resume(throwing: HubError.cancelled); return }
+        if status != 200 && status != 206 { c?.resume(throwing: HubError.http(status, task.originalRequest?.url?.lastPathComponent ?? "")); return }
+        if let error { c?.resume(throwing: error); return }
+        progress(received)
+        c?.resume()
+    }
+
+    private func finish() throws {
+        if expectedSize > 0, Files.size(atPath: partial) != expectedSize {
+            throw HubError.incomplete((dest as NSString).lastPathComponent)
+        }
+        if let want = sha256 {
+            let got = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            guard got == want.lowercased() else {
+                try? FileManager.default.removeItem(atPath: partial)
+                throw HubError.checksumMismatch((dest as NSString).lastPathComponent)
+            }
+        }
+        try? FileManager.default.removeItem(atPath: dest)
+        try FileManager.default.moveItem(atPath: partial, toPath: dest)
+    }
+}

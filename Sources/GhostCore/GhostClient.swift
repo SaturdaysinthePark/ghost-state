@@ -107,6 +107,19 @@ public struct GhostClient: Sendable {
     public func stop(engineID: String) async throws -> JobRecord {
         try await call("/engines/\(engineID)/stop", method: "POST", as: JobRecord.self)
     }
+    private struct HubModels: Decodable { var models: [HubModel] }
+    private struct HubChoices: Decodable { var variants: [HubChoice] }
+    public func hubSearch(_ query: String) async throws -> [HubModel] {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        return try await call("/hub/search?q=\(q)", timeout: 30, as: HubModels.self).models
+    }
+    public func hubVariants(repo: String) async throws -> [HubChoice] {
+        try await call("/hub/variants?repo=\(repo)", timeout: 30, as: HubChoices.self).variants
+    }
+    public func hubDownload(repo: String, variant: String) async throws -> JobRecord {
+        try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "variant": .string(variant)], timeout: 60, as: JobRecord.self)
+    }
+
     private struct HistoryBody: Decodable { var samples: [HistorySample] }
     public func history(hours: Double = 1, points: Int = 300) async throws -> [HistorySample] {
         try await call("/history?hours=\(hours)&points=\(points)", as: HistoryBody.self).samples

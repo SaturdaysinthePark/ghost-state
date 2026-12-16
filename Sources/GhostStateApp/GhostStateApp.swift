@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, models, chat, compare, connect, engines, activity
+    case overview, models, discover, chat, compare, connect, engines, activity
     /// The item itself, so List rows carry the same type as the selection binding
     /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
     var id: SidebarItem { self }
@@ -60,6 +60,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "gauge.with.dots.needle.67percent"
         case .models: return "shippingbox"
+        case .discover: return "sparkle.magnifyingglass"
         case .chat: return "bubble.left.and.bubble.right"
         case .compare: return "rectangle.split.2x1"
         case .connect: return "point.3.filled.connected.trianglepath.dotted"
@@ -71,6 +72,8 @@ enum SidebarItem: String, CaseIterable, Identifiable {
 
 struct MainView: View {
     @Environment(AppModel.self) private var app
+    @AppStorage("welcomed") private var welcomed = false
+    @State private var showWelcome = false
     @State private var section: SidebarItem?
     init(initial: SidebarItem = .overview) { _section = State(initialValue: initial) }
 
@@ -86,6 +89,7 @@ struct MainView: View {
             switch section ?? .overview {
             case .overview: OverviewView()
             case .models: ModelsView()
+            case .discover: DiscoverView()
             case .chat: ChatView()
             case .compare: CompareView()
             case .connect: ConnectView()
@@ -93,6 +97,8 @@ struct MainView: View {
             case .activity: ActivityView()
             }
         }
+        .sheet(isPresented: $showWelcome) { WelcomeView() }
+        .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") { showWelcome = true } }
         .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             Button("OK") { app.alert = nil }
         } message: {

@@ -18,7 +18,8 @@ import SwiftUI
                        to: "\(dir)/\(item.rawValue).png")
             }
             render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
-            render(SettingsView().environment(app), size: NSSize(width: 520, height: 520), to: "\(dir)/settings.png")
+            render(SettingsView().environment(app), size: NSSize(width: 540, height: 600), to: "\(dir)/settings.png")
+            render(WelcomeView().environment(app), size: NSSize(width: 560, height: 560), to: "\(dir)/welcome.png")
             NSApp.terminate(nil)
         }
     }

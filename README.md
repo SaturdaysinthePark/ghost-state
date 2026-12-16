@@ -45,6 +45,8 @@ treats memory as the scarce resource it is on a Mac.
   models from image pipelines, speech, embedding and draft models, and parts such as vision projectors.
 - Models split into several files are shown as one; copies of the same model in different
   quantizations are grouped, so duplicates are easy to spot.
+- **Discover** searches Hugging Face and shows which download fits this Mac *before* you download.
+  Downloads resume after interruptions and are checked against Hugging Face's checksums.
 
 **Start anything, on the right engine**
 - Only engines that can actually run a model are offered, with a reason when none can.
@@ -104,6 +106,9 @@ The app and the `ghoststate` command drive the same background helper, so they a
 
 ```bash
 ghoststate status                         # memory, engines, last activity
+ghoststate search qwen3 coder             # GGUF models on Hugging Face
+ghoststate files unsloth/Qwen3-0.6B-GGUF  # download choices, and whether each fits
+ghoststate download unsloth/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0
 ghoststate connect claudecode             # settings to run Claude Code on a local model
 ghoststate chat Qwen3.6 "Explain this regex: ^a+$"
 ghoststate models                         # every model, grouped by kind, and which engines run it
@@ -167,6 +172,12 @@ Ghost State.app (SwiftUI)        ghoststate (CLI)        Claude Code · OpenCode
   cannot start or use your models.
 - Files Ghost State creates go to `~/.ghoststate/models`; it never writes into other apps' folders.
 - Deleting always means moving to the Trash, after checks.
+
+## Releases
+
+Tagging a version builds the DMG and creates a draft release; see [docs/RELEASING.md](docs/RELEASING.md),
+including how to sign and notarize it. The app checks GitHub Releases for new versions and links to
+them; it never installs updates by itself.
 
 ## Contributing
 

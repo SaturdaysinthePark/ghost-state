@@ -57,6 +57,16 @@ struct SettingsView: View {
                 Text("The menu bar icon is always there. Closing the window keeps models running.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Updates") {
+                LabeledContent("This version", value: ghostStateVersion)
+                if let u = app.update, let url = URL(string: u.downloadURL ?? u.pageURL) {
+                    Link("Download version \(u.version)", destination: url)
+                }
+                HStack {
+                    Button("Check Now") { Task { await app.checkForUpdates(force: true) } }
+                    if let s = app.lastUpdateCheck { Text(s).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
             Section("Helper") {
                 LabeledContent("Version", value: app.state?.version ?? "—")
                 LabeledContent("API", value: "http://127.0.0.1:\(app.config.port)/v1")

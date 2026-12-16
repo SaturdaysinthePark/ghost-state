@@ -12,7 +12,8 @@ hands-on test with real models.
 | 4 | All engines: MLX, Ollama, LM Studio and ComfyUI; install help; companion files; one-file copies | Done |
 | 5 | History and metrics: memory and swap history, real per-engine memory, fit estimate, live speed, idle unloading, better benchmarks | Done |
 | 6 | Use the models: one local OpenAI- and Anthropic-compatible address that starts models on demand; settings for Claude Code, OpenCode, Cline and Python; chat and side-by-side compare | Done |
-| 7 | Discover and ship: Hugging Face search and download with a fit check, onboarding, auto-update, signed and notarized DMG on GitHub Releases | Next |
+| 7 | Discover and ship: Hugging Face search and download with a fit check, first-run welcome, update check, DMG packaging and a release workflow (signing needs an Apple Developer account) | Done |
+| 8 | First release: signed and notarized 0.1.0 on GitHub Releases, website | Next |
 
 ## Also planned
 

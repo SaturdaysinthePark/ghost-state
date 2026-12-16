@@ -18,6 +18,11 @@ ENGINES (through the background helper, started automatically)
   ghoststate logs ENGINE [-n LINES]          Recent output of an engine
   ghoststate jobs                            Recent operations
 
+DISCOVER (Hugging Face)
+  ghoststate search QUERY                    GGUF models on Hugging Face, most downloaded first
+  ghoststate files OWNER/NAME                Download choices, with whether each fits in memory
+  ghoststate download OWNER/NAME VARIANT     Download into ~/.ghoststate/models (resumes, verifies)
+
 MODELS AND SYSTEM
   ghoststate models [--json] [--refresh]     Models Ghost State can see, and which engines run them
   ghoststate chat MODEL "message"            Ask a model through the router (starts it if needed)
@@ -321,6 +326,47 @@ case "chat":
             }
         }
     } catch { die(error.localizedDescription) }
+
+case "search":
+    guard args.count >= 2 else { die("search for what? e.g. ghoststate search qwen3 coder", code: 2) }
+    let c = await client()
+    let query = args.dropFirst().filter { !$0.hasPrefix("--") }.joined(separator: " ")
+    let found: [HubModel]
+    do { found = try await c.hubSearch(query) } catch { die(error.localizedDescription) }
+    if json { printJSON(found); break }
+    if found.isEmpty { print("No GGUF models on Hugging Face match “\(query)”."); break }
+    for m in found {
+        let dl = m.downloads.map { $0 >= 1_000_000 ? String(format: "%.1fM", Double($0) / 1e6) : $0 >= 1000 ? "\($0 / 1000)K" : "\($0)" } ?? "–"
+        print("\(m.id.rightPad(56)) \(dl.leftPad(7)) downloads\(m.gated == true ? "  (gated)" : "")")
+    }
+    print("\nSee the download choices with: ghoststate files OWNER/NAME")
+
+case "files":
+    guard args.count >= 2 else { die("which repository? e.g. ghoststate files unsloth/Qwen3-0.6B-GGUF", code: 2) }
+    let c = await client()
+    let choices: [HubChoice]
+    do { choices = try await c.hubVariants(repo: args[1]) } catch { die(error.localizedDescription) }
+    if json { printJSON(choices); break }
+    if choices.isEmpty { print("\(args[1]) has no GGUF files."); break }
+    for ch in choices {
+        let mark = ch.downloaded ? "downloaded" : ch.fit.verdict == .fits ? "fits" : ch.fit.verdict == .tight ? "tight" : "too big"
+        print("\(ch.variant.name.rightPad(48)) \(gb(ch.variant.totalBytes).leftPad(9))  \(mark)\(ch.variant.files.count > 1 ? "  (\(ch.variant.files.count) files)" : "")")
+    }
+    print("\nDownload with: ghoststate download \(args[1]) NAME")
+
+case "download":
+    guard args.count >= 3 else { die("usage: ghoststate download OWNER/NAME VARIANT", code: 2) }
+    let c = await client()
+    let job: JobRecord
+    do { job = try await c.hubDownload(repo: args[1], variant: args[2]) } catch { die(error.localizedDescription) }
+    print("Downloading \(args[2]) from \(args[1]) into ~/.ghoststate/models…")
+    while true {
+        guard let j = try? await c.job(job.id), j.status == .running else { break }
+        if let p = j.progress { print(String(format: "\r  %3.0f%%", p * 100), terminator: ""); fflush(stdout) }
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+    print("")
+    await finish(job, with: c)
 
 case "connect":
     let c = await client()
