@@ -9,8 +9,13 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var pipelineTag: String?
     public var tags: [String]?
     public var gated: Bool?
+    public var lastModified: Date?
+    public var trendingScore: Double?
 
-    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated }
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore }
+
+    /// What can be told from the name and tags (size, capabilities, publisher).
+    public var facts: HubFacts { HubFacts(model: self) }
 
     public init(id: String, downloads: Int? = nil, likes: Int? = nil, pipelineTag: String? = nil, tags: [String]? = nil, gated: Bool? = nil) {
         self.id = id; self.downloads = downloads; self.likes = likes; self.pipelineTag = pipelineTag; self.tags = tags; self.gated = gated
@@ -23,6 +28,13 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         likes = try c.decodeIfPresent(Int.self, forKey: .likes)
         pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag)
         tags = try c.decodeIfPresent([String].self, forKey: .tags)
+        if let s = try? c.decodeIfPresent(String.self, forKey: .lastModified) {
+            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            lastModified = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+        } else {
+            lastModified = try? c.decodeIfPresent(Date.self, forKey: .lastModified)
+        }
+        trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
         // "gated" is false, or a string such as "auto" / "manual".
         if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
         else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }
@@ -45,6 +57,7 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
     public var quant: String
     public var files: [HubFile]
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
+    public init(name: String, quant: String, files: [HubFile]) { self.name = name; self.quant = quant; self.files = files }
 }
 
 public enum HubError: Error, LocalizedError, Equatable {
@@ -83,10 +96,15 @@ public enum Hub {
     }
 
     /// GGUF model repositories matching `query`, most downloaded first.
-    public static func search(_ query: String, limit: Int = 25, base: URL = defaultBase) async throws -> [HubModel] {
+    /// An empty query lists all GGUF repositories in that order (used for Discover's starting rows).
+    public static func search(_ query: String, sort: HubSort = .downloads, limit: Int = 25, base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [.init(name: "search", value: query), .init(name: "filter", value: "gguf"),
-                        .init(name: "sort", value: "downloads"), .init(name: "limit", value: String(limit))]
+        c.queryItems = [.init(name: "filter", value: "gguf"), .init(name: "sort", value: sort.apiValue),
+                        .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
+        if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
+        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore"] {
+            c.queryItems!.append(.init(name: "expand[]", value: field))
+        }
         return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))
     }
 
@@ -116,7 +134,7 @@ public enum Hub {
         let mmproj = ggufs.filter { ($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
             .min { $0.size < $1.size }   // the smallest projector (usually F16 over F32)
         var groups: [String: [HubFile]] = [:]
-        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") {
+        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") && !isAdapter(f.path) {
             let key = Shards.parse(f.path).map { ($0.name as NSString).lastPathComponent }
                 ?? Registry.stripExtension((f.path as NSString).lastPathComponent)
             groups[key, default: []].append(f)
@@ -125,6 +143,12 @@ public enum Hub {
             HubVariant(name: name, quant: Quant.guess(name), files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []))
         }
         .sorted { $0.totalBytes < $1.totalBytes }
+    }
+
+    /// LoRA adapters and control vectors are not models on their own: they are left out of the choices.
+    static func isAdapter(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return name.contains("lora") || name.contains("adapter") || name.contains("control-vector") || name.contains("control_vector")
     }
 
     /// The Hugging Face token, if the user has signed in (`hf auth login`) or set HF_TOKEN.

@@ -186,6 +186,9 @@ struct ModelInspector: View {
                     if let c = model.contextLength { row("Context", "\(Fmt.tokens(c)) tokens") }
                     row("Source", model.sourceKind == .huggingface ? "Hugging Face cache"
                         : model.sourceKind == .lmstudio ? "LM Studio" : "Local folder")
+                    if model.kind == .text {
+                        row("Last used", app.lastUsed(model).map { $0.formatted(.relative(presentation: .named)) } ?? "Not through the router yet")
+                    }
                 }
                 .font(.callout)
 
@@ -214,9 +217,13 @@ struct ModelInspector: View {
                     .controlSize(.small)
                 }
 
-                Button("Move to Trash…", role: .destructive, action: onTrash)
-                    .disabled(app.isRunning(model))
-                    .help(app.isRunning(model) ? "Stop the model first" : "Move this model to the Trash")
+                if app.isRunning(model) {
+                    Button("Move to Trash…", role: .destructive, action: onTrash).disabled(true).help("Stop the model first")
+                } else {
+                    HoldToConfirmButton(title: "Hold to Move to Trash") { app.trash(model) }
+                    Text("Press and hold. You can put it back from the Trash until you empty it.")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
             }
             .padding(16)
         }

@@ -1,0 +1,253 @@
+import GhostCore
+import SwiftUI
+
+/// Top of the Overview: the ghost, and what it is doing. Live (with a circulating particle border)
+/// when a model is loaded, staged while one starts, and a short list of models to start otherwise.
+struct OverviewHero: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if let e = app.engines.first(where: { $0.status == .starting }) {
+            StartingCard(engine: e)
+        } else if let e = app.runningEngine, let run = e.run {
+            LiveCard(engine: e, run: run)
+        } else {
+            HStack(alignment: .center, spacing: 20) {
+                GhostOrb(mode: .stopped, size: 110)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No model running").font(.title2.weight(.semibold))
+                    Text("Start one below, or point a tool at the router: it starts the model a request names.")
+                        .foregroundStyle(Spectral.inkSecondary)
+                }
+                Spacer()
+            }
+            .spectralCard(padding: 20)
+        }
+    }
+}
+
+/// The loaded model: speed now in large digits, who is using it, when it stops if idle.
+struct LiveCard: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    let run: EngineRun
+
+    private var generating: Bool { (engine.liveTokensPerSecond ?? 0) > 0.5 }
+    private var tools: [String] {
+        let since = Date().addingTimeInterval(-3600)
+        return Array(Set(app.requests.filter { $0.model == run.modelName && $0.time > since }.map(\.tool))).sorted()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 22) {
+            GhostOrb(mode: generating ? .generating : .idle, accent: generating ? Spectral.mint : Spectral.lilac, size: 120)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkle").foregroundStyle(Spectral.mint)
+                    Text("\(run.modelName) is live").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if generating, let t = engine.liveTokensPerSecond {
+                        Text(String(format: "%.0f", t)).font(Spectral.number(44)).contentTransition(.numericText())
+                        Text("tok/s now").foregroundStyle(Spectral.inkSecondary)
+                    } else if let last = engine.lastActive {
+                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                            Text("Idle for " + Fmt.duration(ctx.date.timeIntervalSince(last))).font(.title2.weight(.medium))
+                        }
+                    } else {
+                        Text("Ready").font(.title2.weight(.medium))
+                    }
+                }
+                HStack(spacing: 14) {
+                    Label(engine.name, systemImage: "gearshape.2")
+                    if let f = engine.footprintBytes { Label(Fmt.bytes(f), systemImage: "memorychip") }
+                    Label(tools.isEmpty ? "No tools in the last hour" : tools.joined(separator: ", "), systemImage: "point.3.filled.connected.trianglepath.dotted")
+                    if let m = app.idleMinutes { Label("Stops after \(m) min idle", systemImage: "moon.zzz") }
+                }
+                .font(.callout).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .spectralCard(padding: 22)
+        .particleBorder(radius: Spectral.Radius.card)
+        .animation(Spectral.settle, value: generating)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A model starting: stages stack up as they finish, with the engine's own log line.
+struct StartingCard: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    @State private var logLine = ""
+    @State private var began = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
+            let elapsed = ctx.date.timeIntervalSince(began)
+            // Expected load time: reading the weights at about 2.5 GB/s, plus a few seconds to warm up.
+            let weights = Double(engine.run?.weightsBytes ?? 4_000_000_000)
+            let expected = max(3, weights / 2.5e9 + 3)
+            let p = min(0.95, elapsed / expected)
+            HStack(alignment: .center, spacing: 22) {
+                GhostOrb(mode: .loading(p), size: 110)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Starting \(engine.run?.modelName ?? "a model") on \(engine.name)").font(.title3.weight(.semibold))
+                    StagedLoader(stages: [
+                        .init(title: "Preparing the engine", done: elapsed > 1),
+                        .init(title: "Loading the weights into memory", done: p > 0.7),
+                        .init(title: "Warming up", done: false),
+                    ], progress: p, detail: logLine, elapsed: elapsed)
+                }
+            }
+        }
+        .spectralCard(padding: 20)
+        .task(id: engine.run?.startedAt) {
+            began = engine.run?.startedAt ?? Date()
+            while !Task.isCancelled {
+                let log = await app.logs(engine.id, lines: 3)
+                if let last = log.split(separator: "\n").last { logLine = String(last) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+}
+
+/// Where memory goes: a glowing flow that narrows from installed memory through macOS and apps,
+/// the model's weights and its working memory to what is left. Choose a model to preview it:
+/// the flow pinches red when it would not fit.
+struct MemoryFlow: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var whatIf: String = ""
+
+    struct Stage { var title: String; var bytes: Double; var color: Color }
+    /// Memory is counted in binary gigabytes, as macOS shows it (a 36 GB Mac has 36 here).
+    private let gib = 1_073_741_824.0
+
+    private var stages: (stages: [Stage], left: Double, note: String?) {
+        guard let s = app.state else { return ([], 0, nil) }
+        let total = Double(s.system.totalBytes), free = Double(s.system.availableBytes)
+        let engine = app.runningEngine
+        let footprint = Double(engine?.footprintBytes ?? 0)
+        let weights = Double(engine?.weightsBytes ?? 0), working = max(0, footprint - weights)
+        let system = max(0, total - free - footprint)
+        if let m = app.model(id: whatIf), let fit = app.fit(m, context: app.router.routerContextTokens ?? 32768,
+                                                              options: LaunchOptions(contextTokens: app.router.routerContextTokens ?? 32768)) {
+            let w = Double(fit.weightsBytes), k = Double(fit.contextBytes + fit.overheadBytes)
+            let left = total - system - w - k
+            let note = left < 0 ? String(format: "Needs %.1f GB more: macOS would swap", -left / gib) : String(format: "%.1f GB would be left", left / gib)
+            return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
+                     Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary),
+                     Stage(title: "\(m.name) weights", bytes: w, color: Spectral.cobalt),
+                     Stage(title: "Context and working", bytes: k, color: Spectral.lilac),
+                     Stage(title: "Left", bytes: left, color: left < 0 ? Spectral.danger : Spectral.mint)], left, note)
+        }
+        return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
+                 Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary),
+                 Stage(title: engine?.run.map { "\($0.modelName) weights" } ?? "Model weights", bytes: weights, color: Spectral.cobalt),
+                 Stage(title: "Context and working", bytes: working, color: Spectral.lilac),
+                 Stage(title: "Free", bytes: free, color: Spectral.mint)], free, nil)
+    }
+
+    var body: some View {
+        let st = stages
+        VStack(alignment: .leading, spacing: Spectral.Space.l) {
+            HStack {
+                Text("Where memory goes").font(.title3.weight(.semibold))
+                Spacer()
+                Picker("Preview", selection: $whatIf) {
+                    Text("Now").tag("")
+                    Divider()
+                    ForEach(app.textModels) { Text("If I start \($0.name)").tag($0.id) }
+                }
+                .pickerStyle(.menu).labelsHidden().frame(maxWidth: 280)
+                if let p = app.state?.system.pressure { StatusPill(text: "Pressure: \(p.label)", color: p.color) }
+            }
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(Array(st.stages.enumerated()), id: \.offset) { i, s in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(s.title).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
+                        Text(String(format: "%.1f GB", s.bytes / gib)).font(Spectral.number(17))
+                            .foregroundStyle(i == st.stages.count - 1 ? s.color : Spectral.ink)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { ctx in
+                Canvas { g, size in draw(g, size: size, st: st.stages, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate) }
+            }
+            .frame(height: 150)
+            .accessibilityElement()
+            .accessibilityLabel("Memory flow")
+            .accessibilityValue(st.stages.map { "\($0.title) \(String(format: "%.1f", $0.bytes / gib)) gigabytes" }.joined(separator: ", "))
+            if let note = st.note {
+                Label(note, systemImage: st.left < 0 ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                    .foregroundStyle(st.left < 0 ? Spectral.danger : Spectral.ok).font(.callout.weight(.medium))
+            }
+        }
+        .spectralCard(padding: 20)
+    }
+
+    /// Heights: what is still available after each stage (installed, after macOS, after weights,
+    /// after working memory), joined by smooth curves and filled with halftone dots.
+    private func draw(_ g: GraphicsContext, size: CGSize, st: [Stage], t: Double) {
+        guard st.count == 5, st[0].bytes > 0 else { return }
+        let total = st[0].bytes
+        let remaining = [total, total - st[1].bytes, total - st[1].bytes - st[2].bytes, st[4].bytes, st[4].bytes]
+        let cols = 5, colW = size.width / CGFloat(cols), mid = size.height / 2, maxH = size.height - 8
+        func h(_ v: Double) -> CGFloat { CGFloat(max(0.012, v / total)) * maxH }
+        let xs = (0..<cols).map { CGFloat($0) * colW + colW * 0.5 }
+        // One closed outline: along the top left to right, then back along the bottom.
+        var top = Path(), bottom = Path(), shape = Path()
+        func curve(_ path: inout Path, from a: CGPoint, to b: CGPoint) {
+            path.addCurve(to: b, control1: CGPoint(x: (a.x + b.x) / 2, y: a.y), control2: CGPoint(x: (a.x + b.x) / 2, y: b.y))
+        }
+        let tops = [CGPoint(x: 0, y: mid - h(remaining[0]) / 2)] + xs.indices.map { CGPoint(x: xs[$0], y: mid - h(remaining[$0]) / 2) }
+            + [CGPoint(x: size.width, y: mid - h(remaining[cols - 1]) / 2)]
+        let bottoms = tops.reversed().map { CGPoint(x: $0.x, y: 2 * mid - $0.y) }
+        top.move(to: tops[0]); shape.move(to: tops[0])
+        for i in 1..<tops.count { curve(&top, from: tops[i - 1], to: tops[i]); curve(&shape, from: tops[i - 1], to: tops[i]) }
+        shape.addLine(to: bottoms[0]); bottom.move(to: bottoms[0])
+        for i in 1..<bottoms.count { curve(&bottom, from: bottoms[i - 1], to: bottoms[i]); curve(&shape, from: bottoms[i - 1], to: bottoms[i]) }
+        shape.closeSubpath()
+        let over = st[4].bytes < 0
+        // Column guides.
+        for i in 1..<cols {
+            var line = Path()
+            var y: CGFloat = 0
+            while y < size.height { line.addRect(CGRect(x: CGFloat(i) * colW, y: y, width: 1, height: 2)); y += 5 }
+            g.fill(line, with: .color(Spectral.hairline))
+        }
+        // Halftone fill, brighter toward the right, with a slow drift and per-dot twinkle.
+        var fill = g
+        fill.clip(to: shape)
+        fill.fill(shape, with: .linearGradient(Gradient(colors: [Spectral.cobalt.opacity(0.10), (over ? Spectral.danger : Spectral.mint).opacity(0.14)]),
+                                               startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
+        var bright = Path(), soft = Path()
+        let drift = CGFloat((t * 6).truncatingRemainder(dividingBy: 4))
+        var x: CGFloat = 1
+        while x < size.width {
+            var y: CGFloat = 1
+            while y < size.height {
+                let hsh = sin(Double(x) * 12.9898 + Double(y) * 78.233) * 43758.5453
+                let r = hsh - floor(hsh)
+                let tw = 0.5 + 0.5 * sin(t * 1.6 + r * 40)
+                let rect = CGRect(x: x + drift, y: y, width: 2.2, height: 2.2)
+                if tw > 0.75 { bright.addRect(rect) } else { soft.addRect(rect) }
+                y += 4
+            }
+            x += 4
+        }
+        let tint = over ? Spectral.danger : Spectral.mint
+        fill.fill(soft, with: .linearGradient(Gradient(colors: [Spectral.cobalt.opacity(0.55), tint.opacity(0.6)]),
+                                              startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
+        fill.fill(bright, with: .linearGradient(Gradient(colors: [Spectral.lilac, tint, tint]),
+                                                startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
+        // Glowing edges.
+        var glow = g
+        glow.addFilter(.shadow(color: tint.opacity(0.7), radius: 6))
+        glow.stroke(top, with: .linearGradient(Gradient(colors: [Spectral.cobalt, tint]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)), lineWidth: 1.4)
+        glow.stroke(bottom, with: .linearGradient(Gradient(colors: [tint, Spectral.cobalt]), startPoint: CGPoint(x: size.width, y: 0), endPoint: .zero), lineWidth: 1.4)
+    }
+}

@@ -109,15 +109,25 @@ public struct GhostClient: Sendable {
     }
     private struct HubModels: Decodable { var models: [HubModel] }
     private struct HubChoices: Decodable { var variants: [HubChoice] }
-    public func hubSearch(_ query: String) async throws -> [HubModel] {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        return try await call("/hub/search?q=\(q)", timeout: 30, as: HubModels.self).models
+    /// Searches GGUF repositories; an empty query lists them all in `sort` order.
+    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30) async throws -> [HubModel] {
+        let q = (query.isEmpty ? "*" : query).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
+        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)", timeout: 30, as: HubModels.self).models
+    }
+    private struct Readme: Decodable { var summary: String }
+    public func hubReadme(repo: String) async throws -> String {
+        try await call("/hub/readme?repo=\(repo)", timeout: 30, as: Readme.self).summary
+    }
+    /// Cancels a running job, such as a download (what was downloaded is kept and resumed next time).
+    public func cancel(jobID: String) async throws {
+        _ = try await call("/jobs/\(jobID)/cancel", method: "POST", as: JSONValue.self)
     }
     public func hubVariants(repo: String) async throws -> [HubChoice] {
         try await call("/hub/variants?repo=\(repo)", timeout: 30, as: HubChoices.self).variants
     }
-    public func hubDownload(repo: String, variant: String) async throws -> JobRecord {
-        try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "variant": .string(variant)], timeout: 60, as: JobRecord.self)
+    public func hubDownload(repo: String, variant: String, startWhenDone: Bool = false) async throws -> JobRecord {
+        try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "variant": .string(variant),
+                                                              "start_when_done": .bool(startWhenDone)], timeout: 60, as: JobRecord.self)
     }
 
     private struct HistoryBody: Decodable { var samples: [HistorySample] }

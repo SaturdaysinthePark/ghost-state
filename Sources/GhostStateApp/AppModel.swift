@@ -226,15 +226,25 @@ final class AppModel {
 
     // MARK: Hugging Face
 
-    func hubSearch(_ q: String) async -> [HubModel] {
+    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30) async -> [HubModel] {
         guard let client else { return [] }
-        do { return try await client.hubSearch(q) } catch { report(error); return [] }
+        do { return try await client.hubSearch(q, sort: sort, limit: limit) } catch { report(error); return [] }
+    }
+    func hubReadme(_ repo: String) async -> String {
+        guard let client else { return "" }
+        return (try? await client.hubReadme(repo: repo)) ?? ""
+    }
+    func cancel(_ job: JobRecord) {
+        guard let client else { return }
+        Task { do { try await client.cancel(jobID: job.id) } catch { report(error) } }
     }
     func hubChoices(_ repo: String) async -> [HubChoice] {
         guard let client else { return [] }
         do { return try await client.hubVariants(repo: repo) } catch { report(error); return [] }
     }
-    func download(repo: String, variant: String) { perform { try await $0.hubDownload(repo: repo, variant: variant) } }
+    func download(repo: String, variant: String, startWhenDone: Bool = false) {
+        perform { try await $0.hubDownload(repo: repo, variant: variant, startWhenDone: startWhenDone) }
+    }
 
     func updateRouter(context: Int? = nil, defaultModelID: String? = nil) {
         guard let client else { return }

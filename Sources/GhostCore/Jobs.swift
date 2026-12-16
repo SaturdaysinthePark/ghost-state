@@ -17,6 +17,8 @@ public struct JobRecord: Codable, Sendable, Hashable, Identifiable {
     public var error: String?
     /// Fraction done (0…1) for long jobs that can tell, such as joining model files.
     public var progress: Double?
+    /// True while the job waits its turn (a queued download).
+    public var waiting: Bool?
 
     public init(id: String, kind: String, label: String, group: String?, status: JobStatus, started: Date,
                 finished: Date?, result: JSONValue?, error: String?, progress: Double? = nil) {
@@ -45,6 +47,7 @@ public actor JobManager {
     private var waiters: [String: [CheckedContinuation<JobRecord, Never>]] = [:]
 
     private var onFinish: (@Sendable (JobRecord) -> Void)?
+    private var tasks: [String: Task<Void, Never>] = [:]
 
     public init(keep: Int = 20) { self.keep = keep }
 
@@ -74,7 +77,7 @@ public actor JobManager {
             guard let manager = self else { return }
             Task { await manager.setProgress(id, p) }
         }
-        Task.detached { [weak self] in
+        tasks[id] = Task.detached { [weak self] in
             do {
                 let value = try await operation(report)
                 await self?.complete(id, value: value, error: nil)
@@ -92,6 +95,19 @@ public actor JobManager {
         while let running = records.values.first(where: { $0.group == group && $0.status == .running }) {
             _ = await wait(for: running.id)
         }
+    }
+
+    /// Cancels a running job (its operation sees `Task.isCancelled`). Returns false if it is not running.
+    @discardableResult
+    public func cancel(_ id: String) -> Bool {
+        guard records[id]?.status == .running, let t = tasks[id] else { return false }
+        t.cancel()
+        return true
+    }
+
+    public func setWaiting(_ id: String, _ w: Bool) {
+        guard records[id]?.status == .running else { return }
+        records[id]?.waiting = w ? true : nil
     }
 
     func setProgress(_ id: String, _ p: Double) {
@@ -125,7 +141,10 @@ public actor JobManager {
             r.status = .done
             r.result = value
         }
+        r.waiting = nil
+        if error is CancellationError || (error as? HubError) == .cancelled { r.error = "Cancelled" }
         records[id] = r
+        tasks[id] = nil
         onFinish?(r)
         for w in waiters.removeValue(forKey: id) ?? [] { w.resume(returning: r) }
         trim()

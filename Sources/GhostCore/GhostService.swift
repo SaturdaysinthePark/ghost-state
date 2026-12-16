@@ -75,6 +75,7 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var variant: HubVariant
     public var fit: FitEstimate
     public var downloaded: Bool
+    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool) { self.variant = variant; self.fit = fit; self.downloaded = downloaded }
 }
 
 /// Settings the app and CLI change through the API.
@@ -399,7 +400,9 @@ public actor GhostService {
             return await joinModel(id: p[1])
         case ("GET", ["hub", "search"]):
             guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
-            do { return .json(["models": try await Hub.search(q, base: hubBase)]) }
+            let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
+            let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
+            do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
@@ -435,6 +438,11 @@ public actor GhostService {
             return .json(["benchmarks": benchmarks])
         case ("GET", ["jobs"]):
             return .json(["jobs": await jobs.snapshot()])
+        case ("POST", let p) where p.count == 3 && p[0] == "jobs" && p[2] == "cancel":
+            return await jobs.cancel(p[1]) ? .json(["ok": true] as JSONValue) : .error(404, "No running job \(p[1])")
+        case ("GET", ["hub", "readme"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            return .json(["summary": .string(await Hub.readmeSummary(repo: repo, base: hubBase))] as JSONValue)
         case ("GET", let p) where p.count == 2 && p[0] == "jobs":
             let job = req.query["wait"] == "1" ? await jobs.wait(for: p[1]) : await jobs.get(p[1])
             return job.map { .json($0) } ?? .error(404, "Unknown job")
@@ -508,7 +516,15 @@ public actor GhostService {
         }
     }
 
-    private struct DownloadBody: Decodable { var repo: String; var variant: String }
+    private struct DownloadBody: Decodable { var repo: String; var variant: String; var startWhenDone: Bool? }
+
+    /// Downloads run one at a time; the rest wait their turn (shown as queued in Activity).
+    private var downloadBusy = false
+    private func acquireDownloadSlot() async throws {
+        while downloadBusy { try Task.checkCancellation(); try await Task.sleep(nanoseconds: 300_000_000) }
+        downloadBusy = true
+    }
+    private func releaseDownloadSlot() { downloadBusy = false }
 
     private func hubDownload(body: Data) async -> HTTPResponse {
         guard let b = try? GhostJSON.decoder().decode(DownloadBody.self, from: body), Self.validRepo(b.repo) else {
@@ -518,18 +534,42 @@ public actor GhostService {
         do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
         guard let choice = choices.first(where: { $0.variant.name == b.variant }) else { return .error(404, "No \(b.variant) in \(b.repo)") }
         let dest = Hub.destination(repo: b.repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
-        let base = hubBase
+        let label = "Download \(choice.variant.name)"
+        if await jobs.snapshot().contains(where: { $0.status == .running && $0.label == label }) {
+            return .error(409, "\(choice.variant.name) is already downloading or queued")
+        }
+        let base = hubBase, jobs = self.jobs, startAfter = b.startWhenDone == true
+        let idBox = LockedBox<String>("")
         do {
-            let job = try await jobs.submit(kind: "download", label: "Download \(choice.variant.name)", group: "download") { [weak self] report in
-                let paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
+            let job = try await jobs.submit(kind: "download", label: label) { [weak self] report in
+                guard let self else { throw CancellationError() }
+                var id = idBox.get()
+                for _ in 0..<200 where id.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000); id = idBox.get() }   // set just after submit returns
+                await jobs.setWaiting(id, true)
+                try await self.acquireDownloadSlot()
+                await jobs.setWaiting(id, false)
+                let paths: [String]
+                do {
+                    paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
                                                    progress: { done, total in report(total > 0 ? Double(done) / Double(total) : 0) },
                                                    isCancelled: { Task.isCancelled })
-                _ = await self?.modelList(refresh: true)
-                return ["ok": true, "paths": .array(paths.map { .string($0) })]
+                } catch {
+                    await self.releaseDownloadSlot()
+                    throw error
+                }
+                await self.releaseDownloadSlot()
+                let models = await self.modelList(refresh: true)
+                var started: JSONValue = .null
+                if startAfter, let main = paths.first(where: { !($0 as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }),
+                   let model = models.first(where: { $0.path == main || $0.parts.contains(main) }) {
+                    if let run = try? await self.ensureRunning(model) { started = .string(run.modelName) }
+                }
+                return ["ok": true, "paths": .array(paths.map { .string($0) }), "started": started]
             }
+            idBox.set(job.id)
             return .json(job, status: 202)
         } catch {
-            return .error(409, "Another download is in progress")
+            return .error(409, error.localizedDescription)
         }
     }
 

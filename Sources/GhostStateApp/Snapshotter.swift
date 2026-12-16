@@ -20,14 +20,18 @@ import SwiftUI
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
             await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
             await render(WelcomeView().environment(app), size: NSSize(width: 560, height: 560), to: "\(dir)/welcome.png")
+            for item in [SidebarItem.overview, .activity, .discover] {
+                await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
+                             to: "\(dir)/\(item.rawValue)-light.png", light: true)
+            }
             NSApp.terminate(nil)
         }
     }
 
-    private static func render<V: View>(_ view: V, size: NSSize, to path: String) async {
+    private static func render<V: View>(_ view: V, size: NSSize, to path: String, light: Bool = false) async {
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor)))
         window.contentView = host

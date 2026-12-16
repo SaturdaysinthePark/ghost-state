@@ -1,0 +1,108 @@
+import Foundation
+
+/// What Discover can tell about a repository from its name and tags alone, before listing its
+/// files: size in parameters, what it is good at, who published it, and a rough memory need.
+public struct HubFacts: Codable, Sendable, Hashable {
+    public enum Capability: String, Codable, Sendable, CaseIterable { case coding, vision, reasoning, embedding, tools }
+
+    /// Total parameters, in billions (for mixture-of-experts models, all experts).
+    public var billions: Double?
+    /// Active parameters per token for mixture-of-experts models ("A3B" → 3).
+    public var activeBillions: Double?
+    public var capabilities: [Capability]
+    public var publisher: String
+    /// Approximate size of the usual Q4_K_M download, in bytes, from the parameter count.
+    public var typicalBytes: Int64?
+
+    public init(model: HubModel) {
+        let id = model.id
+        let parts = id.split(separator: "/")
+        publisher = parts.count > 1 ? String(parts[0]) : ""
+        let name = String(parts.last ?? Substring(id))
+        let (total, active) = Self.parameters(in: name)
+        billions = total; activeBillions = active
+        typicalBytes = total.map { Int64($0 * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
+        let lower = (name + " " + (model.tags ?? []).joined(separator: " ") + " " + (model.pipelineTag ?? "")).lowercased()
+        var caps: [Capability] = []
+        if ["coder", "code", "devstral", "codestral", "starcoder", "swe"].contains(where: lower.contains) { caps.append(.coding) }
+        if ["image-text-to-text", "vision", "-vl", "vl-", "llava", "pixtral", "gemma-3", "gemma3", "multimodal"].contains(where: lower.contains) { caps.append(.vision) }
+        if ["reasoning", "thinking", "-r1", "r1-", "qwq", "magistral", "deepseek-r"].contains(where: lower.contains) { caps.append(.reasoning) }
+        if ["embedding", "feature-extraction", "sentence-similarity", "embed"].contains(where: lower.contains) { caps.append(.embedding) }
+        if ["tool", "function-calling", "agent"].contains(where: lower.contains) { caps.append(.tools) }
+        capabilities = caps
+    }
+
+    /// "Qwen3-30B-A3B" → (30, 3); "gemma-3-270m" → (0.27, nil); "Llama-3.1-8B" → (8, nil).
+    public static func parameters(in name: String) -> (Double?, Double?) {
+        let s = name.replacingOccurrences(of: "_", with: "-")
+        var total: Double?, active: Double?
+        let pattern = try! NSRegularExpression(pattern: #"(?i)(?<![a-z0-9.])(a)?(\d+(?:\.\d+)?)\s?([bm])(?![a-z])"#)
+        for m in pattern.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
+            guard let numR = Range(m.range(at: 2), in: s), let unitR = Range(m.range(at: 3), in: s), let n = Double(s[numR]) else { continue }
+            let value = s[unitR].lowercased() == "m" ? n / 1000 : n
+            if m.range(at: 1).location != NSNotFound { active = value }
+            else if total == nil || value > total! { total = value }
+        }
+        // "8x7B": experts times size.
+        if let r = s.range(of: #"(?i)(\d+)x(\d+(?:\.\d+)?)b"#, options: .regularExpression) {
+            let bits = s[r].lowercased().dropLast().split(separator: "x")
+            if bits.count == 2, let a = Double(bits[0]), let b = Double(bits[1]) { total = a * b }
+        }
+        return (total, active)
+    }
+
+    /// Whether a typical download is likely to run here: its Q4 size plus room for context and
+    /// macOS within `memoryBytes` (the Mac's total).
+    public func likelyFits(memoryBytes: UInt64) -> Bool? {
+        guard let b = typicalBytes else { return nil }
+        return Double(b) * 1.15 + 3e9 < Double(memoryBytes) * 0.8
+    }
+}
+
+/// How Discover sorts search results.
+public enum HubSort: String, Codable, Sendable, CaseIterable {
+    case downloads, trending, likes, updated
+    var apiValue: String {
+        switch self { case .downloads: "downloads"; case .trending: "trendingScore"; case .likes: "likes"; case .updated: "lastModified" }
+    }
+}
+
+extension Hub {
+    /// The first paragraph or two of a repository's README, without its metadata block, images,
+    /// badges or HTML. Empty when there is none.
+    public static func readmeSummary(repo: String, base: URL = defaultBase, maxLength: Int = 600) async -> String {
+        guard let data = try? await get(base.appendingPathComponent("\(repo)/raw/main/README.md")) else { return "" }
+        return summary(of: String(decoding: data, as: UTF8.self), maxLength: maxLength)
+    }
+
+    public static func summary(of markdown: String, maxLength: Int = 600) -> String {
+        var text = markdown
+        if text.hasPrefix("---"), let end = text.range(of: "\n---", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) {
+            text = String(text[end.upperBound...])
+        }
+        var paragraphs: [String] = []
+        for block in text.components(separatedBy: "\n\n") {
+            let lines = block.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.hasPrefix("#") && !$0.hasPrefix("<") && !$0.hasPrefix("![") && !$0.hasPrefix("[![") && !$0.hasPrefix("|")
+                    && !$0.hasPrefix("```") && !$0.hasPrefix(">") && !$0.isEmpty && !$0.hasPrefix("- ") && !$0.hasPrefix("* ") }
+            var p = lines.joined(separator: " ")
+            p = p.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+            p = p.replacingOccurrences(of: #"[*_`]{1,3}"#, with: "", options: .regularExpression)
+            if p.count > 40 { paragraphs.append(p) }
+            if paragraphs.joined(separator: " ").count > maxLength || paragraphs.count == 2 { break }
+        }
+        let joined = paragraphs.joined(separator: "\n\n")
+        return joined.count > maxLength ? String(joined.prefix(maxLength - 1)).trimmingCharacters(in: .whitespaces) + "…" : joined
+    }
+
+    /// The choice to suggest: Q4_K_M when it fits comfortably, otherwise the largest that fits
+    /// comfortably, otherwise the smallest that fits at all.
+    public static func recommended(_ choices: [HubChoice]) -> String? {
+        let comfy = choices.filter { $0.fit.verdict == .fits }
+        if let q4 = comfy.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
+        // Avoid the full-precision copies when a quantized one fits.
+        let quantized = comfy.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }
+        if let best = (quantized.isEmpty ? comfy : quantized).max(by: { $0.variant.totalBytes < $1.variant.totalBytes }) { return best.variant.name }
+        return choices.first { $0.fit.verdict == .tight }?.variant.name
+    }
+}

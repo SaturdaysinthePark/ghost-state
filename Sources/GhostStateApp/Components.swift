@@ -24,20 +24,9 @@ enum Fmt {
 // MARK: glass
 
 extension View {
-    /// The app's card surface: Liquid Glass where available, a material otherwise.
-    @ViewBuilder func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16) -> some View {
-        let shaped = self.padding(padding).frame(maxWidth: .infinity, alignment: .leading)
-        #if compiler(>=6.2)   // Liquid Glass needs the macOS 26 SDK (Xcode 26); older toolchains get the material.
-        if #available(macOS 26, *) {
-            shaped.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            shaped.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.08)))
-        }
-        #else
-        shaped.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.08)))
-        #endif
+    /// The app's card surface: the Spectral card (one look everywhere, light and dark).
+    func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16) -> some View {
+        spectralCard(padding: padding, radius: cornerRadius)
     }
 }
 

@@ -1,133 +1,431 @@
 import GhostCore
 import SwiftUI
 
-/// Find GGUF models on Hugging Face, see which download fits this Mac, and download it.
+/// Find GGUF models on Hugging Face. Opens on what is trending (filtered to what fits this Mac),
+/// searches with sort and filters, shows a model card with the recommended quantization, and
+/// queues downloads.
 struct DiscoverView: View {
     @Environment(AppModel.self) private var app
     @State private var query = ""
+    @State private var sort: HubSort = .downloads
     @State private var results: [HubModel] = []
+    @State private var trending: [HubModel] = []
     @State private var searching = false
     @State private var selected: String?
-    @State private var choices: [HubChoice] = []
-    @State private var loadingChoices = false
+    @AppStorage("discoverFitsOnly") private var fitsOnly = true
+    @State private var size: SizeFilter = .any
+    @State private var capabilities: Set<HubFacts.Capability> = []
+    @State private var publisher = ""
+
+    enum SizeFilter: String, CaseIterable, Identifiable {
+        case any = "Any size", small = "Under 8B", medium = "8–20B", large = "20–40B", huge = "Over 40B"
+        var id: String { rawValue }
+        func contains(_ b: Double?) -> Bool {
+            guard let b else { return self == .any }
+            switch self {
+            case .any: return true
+            case .small: return b < 8
+            case .medium: return b >= 8 && b < 20
+            case .large: return b >= 20 && b <= 40
+            case .huge: return b > 40
+            }
+        }
+    }
+
+    private var memoryBytes: UInt64 { app.state?.system.totalBytes ?? 16 << 30 }
+    private var isBrowsing: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private func passes(_ m: HubModel) -> Bool {
+        let f = m.facts
+        if fitsOnly, f.likelyFits(memoryBytes: memoryBytes) == false { return false }
+        if !size.contains(f.billions) { return false }
+        if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
+        if !publisher.isEmpty, f.publisher != publisher { return false }
+        return true
+    }
+
+    private var shown: [HubModel] { (isBrowsing ? trending : results).filter(passes) }
+    private var publishers: [String] { Array(Set((isBrowsing ? trending : results).map(\.facts.publisher))).sorted { $0.lowercased() < $1.lowercased() } }
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search Hugging Face (e.g. qwen3 coder)", text: $query)
-                        .textFieldStyle(.plain)
-                        .onSubmit { Task { await search() } }
-                    if searching { ProgressView().controlSize(.small) }
-                }
-                .padding(10)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-                .padding(12)
-                List(results, selection: $selected) { m in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(m.id).lineLimit(1).truncationMode(.middle)
-                        HStack(spacing: 8) {
-                            if let d = m.downloads { Label(Self.count(d), systemImage: "arrow.down.circle") }
-                            if let l = m.likes { Label(Self.count(l), systemImage: "heart") }
-                            if m.gated == true { Label("Gated", systemImage: "lock").foregroundStyle(.orange) }
-                        }
-                        .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                    .tag(m.id)
-                }
-                .overlay {
-                    if results.isEmpty && !searching {
-                        EmptyState(title: "Discover models", systemImage: "sparkle.magnifyingglass",
-                                   message: "Search Hugging Face for GGUF models. Ghost State shows which downloads fit this Mac before you download.")
-                    }
-                }
+                searchBar
+                filters
+                Divider().opacity(0.5)
+                resultsList
+                DownloadQueue()
             }
-            .frame(width: 360)
+            .frame(width: 400)
             Divider()
             Group {
-                if let repo = selected {
-                    ChoicesView(repo: repo, choices: choices, loading: loadingChoices)
+                if let repo = selected, let model = (results + trending).first(where: { $0.id == repo }) {
+                    ModelCard(model: model).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
-                               message: "Pick a search result to see its sizes and quantizations.")
+                               message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
-        .onChange(of: selected) { Task { await loadChoices() } }
-        .onChange(of: app.runningJobs.count) { if selected != nil { Task { await loadChoices() } } }
+        .task { if trending.isEmpty { await loadTrending() } }
+        .onChange(of: sort) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
+    }
+
+    // MARK: search and filters
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search Hugging Face (e.g. qwen3 coder)", text: $query)
+                .textFieldStyle(.plain)
+                .onSubmit { Task { await search() } }
+            if searching { ProgressView().controlSize(.small) }
+            if !query.isEmpty {
+                Button { query = ""; results = [] } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear the search")
+            }
+            Menu {
+                Picker("Sort by", selection: $sort) {
+                    Text("Most downloaded").tag(HubSort.downloads)
+                    Text("Trending").tag(HubSort.trending)
+                    Text("Most liked").tag(HubSort.likes)
+                    Text("Recently updated").tag(HubSort.updated)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton).fixedSize().help("Sort results")
+        }
+        .padding(10)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        .padding([.horizontal, .top], 12)
+    }
+
+    private var filters: some View {
+        FlowRow(spacing: 6) {
+            Chip(title: "Fits my Mac", systemImage: "checkmark.seal", on: fitsOnly) { fitsOnly.toggle() }
+                .help("Hide models whose usual download would not fit in this Mac's memory")
+            Picker("Size", selection: $size) { ForEach(SizeFilter.allCases) { Text($0.rawValue).tag($0) } }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+            ForEach([HubFacts.Capability.coding, .vision, .reasoning], id: \.self) { c in
+                Chip(title: c.title, systemImage: c.symbol, on: capabilities.contains(c)) {
+                    if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
+                }
+            }
+            if publishers.count > 1 {
+                Picker("Publisher", selection: $publisher) {
+                    Text("Any publisher").tag("")
+                    ForEach(publishers, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.menu).labelsHidden().fixedSize()
+            }
+        }
+        .padding(12)
+    }
+
+    @ViewBuilder private var resultsList: some View {
+        List(selection: $selected) {
+            if isBrowsing {
+                let all = shown
+                section("Trending now", all.prefix(8))
+                section("For coding", all.filter { $0.facts.capabilities.contains(.coding) }.prefix(6))
+                section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
+                section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
+            } else {
+                ForEach(shown) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+            }
+        }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .overlay {
+            if shown.isEmpty && !searching {
+                EmptyState(title: isBrowsing ? "Loading what's popular" : "Nothing matches",
+                           systemImage: "sparkle.magnifyingglass",
+                           message: isBrowsing ? "Ghost State lists GGUF models that are trending on Hugging Face and fit this Mac."
+                                               : "Try fewer filters\(fitsOnly ? ", or turn off Fits my Mac" : "").")
+            }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ items: ArraySlice<HubModel>) -> some View {
+        if !items.isEmpty {
+            Section(title) {
+                ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+            }
+        }
+    }
+
+    private func loadTrending() async {
+        searching = true
+        trending = await app.hubSearch("", sort: sort == .downloads ? .trending : sort, limit: 100)
+        searching = false
+        if selected == nil { selected = shown.first?.id }
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { results = []; return }
+        searching = true
+        results = await app.hubSearch(q, sort: sort, limit: 50)
+        searching = false
+        selected = shown.first?.id ?? results.first?.id
     }
 
     static func count(_ n: Int) -> String {
         n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? "\(n / 1000)K" : "\(n)"
     }
+}
 
-    private func search() async {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        searching = true
-        results = await app.hubSearch(q)
-        searching = false
-        selected = results.first?.id
+extension HubFacts.Capability {
+    var title: String {
+        switch self { case .coding: "Coding"; case .vision: "Vision"; case .reasoning: "Reasoning"; case .embedding: "Embeddings"; case .tools: "Tools" }
     }
-
-    private func loadChoices() async {
-        guard let repo = selected else { choices = []; return }
-        loadingChoices = true
-        let c = await app.hubChoices(repo)
-        if selected == repo { choices = c }
-        loadingChoices = false
+    var symbol: String {
+        switch self {
+        case .coding: "chevron.left.forwardslash.chevron.right"; case .vision: "eye"; case .reasoning: "brain"
+        case .embedding: "point.3.connected.trianglepath.dotted"; case .tools: "wrench.and.screwdriver"
+        }
     }
 }
 
-struct ChoicesView: View {
+/// A small toggle chip for filters.
+struct Chip: View {
+    let title: String
+    var systemImage: String?
+    let on: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+                Text(title).lineLimit(1)
+            }
+            .font(.callout)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(on ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
+            .overlay(Capsule().strokeBorder(on ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+            .foregroundStyle(on ? Spectral.ink : Spectral.inkSecondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// One repository in the list: its name, publisher, size and what it is for.
+struct ResultRow: View {
+    let model: HubModel
+    let memoryBytes: UInt64
+    var body: some View {
+        let f = model.facts
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(model.id.split(separator: "/").last.map(String.init) ?? model.id).lineLimit(1).truncationMode(.middle)
+                if model.gated == true { Image(systemName: "lock.fill").foregroundStyle(Spectral.amber).imageScale(.small).help("Needs access on Hugging Face") }
+            }
+            HStack(spacing: 8) {
+                Text(f.publisher)
+                if let b = f.billions { Text(Self.params(b, active: f.activeBillions)) }
+                ForEach(f.capabilities.filter { $0 != .tools }, id: \.self) { Image(systemName: $0.symbol).help($0.title) }
+                if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
+                if f.likelyFits(memoryBytes: memoryBytes) == false {
+                    Text("Too big").foregroundStyle(Spectral.danger)
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    static func params(_ b: Double, active: Double?) -> String {
+        let total = b < 1 ? String(format: "%.0fM", b * 1000) : b == b.rounded() ? String(format: "%.0fB", b) : String(format: "%.1fB", b)
+        guard let a = active else { return total }
+        return total + " · " + (a == a.rounded() ? String(format: "%.0fB", a) : String(format: "%.1fB", a)) + " active"
+    }
+}
+
+/// The repository's card: facts, a summary from its README, the quality slider over its
+/// quantizations (recommended one preselected), and download.
+struct ModelCard: View {
     @Environment(AppModel.self) private var app
-    let repo: String
-    let choices: [HubChoice]
-    let loading: Bool
+    let model: HubModel
+    @State private var choices: [HubChoice] = []
+    @State private var loading = true
+    @State private var summary = ""
+    @State private var index = 0
+    @State private var startWhenDone = true
+
+    private var recommended: Int? { Hub.recommended(choices).flatMap { r in choices.firstIndex { $0.variant.name == r } } }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(repo).font(.title3.weight(.semibold)).textSelection(.enabled)
-                    Spacer()
-                    if let url = URL(string: "https://huggingface.co/\(repo)") { Link("Model page", destination: url) }
+            VStack(alignment: .leading, spacing: Spectral.Space.l) {
+                header
+                if !summary.isEmpty {
+                    Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Smaller quantizations use less memory and run faster; larger ones are more accurate. Q4_K_M is a good default.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if loading && choices.isEmpty { ProgressView() }
-                if !loading && choices.isEmpty { Text("No GGUF files in this repository.").foregroundStyle(.secondary) }
-                ForEach(choices, id: \.variant.name) { ch in
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(ch.variant.name).font(.headline)
-                                if !ch.variant.quant.isEmpty { Text(ch.variant.quant).font(.caption.monospaced()).foregroundStyle(.secondary) }
-                            }
-                            Text("\(Fmt.bytes(ch.variant.totalBytes))\(ch.variant.files.count > 1 ? " · \(ch.variant.files.count) files" : "")")
-                                .font(.caption).foregroundStyle(.secondary)
-                            FitLine(fit: ch.fit)
-                        }
-                        Spacer()
-                        if ch.downloaded {
-                            Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                        } else if let job = app.runningJobs.first(where: { $0.kind == "download" && $0.label.hasSuffix(ch.variant.name) }) {
-                            ProgressView(value: job.progress ?? 0).frame(width: 120)
-                        } else {
-                            Button("Download") { app.download(repo: repo, variant: ch.variant.name) }
-                                .disabled(app.runningJobs.contains { $0.kind == "download" })
-                        }
-                    }
-                    .glassCard(cornerRadius: 12, padding: 12)
+                if loading && choices.isEmpty {
+                    HStack { ProgressView().controlSize(.small); Text("Listing downloads…").foregroundStyle(.secondary) }
+                } else if choices.isEmpty {
+                    Text("No GGUF files in this repository.").foregroundStyle(.secondary)
+                } else {
+                    picker
+                    allChoices
                 }
                 Text("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
                     .font(.caption).foregroundStyle(.tertiary)
             }
-            .padding(16)
+            .padding(20)
+        }
+        .task {
+            async let c = app.hubChoices(model.id)
+            async let s = app.hubReadme(model.id)
+            choices = await c
+            loading = false
+            index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0
+            summary = await s
+        }
+        .onChange(of: app.runningJobs.count) { Task { choices = await app.hubChoices(model.id) } }
+    }
+
+    private var header: some View {
+        let f = model.facts
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(model.id.split(separator: "/").last.map(String.init) ?? model.id)
+                    .font(.title2.weight(.semibold)).textSelection(.enabled)
+                Spacer()
+                if let url = URL(string: "https://huggingface.co/\(model.id)") { Link("Model page", destination: url) }
+            }
+            FlowRow(spacing: 6) {
+                Tag(text: "by " + f.publisher)
+                if let b = f.billions { Tag(text: ResultRow.params(b, active: f.activeBillions)) }
+                ForEach(f.capabilities, id: \.self) { Tag(text: $0.title, systemImage: $0.symbol) }
+                if let d = model.downloads { Tag(text: DiscoverView.count(d) + " downloads", systemImage: "arrow.down") }
+                if let l = model.likes { Tag(text: DiscoverView.count(l), systemImage: "heart") }
+                if let m = model.lastModified { Tag(text: "Updated " + m.formatted(.relative(presentation: .named)), systemImage: "clock") }
+                if model.gated == true { Tag(text: "Needs access", systemImage: "lock", color: Spectral.amber) }
+            }
+        }
+    }
+
+    private var picker: some View {
+        let ch = choices[min(index, choices.count - 1)]
+        return VStack(alignment: .leading, spacing: Spectral.Space.m) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Quality").font(.headline)
+                Text(ch.variant.quant.isEmpty ? ch.variant.name : ch.variant.quant).font(.headline).foregroundStyle(Spectral.cobalt)
+                    .lineLimit(1).truncationMode(.middle)
+                if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
+                Spacer()
+                Text(Fmt.bytes(ch.variant.totalBytes)).font(Spectral.number(17))
+            }
+            QualitySlider(stops: choices.map { $0.variant.quant.isEmpty ? $0.variant.name : $0.variant.quant },
+                          selection: $index, recommended: recommended,
+                          tint: { i in color(choices[i].fit.verdict) })
+            FitLine(fit: ch.fit)
+            HStack {
+                Toggle("Start when done", isOn: $startWhenDone).toggleStyle(.checkbox)
+                Spacer()
+                action(for: ch)
+            }
+        }
+        .spectralCard(padding: 18)
+    }
+
+    @ViewBuilder private func action(for ch: HubChoice) -> some View {
+        if ch.downloaded {
+            Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(Spectral.ok)
+        } else if let job = app.runningJobs.first(where: { $0.kind == "download" && $0.label == "Download \(ch.variant.name)" }) {
+            HStack {
+                if job.waiting == true { Text("Queued").foregroundStyle(.secondary) } else { ProgressView(value: job.progress ?? 0).frame(width: 140) }
+                Button("Cancel") { app.cancel(job) }
+            }
+        } else {
+            Button {
+                app.download(repo: model.id, variant: ch.variant.name, startWhenDone: startWhenDone)
+            } label: {
+                Text(ch.fit.verdict == .tooBig ? "Download Anyway" : "Download").frame(minWidth: 90)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(ch.fit.verdict == .tooBig ? Spectral.danger : Spectral.cobalt)
+        }
+    }
+
+    private var allChoices: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("All downloads").font(.headline).padding(.bottom, 8)
+            ForEach(Array(choices.enumerated()), id: \.element.variant.name) { i, ch in
+                Button { withAnimation(Spectral.quick) { index = i } } label: {
+                    HStack(spacing: 10) {
+                        Circle().fill(color(ch.fit.verdict)).frame(width: 7, height: 7)
+                        Text(ch.variant.name).lineLimit(1).truncationMode(.middle)
+                        if i == recommended { Text("Recommended").font(.caption).foregroundStyle(Spectral.mint) }
+                        Spacer()
+                        if ch.downloaded { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok) }
+                        Text(Fmt.bytes(ch.variant.totalBytes) + (ch.variant.files.count > 1 ? " · \(ch.variant.files.count) files" : ""))
+                            .foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .padding(.vertical, 7).padding(.horizontal, 10)
+                    .background(i == index ? Spectral.inset : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func color(_ v: FitEstimate.Verdict) -> Color {
+        switch v { case .fits: Spectral.ok; case .tight: Spectral.amber; case .tooBig: Spectral.danger }
+    }
+}
+
+/// A small read-only tag.
+struct Tag: View {
+    let text: String
+    var systemImage: String?
+    var color: Color = Spectral.inkSecondary
+    var body: some View {
+        HStack(spacing: 4) {
+            if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+            Text(text)
+        }
+        .font(.caption)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Capsule().fill(Spectral.inset))
+        .foregroundStyle(color)
+    }
+}
+
+/// Downloads in progress and waiting, under the results.
+struct DownloadQueue: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        let jobs = app.runningJobs.filter { $0.kind == "download" }.sorted { $0.started < $1.started }
+        if !jobs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(jobs.count == 1 ? "Downloading" : "Downloads · \(jobs.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(jobs) { job in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(job.label.replacingOccurrences(of: "Download ", with: "")).font(.callout).lineLimit(1).truncationMode(.middle)
+                            if job.waiting == true {
+                                Text("Waiting its turn").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                PixelProgress(value: job.progress ?? 0).frame(height: 8)
+                            }
+                        }
+                        Button { app.cancel(job) } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("Stop this download (what has arrived is kept, and the next download resumes from it)")
+                    }
+                }
+            }
+            .padding(12)
+            .background(Spectral.inset)
         }
     }
 }

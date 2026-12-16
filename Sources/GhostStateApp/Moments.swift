@@ -1,0 +1,288 @@
+import GhostCore
+import SwiftUI
+
+// The Spectral "moments": small animated pieces for the times something is happening. Each one
+// is drawn with Canvas, keeps still under Reduce Motion, and says what it shows to VoiceOver.
+
+/// A progress bar of pixels: filled cells in mint, a dissolving leading edge, faint cells beyond.
+struct PixelProgress: View {
+    var value: Double
+    var color: Color = Spectral.mint
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { ctx in
+            Canvas { g, size in
+                let cell: CGFloat = 3, gap: CGFloat = 1, step = cell + gap
+                let cols = Int(size.width / step), rows = max(1, Int(size.height / step))
+                let edge = Double(cols) * min(1, max(0, value))
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                var on = Path(), off = Path()
+                for c in 0..<cols {
+                    for r in 0..<rows {
+                        let rect = CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: cell, height: cell)
+                        let d = Double(c) - edge
+                        let h = sin(Double(c) * 12.9898 + Double(r) * 78.233 + (reduceMotion ? 0 : floor(t * 8))) * 43758.5453
+                        let noise = h - floor(h)
+                        if d < -3 || (d < 3 && noise < 0.5 - d / 6) { on.addRect(rect) } else { off.addRect(rect) }
+                    }
+                }
+                g.fill(off, with: .color(Spectral.inkTertiary.opacity(0.18)))
+                g.fill(on, with: .color(color))
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue("\(Int(value * 100)) percent")
+    }
+}
+
+/// Hold to confirm: a button that fills with red pixels while held (1.5 s), drains when let go,
+/// and acts when full. For moving models to the Trash. Click-and-hold or press and hold Return.
+struct HoldToConfirmButton: View {
+    let title: String
+    var systemImage: String = "trash"
+    var duration: Double = 1.5
+    let action: () -> Void
+    @State private var progress: Double = 0
+    @State private var holding = false
+    @State private var timer: Task<Void, Never>?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            PixelProgress(value: progress, color: Spectral.danger.opacity(0.85))
+                .opacity(progress > 0 ? 1 : 0)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                Text(progress > 0 ? String(format: "Hold… %.1f s", max(0, duration * (1 - progress))) : title)
+                    .monospacedDigit()
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(progress > 0 ? Spectral.ink : Spectral.danger)
+        }
+        .frame(minWidth: 170, minHeight: 30)
+        .padding(.horizontal, 10)
+        .background(Spectral.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Spectral.danger.opacity(0.45)))
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: duration, maximumDistance: 30) {
+            finish()
+        } onPressingChanged: { pressing in
+            pressing ? begin() : release()
+        }
+        .help("Press and hold to move to the Trash")
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityHint("Moves the files to the Trash")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { action() }   // VoiceOver: one activation is enough
+    }
+
+    private func begin() {
+        holding = true
+        timer?.cancel()
+        let start = Date().addingTimeInterval(-progress * duration)
+        timer = Task { @MainActor in
+            while holding, !Task.isCancelled {
+                progress = min(1, Date().timeIntervalSince(start) / duration)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func release() {
+        holding = false
+        timer?.cancel()
+        guard progress < 1 else { return }
+        if reduceMotion { progress = 0; return }
+        timer = Task { @MainActor in
+            while progress > 0, !Task.isCancelled {
+                progress = max(0, progress - 0.06)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func finish() {
+        holding = false
+        timer?.cancel()
+        progress = 1
+        action()
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(400)); progress = 0 }
+    }
+}
+
+/// A rounded border of points circulating around a card: the "live" model card and the
+/// connected-tool pill. Still dots under Reduce Motion.
+struct ParticleBorder: ViewModifier {
+    var radius: CGFloat = Spectral.Radius.card
+    var colors: [Color] = [Spectral.mint, Spectral.cobalt, Spectral.lilac, Spectral.cyan]
+    var active: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if active {
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
+                    Canvas { g, size in
+                        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+                        let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+                        let per = 2 * (rect.width + rect.height)
+                        let n = Int(per / 7)
+                        let t = reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate
+                        var glow = g
+                        glow.addFilter(.blur(radius: 2.5))
+                        for k in 0..<n {
+                            let f = (Double(k) / Double(n) + t * 0.025).truncatingRemainder(dividingBy: 1)
+                            guard let p = path.trimmedPath(from: f, to: min(1, f + 0.0001)).currentPoint else { continue }
+                            let wave = 0.5 + 0.5 * sin(Double(k) * 0.35 - t * 2.2)
+                            let c = colors[(k * colors.count * 3 / max(n, 1)) % colors.count]
+                            let r = 0.8 + 0.7 * wave
+                            let dot = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                            g.fill(dot, with: .color(c.opacity(0.3 + 0.7 * wave)))
+                            if wave > 0.8 { glow.fill(dot, with: .color(c.opacity(0.6))) }
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+extension View {
+    func particleBorder(radius: CGFloat = Spectral.Radius.card, active: Bool = true) -> some View {
+        modifier(ParticleBorder(radius: radius, active: active))
+    }
+}
+
+/// The ghost: a sphere of points that shows what the model is doing. Idle, it breathes; starting,
+/// points gather; generating, it turns faster and sheds a little vapour.
+struct GhostOrb: View {
+    enum Mode: Equatable { case idle, loading(Double), generating, stopped }
+    var mode: Mode
+    var accent: Color = Spectral.lilac
+    var size: CGFloat = 120
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let points: [(Double, Double, Double)] = {
+        let n = 520, g = Double.pi * (3 - 5.0.squareRoot())
+        return (0..<n).map { i in
+            let y = 1 - (Double(i) / Double(n - 1)) * 2, r = (1 - y * y).squareRoot(), th = g * Double(i)
+            return (cos(th) * r, y, sin(th) * r)
+        }
+    }()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || mode == .stopped)) { ctx in
+            Canvas { g, sz in draw(g, sz, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate) }
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch mode {
+        case .idle: "Model loaded, idle"
+        case .loading(let p): "Starting, \(Int(p * 100)) percent"
+        case .generating: "Generating"
+        case .stopped: "No model running"
+        }
+    }
+
+    private func draw(_ g: GraphicsContext, _ sz: CGSize, t: Double) {
+        let cx = sz.width / 2, cy = sz.height / 2, R = min(sz.width, sz.height) * 0.36
+        let speed: Double = mode == .generating ? 0.9 : 0.25
+        let a = t * speed, tilt = 0.35
+        let breathe = 1 + (mode == .idle ? 0.025 * sin(t * 1.4) : 0)
+        var gather: Double = 1
+        if case .loading(let p) = mode { gather = 0.25 + 0.75 * max(0, min(1, p)) }
+        // Core glow.
+        var core = g
+        core.addFilter(.blur(radius: R * 0.35))
+        core.fill(Path(ellipseIn: CGRect(x: cx - R * 0.6, y: cy - R * 0.6, width: R * 1.2, height: R * 1.2)),
+                  with: .color(accent.opacity(mode == .stopped ? 0.08 : mode == .generating ? 0.45 : 0.28)))
+        var near = Path(), far = Path()
+        for (i, p) in Self.points.enumerated() {
+            // Rotate about Y, then tilt about X.
+            let x1 = p.0 * cos(a) + p.2 * sin(a), z1 = -p.0 * sin(a) + p.2 * cos(a)
+            let y2 = p.1 * cos(tilt) - z1 * sin(tilt), z2 = p.1 * sin(tilt) + z1 * cos(tilt)
+            var scatter = 1.0
+            if gather < 1 {
+                let h = sin(Double(i) * 12.9898) * 43758.5453
+                scatter = 1 + (1 - gather) * (0.6 + 1.2 * (h - floor(h)))
+            }
+            let px = cx + x1 * R * breathe * scatter, py = cy + y2 * R * breathe * scatter
+            let depth = (z2 + 1) / 2
+            let r = 0.5 + depth * 1.3 * (R / 50)
+            let rect = CGRect(x: px - r / 2, y: py - r / 2, width: r, height: r)
+            if depth > 0.45 { near.addEllipse(in: rect) } else { far.addEllipse(in: rect) }
+        }
+        let dim = mode == .stopped ? 0.35 : 1
+        g.fill(far, with: .color(Spectral.ink.opacity(0.22 * dim)))
+        g.fill(near, with: .color(accent.opacity(0.95 * dim)))
+        // Vapour while generating: a few points drifting up off the top.
+        if mode == .generating {
+            for k in 0..<10 {
+                let life = (t * 0.45 + Double(k) / 10).truncatingRemainder(dividingBy: 1)
+                let h = sin(Double(k) * 91.7) * 43758.5453
+                let off = (h - floor(h) - 0.5) * R * 1.2
+                let px = cx + off + sin(t + Double(k)) * 3, py = cy - R * 0.95 - life * R * 0.9
+                let r = 1.6 * (1 - life) + 0.3
+                g.fill(Path(ellipseIn: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)),
+                       with: .color(accent.opacity((1 - life) * (1 - life) * 0.8)))
+            }
+        }
+    }
+}
+
+/// Starting a model in stages: finished stages stack behind the current one, which shows a pixel
+/// progress bar and the engine's latest log line.
+struct StagedLoader: View {
+    struct Stage: Identifiable, Equatable { var id: String { title }; var title: String; var done: Bool }
+    var stages: [Stage]
+    var progress: Double
+    var detail: String
+    var elapsed: Double
+
+    var body: some View {
+        let current = stages.first { !$0.done } ?? stages.last
+        let finished = stages.filter(\.done)
+        ZStack(alignment: .top) {
+            ForEach(Array(finished.suffix(2).enumerated()), id: \.element.id) { i, s in
+                let depth = CGFloat(min(2, finished.suffix(2).count) - i)
+                HStack {
+                    Image(systemName: "checkmark").foregroundStyle(Spectral.mint)
+                    Text(s.title).foregroundStyle(Spectral.inkSecondary)
+                    Spacer()
+                }
+                .font(.callout)
+                .padding(.horizontal, 14).frame(height: 40)
+                .background(Spectral.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Spectral.hairline))
+                .scaleEffect(1 - depth * 0.04)
+                .offset(y: -depth * 8)
+                .opacity(1 - Double(depth) * 0.3)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(current?.title ?? "Starting").font(.callout.weight(.semibold))
+                    Spacer()
+                    Text(String(format: "%.1f s", elapsed)).font(.callout.monospacedDigit()).foregroundStyle(Spectral.inkSecondary)
+                }
+                PixelProgress(value: progress).frame(height: 11)
+                Text(detail.isEmpty ? " " : detail).font(.caption.monospaced()).foregroundStyle(Spectral.inkTertiary).lineLimit(1).truncationMode(.middle)
+            }
+            .padding(14)
+            .background(Spectral.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Spectral.hairline))
+            .padding(.top, finished.isEmpty ? 0 : 16)
+        }
+        .animation(Spectral.settle, value: stages)
+        .accessibilityElement(children: .combine)
+    }
+}

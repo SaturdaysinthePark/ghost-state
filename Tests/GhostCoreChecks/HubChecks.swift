@@ -11,12 +11,15 @@ final class FakeHub: @unchecked Sendable {
     let requests = LockedBox<[String]>([])
     var base: URL { URL(string: "http://127.0.0.1:\(port)")! }
 
-    init(files: [String: Data], corrupt: Set<String> = []) throws {
+    init(files: [String: Data], corrupt: Set<String> = [], slow: Set<String> = [], readme: String? = nil) throws {
         self.files = files
         let requests = self.requests
         server = HTTPServer(port: 0) { req in
             requests.update { $0.append("\(req.method) \(req.path) auth=\(req.headers["authorization"] != nil)") }
             let p = req.path
+            if p.hasSuffix("/raw/main/README.md") {
+                return readme.map { HTTPResponse(status: 200, headers: ["Content-Type": "text/plain"], body: .data(Data($0.utf8))) } ?? .error(404, "none")
+            }
             if p == "/api/models" {
                 return .json([["id": "o/Tiny-GGUF", "downloads": 10, "likes": 2, "pipeline_tag": "text-generation"],
                               ["id": "gated/Locked-GGUF", "downloads": 5, "gated": "manual"]] as JSONValue)
@@ -35,6 +38,7 @@ final class FakeHub: @unchecked Sendable {
                 let key = repo + "/" + p[r.upperBound...]
                 if repo.hasPrefix("gated/"), req.headers["authorization"] != "Bearer secret" { return .error(401, "gated") }
                 guard var data = files[key] else { return .error(404, "no file") }
+                if slow.contains(key) { try? await Task.sleep(nanoseconds: 1_500_000_000) }
                 if corrupt.contains(key) { data[0] ^= 0xFF }
                 if let range = req.headers["range"], range.hasPrefix("bytes="), let start = Int(range.dropFirst(6).dropLast()) {
                     return HTTPResponse(status: 206, headers: ["Content-Type": "application/octet-stream"], body: .data(data.subdata(in: start..<data.count)))
@@ -57,13 +61,14 @@ func makeHubChecks() -> [Check] { [
             "o/Tiny-GGUF/mmproj-Tiny-F16.gguf": randomBytes(500, seed: 5),
             "o/Tiny-GGUF/mmproj-Tiny-F32.gguf": randomBytes(900, seed: 6),
             "o/Tiny-GGUF/README.md": Data("hi".utf8),
+            "o/Tiny-GGUF/Tiny-Repair-LoRA-F16.gguf": randomBytes(100, seed: 9),
         ])
         defer { hub.server.stop() }
         let found = try await Hub.search("tiny", base: hub.base)
         expectEqual(found.map(\.id), ["o/Tiny-GGUF", "gated/Locked-GGUF"])
         expectEqual(found.map(\.gated), [false, true])
         let files = try await Hub.files(repo: "o/Tiny-GGUF", base: hub.base)
-        expectEqual(files.count, 7)
+        expectEqual(files.count, 8)
         let variants = Hub.variants(from: files)
         expectEqual(variants.map(\.name), ["Tiny-Q4_K_M", "Tiny-Q8_0", "Tiny-BF16"])
         expectEqual(variants.map(\.quant), ["Q4_K_M", "Q8_0", "BF16"])
@@ -142,6 +147,61 @@ func makeHubChecks() -> [Check] { [
         expect(listed.contains { $0.name == "Tiny-Q4_K_M" && $0.engines == ["fa"] }, "listed and runnable")
         expectEqual(try await client.hubVariants(repo: "o/Tiny-GGUF").first?.downloaded, true)
         do { _ = try await client.hubVariants(repo: "../etc"); expect(false, "bad repo accepted") } catch {}
+    }),
+    ("api: downloads queue one at a time, can be cancelled, and can start the model when done", {
+        let hub = try FakeHub(files: ["o/A-GGUF/A-Q4_K_M.gguf": GGUFBytes.model(), "o/B-GGUF/B-Q4_K_M.gguf": GGUFBytes.model(),
+                                      "o/C-GGUF/C-Q4_K_M.gguf": GGUFBytes.model()],
+                              slow: ["o/A-GGUF/A-Q4_K_M.gguf"])
+        defer { hub.server.stop() }
+        let own = tempDir()
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                       roots: ScanRoots(ghostStateModels: own), healthInterval: 0.1, hubBase: hub.base)
+        let server = HTTPServer(port: 0) { await service.handle($0) }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        let client = GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: await service.authToken())
+        let a = try await client.hubDownload(repo: "o/A-GGUF", variant: "A-Q4_K_M")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let b = try await client.hubDownload(repo: "o/B-GGUF", variant: "B-Q4_K_M")     // queued, not refused
+        try await Task.sleep(nanoseconds: 300_000_000)
+        expectEqual(try await client.job(b.id).waiting, true)
+        do { _ = try await client.hubDownload(repo: "o/B-GGUF", variant: "B-Q4_K_M"); expect(false, "duplicate accepted") } catch {}
+        try await client.cancel(jobID: b.id)
+        let cancelled = try await client.job(b.id, wait: true)
+        expectEqual(cancelled.status, .failed)
+        expectEqual(cancelled.error, "Cancelled")
+        expectEqual(try await client.job(a.id, wait: true).status, .done)
+        let c = try await client.hubDownload(repo: "o/C-GGUF", variant: "C-Q4_K_M", startWhenDone: true)
+        let cDone = try await client.job(c.id, wait: true)
+        expectEqual(cDone.status, .done)
+        expectEqual(cDone.result?["started"], "C-Q4_K_M")
+        expectEqual(await service.engines.currentRuns().map(\.modelName), ["C-Q4_K_M"])
+        for r in await service.engines.currentRuns() { _ = try? await service.engines.stop(engineID: r.engineID) }
+    }),
+    ("hub: facts from names, README summaries, recommended quantization", {
+        let f = HubModel(id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", tags: ["gguf"]).facts
+        expectEqual(f.billions, 30); expectEqual(f.activeBillions, 3); expectEqual(f.publisher, "unsloth")
+        expectEqual(f.capabilities, [.coding])
+        expectEqual(HubFacts.parameters(in: "gemma-3-270m-it").0, 0.27)
+        expectEqual(HubFacts.parameters(in: "Mixtral-8x7B-v0.1").0, 56)
+        expectEqual(HubFacts.parameters(in: "Llama-3.1-8B-Instruct").0, 8)
+        expectEqual(HubModel(id: "x/Qwen2.5-VL-7B-Instruct-GGUF", pipelineTag: "image-text-to-text").facts.capabilities, [.vision])
+        expectEqual(HubModel(id: "x/DeepSeek-R1-Distill-Qwen-14B-GGUF").facts.capabilities, [.reasoning])
+        expectEqual(f.likelyFits(memoryBytes: 36 << 30), true)
+        expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(memoryBytes: 36 << 30), false)
+        let md = "---\nlicense: mit\n---\n# Title\n\n![badge](x.png)\n\nThis model is a **small** coder tuned from [Qwen](https://q) for fast local use on laptops.\n\n## Usage\n\n```\nrun it\n```\n"
+        expectEqual(Hub.summary(of: md), "This model is a small coder tuned from Qwen for fast local use on laptops.")
+        func choice(_ name: String, _ quant: String, _ gb: Int64, _ v: FitEstimate.Verdict) -> HubChoice {
+            var fit = FitEstimate.estimate(model: ModelRecord(id: "h", name: name, path: "", sizeBytes: gb << 30, format: .gguf, quant: quant,
+                                                              source: "", sourceKind: .local, engines: [], notes: "", kind: .text),
+                                           contextTokens: 4096, memory: SystemStats.memory(), freedByStopping: 0)
+            fit.verdict = v
+            return HubChoice(variant: HubVariant(name: name, quant: quant, files: [HubFile(path: name + ".gguf", size: gb << 30)]), fit: fit, downloaded: false)
+        }
+        expectEqual(Hub.recommended([choice("Q3", "Q3_K_M", 3, .fits), choice("Q4", "Q4_K_M", 4, .fits), choice("Q8", "Q8_0", 8, .fits)]), "Q4")
+        expectEqual(Hub.recommended([choice("Q3", "Q3_K_M", 3, .fits), choice("Q4", "Q4_K_M", 4, .tight), choice("F16", "F16", 16, .tooBig)]), "Q3")
+        expectEqual(Hub.recommended([choice("Q4", "Q4_K_M", 4, .tight), choice("Q8", "Q8_0", 8, .tooBig)]), "Q4")
+        expectEqual(Hub.recommended([choice("Q8", "Q8_0", 8, .tooBig)]), nil)
     }),
     ("updates: versions compare numerically, pre-releases sort lower", {
         expect(UpdateCheck.isNewer("v0.10.0", than: "0.9.1"), "0.10 > 0.9")

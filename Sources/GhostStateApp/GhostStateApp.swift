@@ -57,6 +57,10 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
     var id: SidebarItem { self }
     var title: String { rawValue.capitalized }
+    /// The sidebar, grouped by what you are doing.
+    static let groups: [(title: String, items: [SidebarItem])] = [
+        ("", [.overview]), ("Library", [.models, .discover]), ("Use", [.chat, .compare, .connect]), ("System", [.engines, .activity]),
+    ]
     var symbol: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.67percent"
@@ -80,9 +84,14 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(SidebarItem.allCases, selection: $section) { s in
-                Label(s.title, systemImage: s.symbol)
-                    .badge(badge(for: s))
+            List(selection: $section) {
+                ForEach(SidebarItem.groups, id: \.title) { group in
+                    Section(group.title) {
+                        ForEach(group.items) { s in
+                            Label(s.title, systemImage: s.symbol).badge(badge(for: s)).tag(s)
+                        }
+                    }
+                }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
             .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
@@ -124,8 +133,14 @@ struct SidebarStatus: View {
             switch app.connection {
             case .connected:
                 if let e = app.runningEngine, let run = e.run {
-                    StatusPill(text: e.name, color: e.status.color, pulsing: e.status != .running)
-                    Text(run.modelName).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    HStack(spacing: 8) {
+                        GhostOrb(mode: (e.liveTokensPerSecond ?? 0) > 0.5 ? .generating : .idle, size: 30)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(run.modelName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                            Text((e.liveTokensPerSecond ?? 0) > 0.5 ? Fmt.tps(e.liveTokensPerSecond!) : e.name)
+                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
                 } else {
                     StatusPill(text: "Ready", color: .green)
                 }

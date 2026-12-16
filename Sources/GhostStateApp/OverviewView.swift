@@ -17,15 +17,18 @@ struct OverviewView: View {
                     .glassCard(cornerRadius: 14, padding: 12)
                 }
                 if let s = app.state {
+                    if let n = app.idleNotice { IdleBanner(notice: n) }
+                    OverviewHero()
+                    ForEach(app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }) { e in
+                        RunningEngineCard(engine: e)
+                    }
+                    if app.runningEngine == nil { QuickStartCard() }
+                    MemoryFlow()
                     HStack(alignment: .top, spacing: 16) {
                         MemoryCard(memory: s.system, history: app.memoryHistory)
                         LibraryCard()
                     }
                     HistoryChart()
-                    ForEach(app.engines.filter { $0.run != nil || $0.status != .stopped }) { e in
-                        RunningEngineCard(engine: e)
-                    }
-                    if app.runningEngine == nil { QuickStartCard() }
                     RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
                 } else {
                     ConnectionCard()
@@ -36,6 +39,25 @@ struct OverviewView: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Overview")
+    }
+}
+
+/// Shown in the app when an idle model would earn a reminder (the notification's in-app twin).
+struct IdleBanner: View {
+    @Environment(AppModel.self) private var app
+    let notice: AppModel.IdleNotice
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "moon.zzz.fill").foregroundStyle(Spectral.amber).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(notice.model) has been idle for \(notice.minutes) minutes").font(.callout.weight(.semibold))
+                Text(String(format: "It holds %.1f GB%@. The router starts it again on the next request.", notice.gigabytes,
+                            notice.pressure ? " while memory is short" : "")).font(.caption).foregroundStyle(Spectral.inkSecondary)
+            }
+            Spacer()
+            Button("Stop Model") { app.stop(notice.engineID) }.buttonStyle(.borderedProminent).tint(Spectral.amber)
+        }
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 }
 
