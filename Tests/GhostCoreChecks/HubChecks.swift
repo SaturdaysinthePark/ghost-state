@@ -128,7 +128,10 @@ func makeHubChecks() -> [Check] { [
         expectEqual(try await client.hubSearch("tiny").first?.id, "o/Tiny-GGUF")
         let choices = try await client.hubVariants(repo: "o/Tiny-GGUF")
         expectEqual(choices.first?.variant.name, "Tiny-Q4_K_M")
-        expectEqual(choices.first?.fit.verdict, .fits)
+        // The verdict depends on this machine's free memory (CI machines have little), so check
+        // the estimate is attached and sized from the download; verdicts have their own check.
+        expectEqual(choices.first?.fit.weightsBytes, choices.first?.variant.totalBytes)
+        expect(!(choices.first?.fit.message ?? "").isEmpty, "fit message")
         expectEqual(choices.first?.downloaded, false)
         let job = try await client.hubDownload(repo: "o/Tiny-GGUF", variant: "Tiny-Q4_K_M")
         let done = try await client.job(job.id, wait: true)
