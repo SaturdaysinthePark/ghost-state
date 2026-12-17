@@ -15,8 +15,21 @@ public actor ModelRouter {
     public func handle(_ req: HTTPRequest) async -> HTTPResponse {
         // Local tools only: the Host must be loopback (blocks DNS rebinding), and browsers are
         // refused (they send Origin), so a web page cannot drive your models.
-        let host = (req.headers["host"] ?? "").split(separator: ":").first.map(String.init) ?? ""
-        guard host == "127.0.0.1" || host == "localhost" else { return openAIError(403, "Requests must be addressed to 127.0.0.1") }
+        // From another device (only when sharing on the network is turned on): the key is required.
+        // From this Mac: the Host must be loopback, as before.
+        if !req.fromLoopback {
+            let cfg = await service.currentConfig()
+            guard cfg.routerShareOnNetwork == true, let key = cfg.routerNetworkKey, !key.isEmpty else {
+                return openAIError(403, "Ghost State is not shared on the network")
+            }
+            let sent = req.headers["x-api-key"] ?? (req.headers["authorization"].map { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : $0 } ?? "")
+            guard Self.constantTimeEqual(sent, key) else { return openAIError(401, "Send the network key from Ghost State's Connect screen as the API key") }
+        } else {
+            let host = (req.headers["host"] ?? "").split(separator: ":").first.map(String.init) ?? ""
+            // host.docker.internal: apps in Docker Desktop (Open WebUI) reaching this Mac. It only resolves
+            // locally, so a web page cannot use it to get around the check.
+            guard ["127.0.0.1", "localhost", "host.docker.internal"].contains(host) else { return openAIError(403, "Requests must be addressed to 127.0.0.1") }
+        }
         if let origin = req.headers["origin"], !origin.isEmpty, origin != "null" {
             return openAIError(403, "Browser requests are not accepted")
         }
@@ -41,6 +54,12 @@ public actor ModelRouter {
         }
     }
 
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        return zip(x, y).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+
     // MARK: models
 
     /// Runnable language models, plus aliases: what `GET /v1/models` lists.
@@ -59,7 +78,7 @@ public actor ModelRouter {
     /// Finds the model a request names: alias, id, exact name, name ignoring case, or the name an
     /// engine serves it under. Names no model matches (a tool's own default, such as
     /// "claude-sonnet-…") go to the running model, else the default model.
-    public func resolve(_ requested: String) async -> ModelRecord? {
+    public func resolve(_ requested: String, tool: String? = nil) async -> ModelRecord? {
         let models = await service.modelList().filter { $0.kind == .text && !$0.engines.isEmpty }
         let cfg = await service.currentConfig()
         let runs = await service.engines.currentRuns()
@@ -68,14 +87,16 @@ public actor ModelRouter {
         if let m = models.first(where: { $0.id == name || $0.name == name }) { return m }
         if let m = models.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return m }
         if let r = runs.first(where: { $0.servedModelName == name }), let m = models.first(where: { $0.id == r.modelID }) { return m }
+        // A name Ghost State does not have: the tool's own choice first, then the running model, then the default.
+        if let tool, let id = cfg.routerToolModels?[tool], let m = models.first(where: { $0.id == id }) { return m }
         if let r = runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
         return nil
     }
 
     /// The running engine for the request's model, starting it when needed.
-    func target(for requested: String) async throws -> (model: ModelRecord, run: EngineRun) {
-        guard let model = await resolve(requested) else {
+    func target(for requested: String, tool: String? = nil) async throws -> (model: ModelRecord, run: EngineRun) {
+        guard let model = await resolve(requested, tool: tool) else {
             throw EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
         }
         let run = try await service.ensureRunning(model)
@@ -98,7 +119,7 @@ public actor ModelRouter {
         }
         let requested = json["model"]?.stringValue ?? ""
         let target: (model: ModelRecord, run: EngineRun)
-        do { target = try await self.target(for: requested) } catch { return openAIError(503, error.localizedDescription) }
+        do { target = try await self.target(for: requested, tool: tool) } catch { return openAIError(503, error.localizedDescription) }
         json["model"] = .string(target.run.servedModelName)
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true

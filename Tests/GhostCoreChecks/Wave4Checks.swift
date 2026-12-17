@@ -47,6 +47,15 @@ func makeWave4Checks() -> [Check] { [
 ] }
 
 func makeLinkChecks() -> [Check] { [
+    ("errors: engine logs become plain advice; Hugging Face statuses are explained", {
+        expect(EngineError.hint(log: "ggml_metal: failed to allocate buffer of size 4.2 GB")?.hasPrefix("Not enough memory") == true, "memory")
+        expect(EngineError.hint(log: "error: unknown model architecture: 'qwen9'")?.contains("architecture") == true, "architecture")
+        expectEqual(EngineError.hint(log: "all fine"), nil)
+        let e = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: "out of memory")
+        expect(e.localizedDescription.hasPrefix("Not enough memory"), "advice first: \(e.localizedDescription)")
+        expect(HubError.http(429, "/x").localizedDescription.contains("limiting"), "429")
+        expect(HubError.http(0, "/x").localizedDescription.contains("internet"), "offline")
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))

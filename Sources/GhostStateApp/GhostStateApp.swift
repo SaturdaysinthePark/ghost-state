@@ -21,6 +21,8 @@ struct GhostStateApp: App {
             CommandGroup(after: .newItem) {
                 Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
                     .keyboardShortcut("r")
+                Button("Command Palette…") { app.showPalette = true }
+                    .keyboardShortcut("k")
             }
         }
 
@@ -123,6 +125,9 @@ struct MainView: View {
             Button("OK") { app.linkProblem = nil }
         } message: { Text(app.linkProblem ?? "") }
         .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
+        .sheet(isPresented: Binding(get: { app.showPalette }, set: { app.showPalette = $0 })) {
+            CommandPalette(go: { section = $0 }).environment(app)
+        }
         .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") && !CommandLine.arguments.contains("--perf") { showWelcome = true } }
         .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             Button("OK") { app.alert = nil }

@@ -70,7 +70,14 @@ public enum HubError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .http(let s, let what): return "Hugging Face answered HTTP \(s) for \(what)."
+        case .http(let s, let what):
+            switch s {
+            case 404: return "Hugging Face has no \(what) (it may have been renamed or removed)."
+            case 429: return "Hugging Face is limiting requests for a moment. Wait a minute and try again."
+            case 500...599: return "Hugging Face is having trouble (HTTP \(s)). Try again shortly."
+            case 0: return "Could not reach Hugging Face. Check the internet connection."
+            default: return "Hugging Face answered HTTP \(s) for \(what)."
+            }
         case .needsAccess(let repo):
             return "\(repo) is gated: accept its license on huggingface.co, then sign in with `hf auth login` (or set HF_TOKEN)."
         case .checksumMismatch(let f): return "\(f) did not match its published checksum; the download was discarded. Try again."

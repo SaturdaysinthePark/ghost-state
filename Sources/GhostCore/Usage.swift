@@ -50,6 +50,18 @@ public struct RequestRecord: Codable, Sendable, Hashable {
         if ua.contains("claude-cli") || ua.contains("claude-code") { return "Claude Code" }
         if ua.contains("opencode") { return "OpenCode" }
         if ua.contains("cline") { return "Cline" }
+        if ua.contains("roo-code") || ua.contains("roocode") { return "Roo Code" }
+        if ua.contains("kilo") { return "Kilo Code" }
+        if ua.contains("aider") || ua.contains("litellm") { return "Aider" }
+        if ua.contains("goose") { return "Goose" }
+        if ua.contains("xcode") { return "Xcode" }
+        if ua.hasPrefix("zed") || ua.contains(" zed/") { return "Zed" }
+        if ua.contains("continue") { return "Continue" }
+        if ua.contains("vscode") || ua.contains("copilot") { return "VS Code" }
+        if ua.contains("open-webui") || ua.contains("openwebui") { return "Open WebUI" }
+        if ua.hasPrefix("jan") { return "Jan" }
+        if ua.contains("raycast") { return "Raycast" }
+        if ua.hasPrefix("llm/") || ua.contains("datasette") { return "llm" }
         if ua.contains("codex") { return "Codex" }
         if ua.contains("openai/python") || ua.contains("python") { return "Python" }
         if ua.contains("openai/js") || ua.contains("node") { return "JavaScript" }

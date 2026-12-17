@@ -16,6 +16,8 @@ final class AppModel {
     var connection: Connection = .connecting
     /// Set by a ghoststate:// link; the main window follows it.
     var linkScreen: SidebarItem?
+    /// The ⌘K command palette is open.
+    var showPalette = false
     var discoverRequest: (query: String?, repo: String?)?
     /// A model a link asked to start, waiting for the user to confirm.
     var startRequest: ModelRecord?
@@ -327,6 +329,14 @@ final class AppModel {
         perform { try await $0.hubDownload(repo: repo, variant: variant, startWhenDone: startWhenDone) }
     }
 
+    /// Changes any router setting (port, sharing, per-tool and per-model choices); reports failures.
+    func updateRouter(_ s: GhostSettings) {
+        guard let client else { return }
+        Task {
+            do { router = try await client.update(s) } catch { report(error) }
+        }
+    }
+
     func updateRouter(context: Int? = nil, defaultModelID: String? = nil) {
         guard let client else { return }
         Task {
@@ -377,6 +387,20 @@ final class AppModel {
         for e in engines where e.run != nil {
             if let job = try? await client.stop(engineID: e.id) { _ = try? await client.job(job.id, wait: true) }
         }
+    }
+
+    /// Language models nobody has started or asked for in the 30 days Ghost State remembers, and that
+    /// have been on disk longer than that (so a model downloaded last week is not offered). Biggest first.
+    var unusedModels: [ModelRecord] {
+        let cutoff = Date().addingTimeInterval(-30 * 86_400)
+        let asked = Set(requests.filter { $0.time > cutoff }.map(\.model))
+        let started = activity.filter { $0.started > cutoff && ["start", "benchmark"].contains($0.kind) }.map(\.label)
+        return textModels.filter { m in
+            guard !isRunning(m), !asked.contains(m.name), !started.contains(where: { $0.contains(m.name) }) else { return false }
+            let added = (try? FileManager.default.attributesOfItem(atPath: m.path)[.creationDate] as? Date) ?? Date()
+            return added < cutoff
+        }
+        .sorted { $0.sizeBytes > $1.sizeBytes }
     }
 
     func trash(_ model: ModelRecord) {

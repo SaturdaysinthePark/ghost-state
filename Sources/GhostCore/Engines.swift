@@ -192,11 +192,30 @@ public enum EngineError: Error, LocalizedError, Sendable {
         case .unknownEngine(let e): return "Unknown engine “\(e)”."
         case .unknownModel(let m): return "Unknown model “\(m)”. Refresh the model list and try again."
         case .portInUse(let port, let by): return "Port \(port) is already used by another program (\(by))."
-        case .exitedDuringStartup(let e, let code, let log): return "\(e) exited during startup (code \(code)).\n\(log)"
-        case .startupTimedOut(let e, let s, let log): return "\(e) did not become ready within \(s)s.\n\(log)"
+        case .exitedDuringStartup(let e, let code, let log):
+            return (Self.hint(log: log).map { $0 + "\n\n" } ?? "") + "\(e) exited during startup (code \(code)).\n\(log)"
+        case .startupTimedOut(let e, let s, let log):
+            return (Self.hint(log: log).map { $0 + "\n\n" } ?? "") + "\(e) did not become ready within \(s)s.\n\(log)"
         case .notRunning(let e): return "\(e) is not running."
         case .requestFailed(let m): return m
         }
+    }
+
+    /// What usually went wrong, in plain words, from the engine's own log; nil when nothing familiar.
+    public static func hint(log: String) -> String? {
+        let l = log.lowercased()
+        if l.contains("out of memory") || l.contains("failed to allocate") || l.contains("insufficient memory")
+            || l.contains("kiogpucommandbuffer") || l.contains("not enough memory") {
+            return "Not enough memory for this model with these settings. Try a shorter context, a smaller quantization, or close other apps."
+        }
+        if l.contains("address already in use") { return "Another program is using the engine's port. Quit it, or start the model again (Ghost State picks a free port)." }
+        if l.contains("unknown model architecture") || l.contains("unsupported model") || l.contains("architecture") && l.contains("not supported") {
+            return "This engine version cannot run this model's architecture yet. Update the engine (Engines screen), or try another engine."
+        }
+        if l.contains("no such file") || l.contains("failed to open") || l.contains("failed to load model") {
+            return "The engine could not read the model file. It may be incomplete or moved; rescan models, or download it again."
+        }
+        return nil
     }
 }
 

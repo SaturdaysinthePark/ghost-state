@@ -74,10 +74,17 @@ struct ConnectView: View {
             CardTitle(title: "Set up a tool", systemImage: "wand.and.stars")
 
             Step(number: 1, title: "Pick what you use") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
-                    ForEach(ConnectGuide.Tool.allCases) { t in
-                        ToolTile(tool: t, selected: t == tool, connected: lastRequest(from: t) != nil) {
-                            withAnimation(Spectral.quick) { toolID = t.rawValue }
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(ConnectGuide.Tool.Group.allCases, id: \.self) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.rawValue).font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                                ForEach(ConnectGuide.Tool.allCases.filter { $0.group == group }) { t in
+                                    ToolTile(tool: t, selected: t == tool, connected: lastRequest(from: t) != nil) {
+                                        withAnimation(Spectral.quick) { toolID = t.rawValue }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -100,12 +107,22 @@ struct ConnectView: View {
                 }
             }
 
+            if let why = tool.unsupportedReason {
+                Step(number: 3, title: "Not yet", last: true) {
+                    Label(why, systemImage: "clock").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
             Step(number: 3, title: snip.file.map { "Save this as \($0)" } ?? "Paste this") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(snip.instructions).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                    if let docs = tool.docs, let url = URL(string: docs) {
+                        Link(destination: url) { Label("\(tool.title)'s own setup guide", systemImage: "arrow.up.right.square") }
+                            .font(.callout)
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            Text(snip.file ?? (tool == .cline ? "Settings" : tool == .python ? "Python" : "Terminal"))
+                            Text(snip.file ?? label(for: tool))
                                 .font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
                             Spacer()
                             CopyPill(text: snip.text, title: "Copy")
@@ -145,13 +162,23 @@ struct ConnectView: View {
             Step(number: tool == .claudeCode ? 5 : 4, title: "Check it works", last: true) {
                 checkRow
             }
+            }
         }
         .spectralCard(padding: 22)
     }
 
+    private func label(for t: ConnectGuide.Tool) -> String {
+        switch t {
+        case .python: "Python"
+        case .claudeCode, .aider, .goose, .curl, .llm, .openCode: "Terminal"
+        default: "Settings"
+        }
+    }
+
     private func lastRequest(from t: ConnectGuide.Tool) -> RequestRecord? {
         let day = Date().addingTimeInterval(-86_400)
-        return app.requests.first { $0.tool == t.title && $0.time > day }
+        let names = t.requestNames
+        return app.requests.first { names.contains($0.tool) && $0.time > day }
     }
 
     @ViewBuilder private var checkRow: some View {
@@ -186,9 +213,24 @@ struct ConnectView: View {
 
     // MARK: 4. settings
 
+    /// Tools that have used Ghost State, plus Claude Code (which always sends its own model names).
+    private var knownTools: [String] {
+        let seen = Set(app.requests.map(\.tool)).subtracting(["Ghost State Chat", "Ghost State Compare", "Ghost State Tests", "Unknown", "Other"])
+        return Array(seen.union(["Claude Code"])).sorted()
+    }
+
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             CardTitle(title: "How the address behaves", systemImage: "slider.horizontal.3")
+            SettingRow(title: "Port", detail: "Change it if another app needs \(String(app.routerPort)). Tools you set up before then need the new address.") {
+                PortField(current: app.routerPort) { p in var s = GhostSettings(); s.routerPort = p; app.updateRouter(s) }
+            }
+            if let why = app.router.routerError {
+                Label(why, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Spectral.danger)
+            }
+            Rectangle().fill(Spectral.hairline).frame(height: 1)
+            NetworkSharing()
+            Rectangle().fill(Spectral.hairline).frame(height: 1)
             SettingRow(title: "Context for models it starts",
                        detail: "How much text a model can hold at once. More lets tools send bigger files, and uses more memory.") {
                 Picker("", selection: Binding(get: { context }, set: { app.updateRouter(context: $0) })) {
@@ -206,8 +248,90 @@ struct ConnectView: View {
                 }
                 .labelsHidden().frame(maxWidth: 300)
             }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Or choose per tool").font(.callout.weight(.medium))
+                ForEach(knownTools, id: \.self) { t in
+                    HStack {
+                        Text(t).foregroundStyle(Spectral.inkSecondary)
+                        Spacer()
+                        Picker("", selection: Binding(get: { app.router.routerToolModels?[t] ?? "" },
+                                                      set: { var s = GhostSettings(); s.routerToolModels = [t: $0]; app.updateRouter(s) })) {
+                            Text("As above").tag("")
+                            ForEach(models) { Text($0.name).tag($0.id) }
+                        }
+                        .labelsHidden().frame(maxWidth: 300)
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(.leading, 2)
         }
         .spectralCard(padding: 22)
+    }
+}
+
+/// A port number with an Apply button (the router restarts on the new port; if it cannot, it stays put).
+private struct PortField: View {
+    let current: Int
+    let apply: (Int) -> Void
+    @State private var text = ""
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("Port", text: $text).textFieldStyle(.roundedBorder).frame(width: 80).monospacedDigit()
+                .onSubmit(commit)
+            Button("Apply", action: commit).disabled(Int(text) == nil || Int(text) == current)
+        }
+        .onAppear { text = String(current) }
+        .onChange(of: current) { text = String(current) }
+    }
+    private func commit() { if let p = Int(text), p != current { apply(p) } }
+}
+
+/// Lets other devices on the network (a laptop, a Linux box, Open WebUI elsewhere) use this Mac's
+/// models, with a key. Off by default.
+private struct NetworkSharing: View {
+    @Environment(AppModel.self) private var app
+    @State private var showKey = false
+
+    var body: some View {
+        let on = app.router.routerShareOnNetwork == true
+        VStack(alignment: .leading, spacing: 10) {
+            SettingRow(title: "Share with other devices on my network",
+                       detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.") {
+                Toggle("", isOn: Binding(get: { on }, set: { v in var s = GhostSettings(); s.routerShareOnNetwork = v; app.updateRouter(s) }))
+                    .toggleStyle(.switch).labelsHidden()
+            }
+            if on {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(app.router.networkAddresses ?? [], id: \.self) { ip in
+                        let url = "http://\(ip):\(String(app.routerPort))/v1"
+                        HStack {
+                            Text(url).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            Spacer()
+                            CopyPill(text: url, title: "Copy")
+                        }
+                    }
+                    if (app.router.networkAddresses ?? []).isEmpty {
+                        Text("This Mac is not on a network right now.").font(.caption).foregroundStyle(Spectral.inkSecondary)
+                    }
+                    HStack {
+                        Text("Key").foregroundStyle(Spectral.inkSecondary)
+                        Text(showKey ? (app.router.routerNetworkKey ?? "") : String(repeating: "•", count: 20))
+                            .font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button(showKey ? "Hide" : "Show") { showKey.toggle() }.buttonStyle(.borderless)
+                        CopyPill(text: app.router.routerNetworkKey ?? "", title: "Copy key")
+                        Button("New Key") { var s = GhostSettings(); s.routerNetworkKey = ""; app.updateRouter(s) }
+                            .help("Make a new key; devices using the old one stop working")
+                    }
+                    .font(.callout)
+                    Text("Other devices use the key as their API key. Requests from this Mac do not need it.")
+                        .font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+                .padding(12)
+                .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+            }
+        }
     }
 }
 
@@ -245,13 +369,17 @@ private struct ToolTile: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: symbol).font(.title3).foregroundStyle(selected ? Spectral.cobalt : Spectral.inkSecondary)
+                        .frame(width: 26, height: 24, alignment: .leading)
                     Spacer()
-                    if connected {
+                    if tool.unsupportedReason != nil {
+                        Text("Not yet").font(.caption2.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Spectral.inset))
+                    } else if connected {
                         Circle().fill(Spectral.mint).frame(width: 7, height: 7).help("Used Ghost State in the last day")
                     }
                 }
                 Text(tool.title).font(.callout.weight(.semibold)).foregroundStyle(Spectral.ink)
-                Text(subtitle).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                Text(tool.summary).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,25 +392,29 @@ private struct ToolTile: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityHint(subtitle)
+        .opacity(tool.unsupportedReason == nil ? 1 : 0.6)
+        .accessibilityHint(tool.summary)
     }
 
     private var symbol: String {
         switch tool {
         case .claudeCode: "asterisk"
         case .openCode: "terminal"
+        case .aider: "person.2"
+        case .goose: "bird"
+        case .codex: "chevron.left.forwardslash.chevron.right"
+        case .xcode: "hammer"
+        case .zed: "bolt"
+        case .vscode: "square.split.2x1"
+        case .continueDev: "arrow.right.circle"
         case .cline: "curlybraces"
-        case .python: "chevron.left.forwardslash.chevron.right"
+        case .roo: "hare"
+        case .openWebUI: "globe"
+        case .jan: "bubble.left.and.text.bubble.right"
+        case .raycast: "command"
+        case .python: "doc.text"
+        case .llm: "text.cursor"
         case .curl: "network"
-        }
-    }
-    private var subtitle: String {
-        switch tool {
-        case .claudeCode: "Coding agent in Terminal"
-        case .openCode: "Coding agent in Terminal"
-        case .cline: "VS Code extension"
-        case .python: "Scripts and notebooks"
-        case .curl: "A quick test"
         }
     }
 }

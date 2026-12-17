@@ -185,6 +185,46 @@ func makeRouterChecks() -> [Check] { [
             expect(stored.contains { $0.kind == "start" && $0.status == .done }, "start stored: \(stored.map(\.label))")
         }
     }),
+    ("router: sharing on the network needs the key; tools get their own default model", {
+        try await RouterHarness.with { r in
+            let router = ModelRouter(service: r.h.service)
+            func remote(_ headers: [String: String]) async -> Int {
+                var req = HTTPRequest(method: "GET", path: "/v1/models", query: [:], headers: headers, body: Data())
+                req.fromLoopback = false
+                return await router.handle(req).status
+            }
+            expectEqual(await remote(["x-api-key": "anything"]), 403)            // not shared: refused whatever is sent
+            var share = GhostSettings(); share.routerShareOnNetwork = true
+            let shared = try await r.h.client.update(share)
+            let key = shared.routerNetworkKey ?? ""
+            expect(key.hasPrefix("gs-") && key.count > 40, "a long random key: \(key)")
+            expectEqual(await remote([:]), 401)
+            expectEqual(await remote(["authorization": "Bearer gs-wrong"]), 401)
+            expectEqual(await remote(["authorization": "Bearer \(key)"]), 200)
+            expectEqual(await remote(["x-api-key": key]), 200)
+            var renew = GhostSettings(); renew.routerNetworkKey = ""
+            let renewed = try await r.h.client.update(renew).routerNetworkKey ?? ""
+            expect(renewed != key && renewed.hasPrefix("gs-"), "new key")
+            expectEqual(await remote(["x-api-key": key]), 401)                   // the old key stops working
+            var off = GhostSettings(); off.routerShareOnNetwork = false
+            _ = try await r.h.client.update(off)
+            expectEqual(await remote(["x-api-key": renewed]), 403)
+            // Per-tool default model for names Ghost State does not have; others keep the usual order.
+            let models = await r.h.service.modelList().filter { $0.kind == .text && !$0.engines.isEmpty }
+            guard let pick = models.last else { expect(false, "no models"); return }
+            var tools = GhostSettings(); tools.routerToolModels = ["Claude Code": pick.id]
+            _ = try await r.h.client.update(tools)
+            expectEqual(await router.resolve("claude-sonnet-4", tool: "Claude Code")?.id, pick.id)
+            expectEqual(await router.resolve(models[0].name, tool: "Claude Code")?.id, models[0].id)   // a real name still wins
+            // Per-model context, validated; ports outside 1024-65535 refused.
+            var ctx = GhostSettings(); ctx.routerModelContext = [pick.id: 8192]
+            expectEqual(try await r.h.client.update(ctx).routerModelContext?[pick.id], 8192)
+            ctx.routerModelContext = [pick.id: 100]
+            do { _ = try await r.h.client.update(ctx); expect(false, "100-token context accepted") } catch {}
+            var port = GhostSettings(); port.routerPort = 80
+            do { _ = try await r.h.client.update(port); expect(false, "port 80 accepted") } catch {}
+        }
+    }),
     ("usage: names tools from their User-Agent", {
         expectEqual(RequestRecord.tool(userAgent: "claude-cli/2.1.0 (external, cli)", client: nil), "Claude Code")
         expectEqual(RequestRecord.tool(userAgent: "opencode/0.9", client: nil), "OpenCode")

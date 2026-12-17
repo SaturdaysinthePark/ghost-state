@@ -38,21 +38,38 @@ do { bound = try server.start() } catch {
 await service.setBoundPort(Int(bound))
 
 // The model router: one OpenAI/Anthropic-compatible address for every model. Optional: if its
-// port is taken, the helper still runs and says why.
+// port is taken, the helper still runs and says why. It listens on 127.0.0.1 only, unless sharing on
+// the network is turned on (then on every interface, and other devices must send the network key).
 let router = ModelRouter(service: service)
-let routerPort = await service.currentConfig().routerPort ?? ModelRouter.defaultPort
-let routerServer = HTTPServer(port: UInt16(routerPort), bodyLimit: 64 << 20) { req in await router.handle(req) }
-var routerBound: Int? = nil
-do { routerBound = Int(try routerServer.start()) } catch {
-    print("model router not started: port \(routerPort) is " + (Ports.isOpen(routerPort) ? "used by \(PortOwner.describe(routerPort))" : "unavailable: \(error.localizedDescription)"))
+let routerServer = LockedBox<HTTPServer?>(nil)
+let helperPort = Int(bound)
+@Sendable func writeHelperInfo(routerPort: Int?) {
+    try? Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(HelperInfo(port: helperPort, pid: getpid(), version: ghostStateVersion,
+                                                                                    routerPort: routerPort)), to: infoURL)
 }
-
-do {
-    try Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(HelperInfo(port: Int(bound), pid: getpid(), version: ghostStateVersion,
-                                                                                    routerPort: routerBound)), to: infoURL)
-} catch { fail("cannot write \(infoURL.path): \(error.localizedDescription)") }
+@Sendable func listenRouter(port: Int, share: Bool) async -> String? {
+    routerServer.get()?.stop()
+    routerServer.set(nil)
+    let server = HTTPServer(host: share ? "0.0.0.0" : "127.0.0.1", port: UInt16(port), bodyLimit: 64 << 20) { req in await router.handle(req) }
+    do {
+        let b = Int(try server.start())
+        routerServer.set(server)
+        await service.setRouterListening(port: b, error: nil)
+        writeHelperInfo(routerPort: b)
+        print("model router on http://\(share ? "0.0.0.0" : "127.0.0.1"):\(b)/v1\(share ? " (shared on the network; key required)" : "")")
+        return nil
+    } catch {
+        let why = "Port \(port) is " + (Ports.isOpen(port) ? "used by \(PortOwner.describe(port))" : "unavailable: \(error.localizedDescription)")
+        await service.setRouterListening(port: nil, error: why)
+        writeHelperInfo(routerPort: nil)
+        print("model router not started: \(why)")
+        return why
+    }
+}
+let startCfg = await service.currentConfig()
+_ = await listenRouter(port: startCfg.routerPort ?? ModelRouter.defaultPort, share: startCfg.routerShareOnNetwork == true)
+await service.setRouterRestarter { port, share in await listenRouter(port: port, share: share) }
 print("ghoststated \(ghostStateVersion) listening on 127.0.0.1:\(bound), state in \(stateDir.path)")
-if let routerBound { print("model router on http://127.0.0.1:\(routerBound)/v1") }
 
 // Clean shutdown on SIGTERM / SIGINT: remove helper.json, leave engines running.
 // (Declared before use: top-level code in main.swift runs strictly in order.)
@@ -62,7 +79,7 @@ for sig in [SIGTERM, SIGINT] {
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler {
         server.stop()
-        routerServer.stop()
+        routerServer.get()?.stop()
         if let data = try? Data(contentsOf: infoURL), let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data), info.pid == getpid() {
             try? FileManager.default.removeItem(at: infoURL)
         }

@@ -8,6 +8,12 @@ public struct HTTPRequest: Sendable {
     /// Header names are lower-cased.
     public var headers: [String: String]
     public var body: Data
+    /// True when the request came from this Mac (the loopback interface). Set by the server.
+    public var fromLoopback: Bool = true
+
+    public init(method: String, path: String, query: [String: String] = [:], headers: [String: String] = [:], body: Data = Data(), fromLoopback: Bool = true) {
+        self.method = method; self.path = path; self.query = query; self.headers = headers; self.body = body; self.fromLoopback = fromLoopback
+    }
     /// Path segments, e.g. "/v1/engines/llamacpp/start" → ["v1", "engines", "llamacpp", "start"].
     public var segments: [String] { path.split(separator: "/").map(String.init) }
 }
@@ -87,6 +93,16 @@ public final class HTTPServer: @unchecked Sendable {
         return listener.port?.rawValue ?? requestedPort
     }
 
+    static func isLoopback(_ endpoint: NWEndpoint) -> Bool {
+        guard case .hostPort(let host, _) = endpoint else { return false }
+        switch host {
+        case .ipv4(let a): return a.isLoopback
+        case .ipv6(let a): return a.isLoopback || a.asIPv4?.isLoopback == true
+        case .name(let n, _): return n == "localhost"
+        @unknown default: return false
+        }
+    }
+
     public func stop() {
         lock.withLock { listener?.cancel(); listener = nil }
     }
@@ -109,7 +125,8 @@ public final class HTTPServer: @unchecked Sendable {
                 self.receive(conn, buffer: buf)
             case .invalid(let status):
                 self.reject(conn, status)
-            case .complete(let request):
+            case .complete(var request):
+                request.fromLoopback = HTTPServer.isLoopback(conn.endpoint)
                 let handler = self.handler
                 Task {
                     let response = await handler(request)

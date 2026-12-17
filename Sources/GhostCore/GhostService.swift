@@ -20,6 +20,14 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var routerAliases: [String: String]?
     /// Engine to use per model id when the router starts it (otherwise the first compatible one).
     public var routerEngines: [String: String]?
+    /// Context per model id when the router starts it (otherwise `routerContextTokens`).
+    public var routerModelContext: [String: Int]?
+    /// The model a tool gets when it asks for one Ghost State does not have (tool name → model id).
+    public var routerToolModels: [String: String]?
+    /// Let other devices on the network use the router. Off by default; they must send the key.
+    public var routerShareOnNetwork: Bool?
+    /// The key other devices send (Authorization: Bearer … or x-api-key). Made when sharing is first turned on.
+    public var routerNetworkKey: String?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -87,11 +95,26 @@ public struct GhostSettings: Codable, Sendable, Hashable {
     public var routerContextTokens: Int?
     /// Model id for requests that name no known model; "" clears it.
     public var routerDefaultModelID: String?
-    /// The router's port (read only here; change it in config.json).
+    /// The router's port (1024–65535). Changing it restarts the router.
     public var routerPort: Int?
+    /// Let other devices on the network use the router, with a key.
+    public var routerShareOnNetwork: Bool?
+    /// The key other devices must send. Read only, except "" which makes a new one.
+    public var routerNetworkKey: String?
+    /// This Mac's addresses on the network, for showing what other devices should use. Read only.
+    public var networkAddresses: [String]?
+    /// Tool name → model id, for requests naming a model Ghost State does not have. A "" value removes one.
+    public var routerToolModels: [String: String]?
+    /// Model id → context when the router starts it. A 0 value removes one.
+    public var routerModelContext: [String: Int]?
+    /// Model id → engine id when the router starts it. A "" value removes one.
+    public var routerEngines: [String: String]?
+    /// Set when the router could not listen on the chosen port. Read only.
+    public var routerError: String?
 
     enum CodingKeys: String, CodingKey {
         case idleUnloadMinutes, routerContextTokens, routerDefaultModelID = "routerDefaultModelId", routerPort
+        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError
     }
     public init(idleUnloadMinutes: Int? = nil, routerContextTokens: Int? = nil, routerDefaultModelID: String? = nil, routerPort: Int? = nil) {
         self.idleUnloadMinutes = idleUnloadMinutes; self.routerContextTokens = routerContextTokens
@@ -280,7 +303,7 @@ public actor GhostService {
             guard let engineID = cfg.routerEngines?[model.id].flatMap({ model.engines.contains($0) ? $0 : nil }) ?? model.engines.first else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
             }
-            let options = LaunchOptions(contextTokens: cfg.routerContextTokens ?? 32768)
+            let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
             let engines = self.engines
             let job: JobRecord
             do {
@@ -304,12 +327,31 @@ public actor GhostService {
 
     public func settings() -> GhostSettings {
         config = GhostConfig.load(from: stateDirectory)
-        return GhostSettings(idleUnloadMinutes: config.idleUnloadMinutes, routerContextTokens: config.routerContextTokens ?? 32768,
-                             routerDefaultModelID: config.routerDefaultModelID, routerPort: config.routerPort ?? ModelRouter.defaultPort)
+        var s = GhostSettings(idleUnloadMinutes: config.idleUnloadMinutes, routerContextTokens: config.routerContextTokens ?? 32768,
+                              routerDefaultModelID: config.routerDefaultModelID, routerPort: routerListening ?? config.routerPort ?? ModelRouter.defaultPort)
+        s.routerShareOnNetwork = config.routerShareOnNetwork ?? false
+        s.routerNetworkKey = config.routerShareOnNetwork == true ? config.routerNetworkKey : nil
+        s.networkAddresses = config.routerShareOnNetwork == true ? NetworkAddresses.current() : nil
+        s.routerToolModels = config.routerToolModels ?? [:]
+        s.routerModelContext = config.routerModelContext ?? [:]
+        s.routerEngines = config.routerEngines ?? [:]
+        s.routerError = routerError
+        return s
     }
 
-    public func update(_ s: GhostSettings) throws -> GhostSettings {
+    // MARK: router listener
+
+    /// Restarts the router's listener on (port, share on network); returns why it could not, if it could not.
+    public typealias RouterRestarter = @Sendable (_ port: Int, _ shareOnNetwork: Bool) async -> String?
+    private var routerRestarter: RouterRestarter?
+    private var routerListening: Int?
+    private var routerError: String?
+    public func setRouterRestarter(_ f: @escaping RouterRestarter) { routerRestarter = f }
+    public func setRouterListening(port: Int?, error: String?) { routerListening = port; routerError = error }
+
+    public func update(_ s: GhostSettings) async throws -> GhostSettings {
         config = GhostConfig.load(from: stateDirectory)
+        let before = config
         if let m = s.idleUnloadMinutes, m < 0 || m > 24 * 60 { throw EngineError.requestFailed("Idle time must be between 0 and 1440 minutes.") }
         if let m = s.idleUnloadMinutes { config.idleUnloadMinutes = m > 0 ? m : nil }
         if let c = s.routerContextTokens {
@@ -317,8 +359,43 @@ public actor GhostService {
             config.routerContextTokens = c
         }
         if let d = s.routerDefaultModelID { config.routerDefaultModelID = d.isEmpty ? nil : d }
+        if let p = s.routerPort, p != (config.routerPort ?? ModelRouter.defaultPort) {
+            guard (1024...65535).contains(p), p != config.port else { throw EngineError.requestFailed("Choose a port from 1024 to 65535 that Ghost State's helper is not using.") }
+            config.routerPort = p
+        }
+        if let share = s.routerShareOnNetwork {
+            config.routerShareOnNetwork = share ? true : nil
+            if share, (config.routerNetworkKey ?? "").isEmpty { config.routerNetworkKey = Self.newNetworkKey() }
+        }
+        if s.routerNetworkKey == "" { config.routerNetworkKey = Self.newNetworkKey() }   // "" asks for a new key
+        for (tool, id) in s.routerToolModels ?? [:] {
+            var m = config.routerToolModels ?? [:]; m[tool] = id.isEmpty ? nil : id; config.routerToolModels = m.isEmpty ? nil : m
+        }
+        for (id, ctx) in s.routerModelContext ?? [:] {
+            guard ctx == 0 || (2048...1_048_576).contains(ctx) else { throw EngineError.requestFailed("Context must be between 2K and 1M tokens.") }
+            var m = config.routerModelContext ?? [:]; m[id] = ctx == 0 ? nil : ctx; config.routerModelContext = m.isEmpty ? nil : m
+        }
+        for (id, engine) in s.routerEngines ?? [:] {
+            var m = config.routerEngines ?? [:]; m[id] = engine.isEmpty ? nil : engine; config.routerEngines = m.isEmpty ? nil : m
+        }
         try config.save(to: stateDirectory)
+        // A new port or sharing setting means listening again. If that fails, go back to what worked.
+        let port = config.routerPort ?? ModelRouter.defaultPort, share = config.routerShareOnNetwork == true
+        if port != (before.routerPort ?? ModelRouter.defaultPort) || share != (before.routerShareOnNetwork == true), let restart = routerRestarter {
+            if let why = await restart(port, share) {
+                config.routerPort = before.routerPort; config.routerShareOnNetwork = before.routerShareOnNetwork
+                try config.save(to: stateDirectory)
+                _ = await restart(before.routerPort ?? ModelRouter.defaultPort, before.routerShareOnNetwork == true)
+                throw EngineError.requestFailed(why)
+            }
+        }
         return settings()
+    }
+
+    static func newNetworkKey() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return "gs-" + bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - token
@@ -482,7 +559,7 @@ public actor GhostService {
             guard let s = try? GhostJSON.decoder().decode(GhostSettings.self, from: req.body) else {
                 return .error(400, "Expected {\"idle_unload_minutes\": N}")
             }
-            do { return .json(try update(s)) } catch { return .error(400, error.localizedDescription) }
+            do { return .json(try await update(s)) } catch { return .error(400, error.localizedDescription) }
         case ("GET", ["benchmarks"]):
             return .json(["benchmarks": benchmarks])
         case ("GET", ["jobs"]):

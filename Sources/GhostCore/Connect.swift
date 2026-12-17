@@ -2,16 +2,108 @@ import Foundation
 
 /// Ready-to-paste settings that point coding tools and scripts at the model router.
 public enum ConnectGuide {
+    /// Apps and tools that can use local models, grouped for the Connect gallery. Setup steps follow
+    /// each app's own documentation (December 2026); `docs` links to it.
     public enum Tool: String, CaseIterable, Sendable, Identifiable {
-        case claudeCode, openCode, cline, python, curl
+        case claudeCode, openCode, aider, goose, codex
+        case xcode, zed, vscode, continueDev, cline, roo
+        case openWebUI, jan, raycast
+        case python, llm, curl
+
         public var id: String { rawValue }
+
+        public enum Group: String, CaseIterable, Sendable { case agents = "Coding agents", editors = "Editors", apps = "Chat apps", scripts = "Scripts" }
+
+        public var group: Group {
+            switch self {
+            case .claudeCode, .openCode, .aider, .goose, .codex: .agents
+            case .xcode, .zed, .vscode, .continueDev, .cline, .roo: .editors
+            case .openWebUI, .jan, .raycast: .apps
+            case .python, .llm, .curl: .scripts
+            }
+        }
+
         public var title: String {
             switch self {
-            case .claudeCode: return "Claude Code"
-            case .openCode: return "OpenCode"
-            case .cline: return "Cline"
-            case .python: return "Python"
-            case .curl: return "curl"
+            case .claudeCode: "Claude Code"
+            case .openCode: "OpenCode"
+            case .aider: "Aider"
+            case .goose: "Goose"
+            case .codex: "Codex CLI"
+            case .xcode: "Xcode"
+            case .zed: "Zed"
+            case .vscode: "VS Code Copilot"
+            case .continueDev: "Continue"
+            case .cline: "Cline"
+            case .roo: "Roo Code / Kilo Code"
+            case .openWebUI: "Open WebUI"
+            case .jan: "Jan"
+            case .raycast: "Raycast"
+            case .python: "Python"
+            case .llm: "llm (CLI)"
+            case .curl: "curl"
+            }
+        }
+
+        public var summary: String {
+            switch self {
+            case .claudeCode: "Coding agent in Terminal"
+            case .openCode: "Coding agent in Terminal"
+            case .aider: "Pair programming in Terminal"
+            case .goose: "Agent, Terminal or desktop"
+            case .codex: "OpenAI's coding agent"
+            case .xcode: "Coding assistant in Xcode 26"
+            case .zed: "Agent panel in Zed"
+            case .vscode: "Bring your own model"
+            case .continueDev: "VS Code or JetBrains"
+            case .cline: "VS Code extension"
+            case .roo: "VS Code extensions"
+            case .openWebUI: "Chat in the browser"
+            case .jan: "Chat app"
+            case .raycast: "Raycast AI (Pro)"
+            case .python: "Scripts and notebooks"
+            case .llm: "Simon Willison's llm"
+            case .curl: "A quick test"
+            }
+        }
+
+        /// The names Ghost State records requests from this app under (see `RequestRecord.tool`).
+        public var requestNames: Set<String> {
+            switch self {
+            case .roo: ["Roo Code", "Kilo Code"]
+            case .vscode: ["VS Code"]
+            case .llm: ["llm"]
+            default: [title]
+            }
+        }
+
+        /// False when the app cannot use Ghost State yet, and why.
+        public var unsupportedReason: String? {
+            switch self {
+            case .codex: "Codex now speaks only OpenAI's Responses API, which Ghost State does not offer yet. It is on the roadmap."
+            default: nil
+            }
+        }
+
+        public var docs: String? {
+            switch self {
+            case .claudeCode: "https://code.claude.com/docs/en/llm-gateway-connect"
+            case .openCode: "https://opencode.ai/docs/providers/"
+            case .aider: "https://aider.chat/docs/llms/openai-compat.html"
+            case .goose: "https://goose-docs.ai/docs/getting-started/providers"
+            case .codex: "https://learn.chatgpt.com/docs/config-file/config-advanced"
+            case .xcode: "https://developer.apple.com/documentation/xcode/setting-up-coding-intelligence"
+            case .zed: "https://zed.dev/docs/ai/use-api-access#openai-compatible"
+            case .vscode: "https://code.visualstudio.com/docs/agent-customization/model-providers"
+            case .continueDev: "https://docs.continue.dev/customize/model-providers/top-level/openai"
+            case .cline: nil
+            case .roo: "https://roocodeinc.github.io/Roo-Code/providers/openai-compatible"
+            case .openWebUI: "https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-openai-compatible"
+            case .jan: "https://docs.jan.ai/desktop/remote-models/custom-endpoint"
+            case .raycast: "https://manual.raycast.com/ai/custom-providers"
+            case .python: nil
+            case .llm: "https://llm.datasette.io/en/stable/other-models.html"
+            case .curl: nil
             }
         }
     }
@@ -78,6 +170,107 @@ public enum ConnectGuide {
                 Model ID:  \(model)
                 Context window size:  \(contextTokens)
                 """)
+        case .roo:
+            return Snippet(
+                instructions: "In Roo Code (or Kilo Code) settings, choose the API provider \"OpenAI Compatible\" and enter these. Pick a model that handles tool calls well.",
+                text: """
+                Base URL:  \(base)/v1
+                API Key:   ghoststate
+                Model:     \(model)
+                """)
+        case .aider:
+            return Snippet(
+                instructions: "Run in your project. The openai/ prefix tells Aider to use an OpenAI-compatible server; a warning about unknown model details is harmless.",
+                text: "OPENAI_API_BASE=\(base)/v1 OPENAI_API_KEY=ghoststate aider --model \"openai/\(model)\"")
+        case .goose:
+            return Snippet(
+                instructions: "Start Goose with these settings for one session. (In Goose Desktop: Settings › Models › Configure providers › Add Custom Provider › OpenAI Compatible, with the same address and key.)",
+                text: """
+                OPENAI_HOST=\(base) \\
+                OPENAI_BASE_PATH=v1/chat/completions \\
+                OPENAI_API_KEY=ghoststate \\
+                GOOSE_PROVIDER=openai \\
+                GOOSE_MODEL="\(model)" \\
+                goose session
+                """)
+        case .codex:
+            return Snippet(
+                instructions: "Not yet: Codex now speaks only OpenAI's Responses API, which Ghost State does not offer. Use OpenCode, Aider or Goose meanwhile.",
+                text: "")
+        case .xcode:
+            return Snippet(
+                instructions: "In Xcode: Settings › Intelligence › Add a Chat Provider › Locally Hosted. Enter the port below and click Add, then choose \(model) from the coding assistant's model menu.",
+                text: "Port:  \(port)")
+        case .zed:
+            return Snippet(
+                instructions: "Add this to Zed's settings.json (Zed › Settings › Open Settings). When Zed asks for the provider's API key, enter ghoststate.",
+                text: """
+                "language_models": {
+                  "openai_compatible": {
+                    "Ghost State": {
+                      "api_url": "\(base)/v1",
+                      "available_models": [
+                        { "name": "\(model)", "display_name": "\(model)", "max_tokens": \(contextTokens) }
+                      ]
+                    }
+                  }
+                }
+                """, file: "settings.json")
+        case .vscode:
+            return Snippet(
+                instructions: "In VS Code 1.122 or later: Command Palette › Chat: Manage Language Models › Add Models › Custom Endpoint, API type Chat Completions. Turn on tool calling for agent mode. (Copilot Business and Enterprise need their bring-your-own-key policy.)",
+                text: """
+                URL:      \(base)/v1/chat/completions
+                API key:  ghoststate
+                Model:    \(model)
+                Context:  \(contextTokens)
+                """)
+        case .continueDev:
+            return Snippet(
+                instructions: "Add to Continue's config.yaml (in the Continue panel: settings › Open config).",
+                text: """
+                models:
+                  - name: \(model) (Ghost State)
+                    provider: openai
+                    model: \(model)
+                    apiBase: \(base)/v1
+                    apiKey: ghoststate
+                """, file: "config.yaml")
+        case .openWebUI:
+            return Snippet(
+                instructions: "In Open WebUI: Settings › Connections › + › OpenAI-Compatible. If Open WebUI runs in Docker, use the second address. Then Verify Connection and Save.",
+                text: """
+                URL:      \(base)/v1
+                          (Docker: http://host.docker.internal:\(port)/v1)
+                API Key:  ghoststate
+                Model ID: \(model)
+                """)
+        case .jan:
+            return Snippet(
+                instructions: "In Jan: Settings › Model Providers › Add Provider, format OpenAI-compatible. Jan lists the models itself; mark the ones that can call tools.",
+                text: """
+                Base URL:  \(base)/v1
+                API Key:   ghoststate
+                """)
+        case .raycast:
+            return Snippet(
+                instructions: "Raycast Pro: Settings › AI › Reveal Providers Config, and add this to providers.yaml.",
+                text: """
+                providers:
+                  - id: ghoststate
+                    name: Ghost State
+                    base_url: \(base)/v1
+                    api_keys:
+                      openai: ghoststate
+                    models:
+                      - id: "\(model)"
+                        name: "\(model)"
+                        context: \(contextTokens)
+                """, file: "providers.yaml")
+        case .llm:
+            return Snippet(
+                instructions: "Adds Ghost State's model to llm; then run llm -m \"\(model)\" \"Hello\".",
+                text: "llm openai endpoint add \(base)/v1 -m \"\(model)\" --id \"\(model)\" --key ghoststate --supports-tools")
         case .python:
             return Snippet(
                 instructions: "Any OpenAI client works; install it with `pip install openai`.",

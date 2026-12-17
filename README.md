@@ -74,9 +74,13 @@ treats memory as the scarce resource it is on a Mac.
 **One address for every model**
 - A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI and Anthropic APIs**. Ask for
   any model by name and Ghost State starts it on the right engine, switching models when needed.
-- Point **Claude Code**, OpenCode, Cline or your own scripts at it: the Connect screen walks you
-  through it (pick a tool, pick a model, paste, and it turns green when the first request arrives;
-  `ghoststate connect` prints the same settings). Tool calls and streaming are translated both ways.
+- Point **Claude Code**, Xcode, Zed, VS Code, Continue, Cline, Aider, Goose, Open WebUI, Jan,
+  Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
+  model, paste, and it turns green when the first request arrives).
+- **Claude Code, one session at a time:** `ghoststate claude MODEL` (or the snippet on Connect) starts
+  one session on a local model; your shell and other Claude Code sessions keep using your account.
+- **Another port, or other devices:** change the router's port, or share it on your network; other
+  devices must send a key that Ghost State makes for you. Off by default. Tool calls and streaming are translated both ways.
 - **Tokens generated**: every request through the router is recorded (model, tool, tokens, speed),
   charted by hour or day and filterable by model and tool. Connect shows which tools are connected.
 - A **chat** window with saved conversations, and a **side-by-side compare** for trying models on
@@ -132,7 +136,8 @@ ghoststate status                         # memory, engines, last activity
 ghoststate search qwen3 coder             # GGUF models on Hugging Face
 ghoststate files unsloth/Qwen3-0.6B-GGUF  # download choices, and whether each fits
 ghoststate download unsloth/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0
-ghoststate connect claudecode             # settings to run Claude Code on a local model
+ghoststate connect zed                    # settings for an app (claudecode, xcode, zed, aider, ...)
+ghoststate claude Qwen3-0.6B              # one Claude Code session on a local model
 ghoststate chat Qwen3.6 "Explain this regex: ^a+$"
 ghoststate models                         # every model, grouped by kind, and which engines run it
 ghoststate fit Qwen3.6 --context 32768    # will it fit in memory right now?

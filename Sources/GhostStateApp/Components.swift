@@ -176,6 +176,7 @@ struct CopyButton: View {
         }
         .buttonStyle(.borderless)
         .help("Copy")
+        .accessibilityLabel(copied ? "Copied" : "Copy \(text)")
     }
 }
 

@@ -71,7 +71,8 @@ struct ConnectionCard: View {
             case .failed(let why):
                 CardTitle(title: "Can’t reach the helper", systemImage: "exclamationmark.triangle")
                 Text(why).foregroundStyle(.secondary).textSelection(.enabled)
-                Text("Ghost State retries automatically.").font(.caption).foregroundStyle(.tertiary)
+                Text("Ghost State's background helper is not answering. It retries automatically; if this lasts more than a minute, quit Ghost State (models keep running) and open it again.")
+                    .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .glassCard()

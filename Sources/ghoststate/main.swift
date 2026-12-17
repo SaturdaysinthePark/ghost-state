@@ -452,7 +452,7 @@ case "claude":
     let cArgs = argv.map { strdup($0) } + [nil]
     let cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     execve(claude, cArgs, cEnv)
-    die("could not start \(claude): \(String(cString: strerror(errno)))")
+    die("could not start \(claude): \(String(validatingCString: strerror(errno)) ?? "error \(errno)")")
 
 case "inspect":
     guard args.count >= 2 else { die("which file?", code: 2) }

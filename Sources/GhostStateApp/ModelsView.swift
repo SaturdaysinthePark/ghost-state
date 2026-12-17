@@ -11,6 +11,7 @@ struct ModelsView: View {
     @State private var showInspector = false
     @State private var pendingTrash: ModelRecord?
     @State private var showDuplicates = false
+    @State private var showUnused = false
 
     private var filtered: [ModelRecord] {
         app.models
@@ -35,6 +36,18 @@ struct ModelsView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(Spectral.amber.opacity(0.10))
+            }
+            let unused = app.unusedModels
+            if unused.count >= 2 {
+                HStack(spacing: 10) {
+                    Image(systemName: "moon.zzz").foregroundStyle(Spectral.lilac)
+                    Text("\(unused.count) models haven't been used in 30 days · \(Fmt.bytes(unused.reduce(Int64(0)) { $0 + $1.sizeBytes }))")
+                        .font(.callout)
+                    Spacer()
+                    Button("Review") { showUnused = true }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Spectral.lilac.opacity(0.08))
             }
             Divider()
             table
@@ -65,6 +78,7 @@ struct ModelsView: View {
         .onChange(of: selection) { if selection != nil { showInspector = true } }
         .task { await app.refreshDuplicates() }
         .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
+        .sheet(isPresented: $showUnused) { UnusedSheet() }
         .alert(item: $pendingTrash) { m in
             Alert(title: Text("Move “\(m.name)” to the Trash?"),
                   message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
@@ -288,6 +302,7 @@ struct ModelInspector: View {
             if !app.isRunning(model), let fit = app.fit(model, context: context, options: launchOptions) {
                 FitLine(fit: fit)
             }
+            if model.kind == .text { toolsRow }
             if app.isRunning(model) {
                 Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
@@ -306,6 +321,31 @@ struct ModelInspector: View {
             }
         }
         .glassCard(cornerRadius: 14, padding: 12)
+    }
+
+    /// What the router uses when a tool asks for this model: saved engine and context, or the defaults.
+    private var toolsRow: some View {
+        let savedEngine = app.router.routerEngines?[model.id], savedContext = app.router.routerModelContext?[model.id]
+        let saved = savedEngine != nil || savedContext != nil
+        let effectiveEngine = savedEngine ?? model.engines.first ?? ""
+        let effectiveContext = savedContext ?? app.router.routerContextTokens ?? 32768
+        let matches = effectiveEngine == engineID && effectiveContext == context
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("When a tool asks for this model, Ghost State starts it on \(app.engineName(effectiveEngine)) with \(Fmt.tokens(effectiveContext)) tokens\(saved ? "" : " (the defaults)").")
+                .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(matches ? "Tools use these settings" : "Use These Settings for Tools") {
+                    var s = GhostSettings(); s.routerEngines = [model.id: engineID]; s.routerModelContext = [model.id: context]; app.updateRouter(s)
+                }
+                .disabled(matches)
+                if saved {
+                    Button("Back to Defaults") {
+                        var s = GhostSettings(); s.routerEngines = [model.id: ""]; s.routerModelContext = [model.id: 0]; app.updateRouter(s)
+                    }
+                }
+            }
+            .controlSize(.small)
+        }
     }
 
     private var launchOptions: LaunchOptions {
@@ -367,9 +407,11 @@ struct ModelInspector: View {
     }
 
     private func reset() {
-        engineID = model.engines.first ?? ""
+        // Start from what tools get for this model, when that was saved.
+        let savedEngine = app.router.routerEngines?[model.id].flatMap { model.engines.contains($0) ? $0 : nil }
+        engineID = savedEngine ?? model.engines.first ?? ""
         let fallback = model.contextLength.map { min($0, 16384) } ?? 16384
-        context = [4096, 8192, 16384, 32768, 65536, 131072].last { $0 <= fallback } ?? 4096
+        context = app.router.routerModelContext?[model.id] ?? [4096, 8192, 16384, 32768, 65536, 131072].last { $0 <= fallback } ?? 4096
         memoryLimit = 0
         vision = true
         draftID = ""
@@ -434,5 +476,48 @@ struct DuplicatesSheet: View {
         case .lmstudio: return "LM Studio"
         default: return m.source.isEmpty ? "Folder" : m.source
         }
+    }
+}
+
+/// Models nobody has used in 30 days, biggest first, each with hold to Trash.
+struct UnusedSheet: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let unused = app.unusedModels
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Models you haven't used").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Text("Not started in Ghost State or asked for by a tool in the last 30 days (as far back as Ghost State remembers), and on disk for longer than that. Other apps may still use them, so check before removing.")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            if unused.isEmpty {
+                EmptyState(title: "Nothing left to review", systemImage: "checkmark.circle", message: "Every model has been used recently.")
+                    .frame(maxWidth: .infinity, minHeight: 200)
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(unused.enumerated()), id: \.element.id) { i, m in
+                        if i > 0 { Rectangle().fill(Spectral.hairline).frame(height: 1) }
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(m.name).lineLimit(1).truncationMode(.middle)
+                                Text([Fmt.bytes(m.sizeBytes), m.sourceKind == .lmstudio ? "LM Studio" : m.sourceKind == .huggingface ? "Hugging Face cache" : "Folder"]
+                                    .joined(separator: " · ")).font(.caption).foregroundStyle(Spectral.inkSecondary)
+                            }
+                            Spacer()
+                            Button("Show") { app.reveal(m.path) }.buttonStyle(.borderless)
+                            HoldToConfirmButton(title: "Hold to Trash") { app.trash(m) }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 680, height: 520)
     }
 }
