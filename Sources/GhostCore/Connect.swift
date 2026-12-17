@@ -130,7 +130,9 @@ public enum ConnectGuide {
          ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")]
     }
 
-    public static func snippet(for tool: Tool, model: String, port: Int = ModelRouter.defaultPort, contextTokens: Int = 32768) -> Snippet {
+    /// `allModels`: every model to list where an app shows a model picker (OpenCode); defaults to `model`.
+    public static func snippet(for tool: Tool, model: String, port: Int = ModelRouter.defaultPort, contextTokens: Int = 32768,
+                               allModels: [String]? = nil) -> Snippet {
         let base = baseURL(port: port)
         switch tool {
         case .claudeCode:
@@ -142,6 +144,11 @@ public enum ConnectGuide {
                 instructions: "Paste into Terminal to start one Claude Code session on this model. Only this session uses it: your shell and your other Claude Code sessions keep using your Claude account. (Avoid putting these in ~/.claude/settings.json, which would switch every session.)",
                 text: (["env -u ANTHROPIC_API_KEY \\"] + lines + ["claude"]).joined(separator: "\n"))   // a key in the shell would win over the local address
         case .openCode:
+            // Every model, so Ghost State shows in OpenCode's model picker as a provider; no top-level
+            // "model", so OpenCode's own default stays as it is.
+            let names = (allModels?.isEmpty == false ? allModels! : [model])
+            let entries = names.map { n in "        \"\(n)\": { \"name\": \"\(n)\", \"limit\": { \"context\": \(contextTokens), \"output\": 8192 } }" }
+                .joined(separator: ",\n")
             let json = """
             {
               "$schema": "https://opencode.ai/config.json",
@@ -151,14 +158,13 @@ public enum ConnectGuide {
                   "name": "Ghost State",
                   "options": { "baseURL": "\(base)/v1" },
                   "models": {
-                    "\(model)": { "name": "\(model)", "limit": { "context": \(contextTokens), "output": 8192 } }
+            \(entries)
                   }
                 }
-              },
-              "model": "ghoststate/\(model)"
+              }
             }
             """
-            return Snippet(instructions: "Save as opencode.json in your project (or ~/.config/opencode/opencode.json for all projects).",
+            return Snippet(instructions: "Save as ~/.config/opencode/opencode.json (if you already have one, add the \"ghoststate\" part to its \"provider\" section). Ghost State then appears in OpenCode's model picker, in the app and in Terminal, with every model listed; your default model stays as it is.",
                            text: json, file: "opencode.json")
         case .cline:
             return Snippet(

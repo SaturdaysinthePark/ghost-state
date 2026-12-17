@@ -69,7 +69,8 @@ struct ConnectView: View {
     // MARK: 2. guided setup
 
     private var setupCard: some View {
-        let snip = ConnectGuide.snippet(for: tool, model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort, contextTokens: context)
+        let snip = ConnectGuide.snippet(for: tool, model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort, contextTokens: context,
+                                        allModels: models.map(\.name))
         return VStack(alignment: .leading, spacing: 20) {
             CardTitle(title: "Set up a tool", systemImage: "wand.and.stars")
 
@@ -98,7 +99,7 @@ struct ConnectView: View {
                     .labelsHidden().frame(maxWidth: 440)
                     if let m = models.first(where: { $0.name == modelName }),
                        let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {
-                        FitLine(fit: fit)
+                        FitAdvice(fit: fit)
                     }
                     if tool == .claudeCode {
                         Label("Claude Code leans on tool calls, so larger coding models do best. The first request waits while the model loads.",

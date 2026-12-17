@@ -191,6 +191,11 @@ struct MemoryFlow: View {
                 Label(note, systemImage: st.left < 0 ? "exclamationmark.triangle.fill" : "checkmark.circle")
                     .foregroundStyle(st.left < 0 ? Spectral.danger : Spectral.ok).font(.callout.weight(.medium))
             }
+            if let m = app.model(id: whatIf), let fit = app.fit(m, context: app.router.routerContextTokens ?? 32768,
+                                                                  options: LaunchOptions(contextTokens: app.router.routerContextTokens ?? 32768)),
+               let need = app.shortfall(fit) {
+                QuitSuggestion(need: need)
+            }
         }
         .spectralCard(padding: 20)
     }

@@ -18,12 +18,14 @@ struct OverviewView: View {
                 }
                 if let s = app.state {
                     if let n = app.idleNotice { IdleBanner(notice: n) }
+                    if let p = app.pressureNotice { PressureBanner(notice: p) }
                     OverviewHero()
                     ForEach(app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }) { e in
                         RunningEngineCard(engine: e)
                     }
                     if app.runningEngine == nil { QuickStartCard() }
                     MemoryFlow()
+                    AppsMemoryCard()
                     HStack(alignment: .top, spacing: 16) {
                         MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
                         LibraryCard()

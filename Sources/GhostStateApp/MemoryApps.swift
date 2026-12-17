@@ -1,0 +1,206 @@
+import AppKit
+import GhostCore
+import SwiftUI
+
+/// "What's using memory": one dot bar by kind of app, then the biggest apps with how long since
+/// each was used and a polite Quit. Refreshes every 10 seconds while on screen.
+struct AppsMemoryCard: View {
+    @Environment(AppModel.self) private var app
+    @State private var showAll = false
+
+    var body: some View {
+        let apps = app.appUsage
+        let cats = AppMemory.byCategory(apps)
+        let shown = Array(apps.filter { $0.bundlePath != nil }.prefix(showAll ? 20 : 6))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                CardTitle(title: "What's using memory", systemImage: "square.stack.3d.up")
+                Spacer()
+                if let t = app.appsUpdated {
+                    Text("Updated \(t.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            if apps.isEmpty {
+                ProgressView().controlSize(.small)
+            } else {
+                HalftoneBar(segments: segments(cats))
+                FlowRow(spacing: 14) {
+                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.gibibytes(b), color: Self.color(c)) }
+                    if let models = modelsBytes, models > 0 { LegendItem(name: "Models", value: Fmt.gibibytes(models), color: Spectral.lilac) }
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, a in
+                        if i > 0 { Rectangle().fill(Spectral.hairline).frame(height: 1) }
+                        AppRow(usage: a).padding(.vertical, 7)
+                    }
+                }
+                HStack {
+                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
+                        .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    if apps.filter({ $0.bundlePath != nil }).count > 6 {
+                        Button(showAll ? "Show Fewer" : "Show More") { withAnimation(Spectral.quick) { showAll.toggle() } }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+        .spectralCard(padding: 20)
+        .task {
+            while !Task.isCancelled {
+                await app.refreshApps()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    private var modelsBytes: UInt64? { app.engines.compactMap(\.footprintBytes).reduce(0, +) }
+
+    /// The bar is what is in use: each kind's share of the apps' total, scaled to memory in use.
+    private func segments(_ cats: [(AppCategory, UInt64)]) -> [HalftoneBar.Segment] {
+        guard let m = app.memory else { return [] }
+        let total = Double(m.totalBytes)
+        let models = Double(modelsBytes ?? 0)
+        let wired = Double(m.wiredBytes)
+        let appsInUse = max(0, total - Double(m.availableBytes) - wired - models)
+        let sum = Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
+        var out: [HalftoneBar.Segment] = [.init(fraction: models / total, color: Spectral.lilac)]
+        for (c, b) in cats where sum > 0 { out.append(.init(fraction: Double(b) / sum * appsInUse / total, color: Self.color(c))) }
+        out.append(.init(fraction: wired / total, color: Spectral.inkSecondary))
+        return out
+    }
+
+    static func color(_ c: AppCategory) -> Color {
+        switch c {
+        case .browsers: Spectral.cobalt
+        case .office: Spectral.amber
+        case .communication: Spectral.cyan
+        case .creative: Spectral.rose
+        case .developer: Spectral.mint
+        case .other: Spectral.inkSecondary
+        case .background: Spectral.inkTertiary
+        }
+    }
+}
+
+/// One app: icon, name, kind, how long since it was used, its memory, and Quit.
+struct AppRow: View {
+    @Environment(AppModel.self) private var app
+    let usage: AppUsage
+    var compact = false
+
+    var body: some View {
+        let kept = usage.bundleID.map { app.keepApps.contains($0) } ?? false
+        HStack(spacing: 10) {
+            if let path = usage.bundlePath {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: path)).resizable().frame(width: 22, height: 22)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(usage.name).lineLimit(1)
+                    if kept { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Spectral.inkTertiary).help("You keep this one: never suggested") }
+                }
+                if !compact {
+                    Text(detail).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Text(Fmt.gibibytes(usage.bytes)).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
+            if canQuit {
+                Button("Quit") { app.quit(usage) }
+                    .controlSize(.small)
+                    .help("Asks \(usage.name) to quit, as its own Quit command does: it can ask you to save first. Frees about \(Fmt.gibibytes(app.reclaimable(usage))).")
+            }
+        }
+        .font(.callout)
+        .contextMenu {
+            if usage.bundleID != nil {
+                Button(kept ? "Allow Suggesting \(usage.name)" : "Never Suggest Quitting \(usage.name)") { app.setKeep(usage, !kept) }
+            }
+            if let p = usage.bundlePath { Button("Show in Finder") { app.reveal(p) } }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var canQuit: Bool {
+        guard let id = usage.bundleID, id != Bundle.main.bundleIdentifier else { return false }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { $0.activationPolicy == .regular }
+    }
+
+    private var detail: String {
+        var parts = [usage.category.title]
+        if let id = usage.bundleID {
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id { parts.append("in use now") }
+            else if let t = app.appLastActive[id] { parts.append("used " + t.formatted(.relative(presentation: .named))) }
+        }
+        if usage.processCount > 1 { parts.append("\(usage.processCount) processes") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Under a "doesn't fit" verdict: which apps to quit to make room, when quitting would be enough.
+struct QuitSuggestion: View {
+    @Environment(AppModel.self) private var app
+    let need: UInt64
+
+    var body: some View {
+        let apps = app.quitSuggestions(need: need)
+        let frees = apps.reduce(UInt64(0)) { $0 + app.reclaimable($1) }
+        if !apps.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label {
+                    Text(frees >= need
+                         ? "Quitting \(AppModel.names(apps)) would free about \(Fmt.gibibytes(frees)), enough to fit."
+                         : "Quitting \(AppModel.names(apps)) would free about \(Fmt.gibibytes(frees)) of the \(Fmt.gibibytes(need)) needed.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: { Image(systemName: "lightbulb").foregroundStyle(Spectral.amber) }
+                .font(.callout)
+                ForEach(apps) { a in AppRow(usage: a, compact: true) }
+                if apps.count > 1 {
+                    Button("Quit All \(apps.count)") { apps.forEach(app.quit) }.controlSize(.small)
+                        .help("Each app may ask you to save first")
+                }
+            }
+            .padding(12)
+            .background(Spectral.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        }
+    }
+}
+
+/// The fit verdict, plus what to quit when that would make it fit. Reads app memory when first shown.
+struct FitAdvice: View {
+    @Environment(AppModel.self) private var app
+    let fit: FitEstimate
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FitLine(fit: fit)
+            if let need = app.shortfall(fit) { QuitSuggestion(need: need) }
+        }
+        .task(id: fit.verdict) {
+            if fit.verdict != .fits, app.appsUpdated.map({ Date().timeIntervalSince($0) > 15 }) ?? true { await app.refreshApps() }
+        }
+    }
+}
+
+/// On Overview while memory is short and a model runs: what quitting would free.
+struct PressureBanner: View {
+    @Environment(AppModel.self) private var app
+    let notice: AppModel.PressureNotice
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(Spectral.danger).font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Memory is short while \(notice.model) runs").font(.callout.weight(.semibold))
+                    Text("macOS is compressing and swapping, which slows the model. Quitting apps you are not using would free about \(Fmt.gibibytes(notice.freesBytes)).")
+                        .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            ForEach(notice.apps) { a in AppRow(usage: a, compact: true) }
+        }
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
+        .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.danger.opacity(0.35)))
+    }
+}

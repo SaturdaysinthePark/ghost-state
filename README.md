@@ -77,6 +77,9 @@ treats memory as the scarce resource it is on a Mac.
 - Point **Claude Code**, Codex, Xcode, Zed, VS Code, Continue, Cline, Aider, Goose, Open WebUI, Jan,
   Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
   model, paste, and it turns green when the first request arrives).
+- **What's using memory:** every app's memory, grouped by kind (browsers, office, communication…). When a
+  model won't fit, or memory runs short while one runs, Ghost State suggests apps you aren't using to quit,
+  with how much that frees. Quitting is the polite kind: apps can still ask to save.
 - **Claude Code, one session at a time:** `ghoststate claude MODEL` (or the snippet on Connect) starts
   one session on a local model; your shell and other Claude Code sessions keep using your account.
 - **Another port, or other devices:** change the router's port, or share it on your network; other

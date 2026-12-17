@@ -40,6 +40,7 @@ MODELS AND SYSTEM
   ghoststate trash MODEL [--yes]             Move a model to the Trash (asks you to type its name)
   ghoststate dirs [add|remove PATH]          Extra folders scanned for models
   ghoststate memory [--json]                 Unified memory, swap and pressure
+  ghoststate apps [--json]                   What is using memory, by app and kind of app
   ghoststate ps PATTERN [--json]             Processes whose command line matches a regular expression
   ghoststate version
 """
@@ -412,7 +413,8 @@ case "connect":
     print("Model router: \(ConnectGuide.baseURL(port: port))/v1  (OpenAI and Anthropic APIs; starts models on demand)")
     print("Model: \(model)\n")
     for t in tools {
-        let snip = ConnectGuide.snippet(for: t, model: model, port: port, contextTokens: settings?.routerContextTokens ?? 32768)
+        let snip = ConnectGuide.snippet(for: t, model: model, port: port, contextTokens: settings?.routerContextTokens ?? 32768,
+                                        allModels: models.map(\.name))
         print("== \(t.title)\n\(snip.instructions)\n\n\(snip.text)\n")
     }
 
@@ -453,6 +455,21 @@ case "claude":
     let cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     execve(claude, cArgs, cEnv)
     die("could not start \(claude): \(String(validatingCString: strerror(errno)) ?? "error \(errno)")")
+
+case "apps":
+    let engines = ((try? await client().state())?.engines ?? []).compactMap { $0.run?.pid }.filter { $0 > 0 }
+    let apps = AppMemory.snapshot(excluding: Set(engines))
+    if args.contains("--json") { printJSON(apps); break }
+    let mem = SystemStats.memory()
+    let gib = { (b: UInt64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+    let share = QuitAdvice.reclaimShare(memory: mem, apps: apps)
+    print("In use \(gib(mem.totalBytes - mem.availableBytes)) of \(gib(mem.totalBytes)). App figures are Activity Monitor's (they include compressed")
+    print("and swapped memory); quitting an app frees about \(Int(share * 100))% of its figure right now.\n")
+    for (c, b) in AppMemory.byCategory(apps) { print(c.title.rightPad(24) + gib(b).leftPad(9)) }
+    print("")
+    for a in apps.prefix(15) {
+        print(a.name.rightPad(32) + gib(a.bytes).leftPad(9) + "  " + a.category.title + (a.processCount > 1 ? " · \(a.processCount) processes" : ""))
+    }
 
 case "inspect":
     guard args.count >= 2 else { die("which file?", code: 2) }

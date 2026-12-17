@@ -300,7 +300,7 @@ struct ModelInspector: View {
                 }
             }
             if !app.isRunning(model), let fit = app.fit(model, context: context, options: launchOptions) {
-                FitLine(fit: fit)
+                FitAdvice(fit: fit)
             }
             if model.kind == .text { toolsRow }
             if app.isRunning(model) {

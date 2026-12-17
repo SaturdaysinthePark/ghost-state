@@ -19,6 +19,11 @@ enum Fmt {
         return "\(Int(t) / 3600) h \(Int(t) % 3600 / 60) min"
     }
     static func tps(_ v: Double) -> String { String(format: "%.0f tok/s", v) }
+    /// Memory as Activity Monitor shows it (1 GB = 2^30 bytes).
+    static func gibibytes(_ b: UInt64) -> String {
+        let g = Double(b) / 1_073_741_824
+        return g >= 1 ? String(format: "%.1f GB", g) : String(format: "%.0f MB", Double(b) / 1_048_576)
+    }
 }
 
 // MARK: glass

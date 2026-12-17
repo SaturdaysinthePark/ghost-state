@@ -1,4 +1,5 @@
 import AppKit
+import GhostCore
 import SwiftUI
 
 /// Development aid: `Ghost State --snapshot DIR` renders each screen, with live data, to PNG files
@@ -26,7 +27,7 @@ import SwiftUI
             }
             // The cards below the fold, which a window-sized render never reaches.
             for light in [false, true] {
-                await render(lowerCards(app).environment(app), size: NSSize(width: 980, height: 1500),
+                await render(lowerCards(app).environment(app), size: NSSize(width: 980, height: 1700),
                              to: "\(dir)/overview-cards\(light ? "-light" : "").png", light: light)
             }
             NSApp.terminate(nil)
@@ -90,9 +91,17 @@ import SwiftUI
                     MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
                     LibraryCard()
                 }
+                AppsMemoryCard()
+                // A model that does not fit right now, to show the quit suggestion.
+                if let m = app.textModels.filter({ app.shortfall(app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768))!) != nil })
+                    .max(by: { $0.sizeBytes < $1.sizeBytes }), let fit = app.fit(m, context: 32768, options: LaunchOptions(contextTokens: 32768)) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Example: starting \(m.name)").font(.headline)
+                        FitAdvice(fit: fit)
+                    }
+                    .spectralCard(padding: 20)
+                }
                 HistoryChart()
-                RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
-                TokensChart()
             }
             Spacer(minLength: 0)
         }

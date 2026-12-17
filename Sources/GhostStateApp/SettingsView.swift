@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("idleReminderMinutes") private var reminderMinutes = 30
     @AppStorage("notifyDownloads") private var notifyDownloads = true
     @AppStorage("notifyFinished") private var notifyFinished = true
+    @AppStorage("notifyMemory") private var notifyMemory = true
     @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
@@ -65,6 +66,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("When a download finishes", isOn: $notifyDownloads)
                 Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished)
+                Toggle("When memory is short while a model runs (at most once an hour)", isOn: $notifyMemory)
                 Text("Failures are always shown. Notifications appear only while Ghost State is in the background.")
                     .font(.caption).foregroundStyle(.secondary)
             }

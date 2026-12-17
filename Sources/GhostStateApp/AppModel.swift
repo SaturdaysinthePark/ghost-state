@@ -18,6 +18,15 @@ final class AppModel {
     var linkScreen: SidebarItem?
     /// The ⌘K command palette is open.
     var showPalette = false
+
+    // What other apps use (see AppModel+Apps.swift).
+    var appUsage: [AppUsage] = []
+    var appsUpdated: Date?
+    /// Shown on Overview when memory is short while a model runs: what quitting would free.
+    var pressureNotice: PressureNotice?
+    @ObservationIgnored var appLastActive: [String: Date] = [:]
+    @ObservationIgnored var pressureNotifiedAt: Date?
+    @ObservationIgnored var appWatcher: NSObjectProtocol?
     var discoverRequest: (query: String?, repo: String?)?
     /// A model a link asked to start, waiting for the user to confirm.
     var startRequest: ModelRecord?
@@ -82,6 +91,7 @@ final class AppModel {
             NotificationHandler.shared.onStop = { [weak self] engineID in self?.stop(engineID) }
             center.delegate = NotificationHandler.shared
         }
+        watchApps()
     }
 
     /// Connects (starting the helper if needed), follows live state, and reconnects with backoff.
@@ -149,6 +159,7 @@ final class AppModel {
         }
         previousJobs = Dictionary(uniqueKeysWithValues: s.jobs.map { ($0.id, $0.status) })
         checkIdle(s)
+        checkPressure(s)
     }
 
     // MARK: idle reminders
