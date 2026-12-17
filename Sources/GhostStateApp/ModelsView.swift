@@ -309,6 +309,7 @@ struct ModelInspector: View {
         case .speech: return "Speech models are listed so you can see and manage their disk use."
         case .draft: return "A draft model speeds up a bigger model; it is not run on its own."
         case .component: return "This file is used alongside a model, not on its own."
+        case .threeD: return "Install its app on the Engines screen to run it."
         default: return "No installed engine can run this model."
         }
     }

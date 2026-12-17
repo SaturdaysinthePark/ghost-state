@@ -131,6 +131,8 @@ public struct ScanRoots: Codable, Sendable, Hashable {
     public var comfyUIModels: [String]
     /// Ghost State's own folder (~/.ghoststate/models): copies it makes and models it downloads.
     public var ghostStateModels: String?
+    /// App recipes, whose downloaded checkpoints are listed as models they run.
+    public var appRecipes: [AppRecipe] = []
 
     public init(localDirectories: [String] = [], huggingFaceCache: String? = nil, lmStudioModels: String? = nil,
                 ollamaModels: String? = nil, comfyUIModels: [String] = [], ghostStateModels: String? = nil) {
@@ -157,7 +159,10 @@ public struct ScanRoots: Codable, Sendable, Hashable {
         return ScanRoots(localDirectories: [], huggingFaceCache: hf, lmStudioModels: home + "/.lmstudio/models",
                          ollamaModels: ollama, comfyUIModels: ComfyUIInstall.modelFolders(home: home),
                          ghostStateModels: home == NSHomeDirectory() ? GhostPaths.modelsDirectory : home + "/.ghoststate/models")
+            .with { $0.appRecipes = home == NSHomeDirectory() ? AppRecipes.all() : [] }
     }
+
+    func with(_ change: (inout ScanRoots) -> Void) -> ScanRoots { var c = self; change(&c); return c }
 }
 
 public enum Registry {
@@ -277,6 +282,24 @@ public enum Registry {
             }
         }
 
+        // f) App recipes: their checkpoints, downloaded into Ghost State's folder, run with the recipe's app.
+        if let models = roots.ghostStateModels {
+            for recipe in roots.appRecipes {
+                let folder = recipe.checkpointDirectory(models: models)
+                for c in recipe.checkpoints {
+                    let file = folder + "/" + c.file
+                    guard Files.isFile(atPath: file) else { continue }
+                    let before = results.count
+                    accept(path: file, name: "\(recipe.name) · " + stripExtension(c.file), format: .other, quant: "", source: "https://huggingface.co/\(recipe.huggingFace)",
+                           kind: .local, forcedKind: recipe.kind)
+                    if results.count > before {
+                        results[results.count - 1].engines = [recipe.engineID]
+                        results[results.count - 1].notes = c.title
+                    }
+                }
+            }
+        }
+
         Companions.attach(&results)
         return results.sorted { $0.sizeBytes != $1.sizeBytes ? $0.sizeBytes > $1.sizeBytes : $0.name < $1.name }
     }
@@ -286,7 +309,7 @@ public enum Registry {
         switch kind {
         case .image: return ["comfyui"]
         case .text, .unknown: break
-        case .speech, .embedding, .draft, .component: return []
+        case .speech, .embedding, .draft, .component, .threeD: return []
         }
         switch format {
         case .gguf: return ["llama.cpp", "splash"]

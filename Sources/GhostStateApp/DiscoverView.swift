@@ -47,7 +47,20 @@ struct DiscoverView: View {
     }
 
     private var shown: [HubModel] { (isBrowsing ? trending : results).filter(passes) }
-    private var publishers: [String] { Array(Set((isBrowsing ? trending : results).map(\.facts.publisher))).sorted { $0.lowercased() < $1.lowercased() } }
+    /// The publishers worth filtering by: the ten with the most downloads among these results, leaving
+    /// out one-off uploaders (one model, few downloads). The chosen one stays listed.
+    private var publishers: [String] {
+        var totals: [String: (count: Int, downloads: Int)] = [:]
+        for m in isBrowsing ? trending : results {
+            let p = m.facts.publisher
+            totals[p, default: (0, 0)].count += 1
+            totals[p, default: (0, 0)].downloads += m.downloads ?? 0
+        }
+        var top = totals.filter { $0.value.count >= 2 || $0.value.downloads >= 10_000 }
+            .sorted { $0.value.downloads > $1.value.downloads }.prefix(10).map(\.key)
+        if !publisher.isEmpty, !top.contains(publisher) { top.append(publisher) }
+        return top
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -191,7 +204,7 @@ struct DiscoverView: View {
         // A pasted link (or owner/name): open that repository, whatever its format.
         if let repo = HubModel.repo(fromInput: q) {
             if let m = await app.hubModel(repo) {
-                if m.runnable == .gguf { results = [m]; others = [] } else { results = []; others = [m] }
+                if m.runnable == .gguf || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
                 selected = m.id
                 return
             }
@@ -200,7 +213,10 @@ struct DiscoverView: View {
         // Few runnable results: also show what exists in other formats, marked as such.
         if results.filter(passes).count < 5 {
             let ids = Set(results.map(\.id))
-            others = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { $0.runnable != .gguf && !ids.contains($0.id) }
+            let more = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { $0.runnable != .gguf && !ids.contains($0.id) }
+            // Repositories an app recipe runs join the main results; the rest are listed apart.
+            results += more.filter { AppRecipes.forRepo($0.id) != nil }
+            others = more.filter { AppRecipes.forRepo($0.id) == nil }
         } else {
             others = []
         }
@@ -263,7 +279,9 @@ struct ResultRow: View {
                 if let b = f.billions { Text(Self.params(b, active: f.activeBillions)) }
                 ForEach(f.capabilities.filter { $0 != .tools }, id: \.self) { Image(systemName: $0.symbol).help($0.title) }
                 if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
-                if model.runnable != .gguf {
+                if AppRecipes.forRepo(model.id) != nil {
+                    Label("Runs as an app", systemImage: "cube.transparent").labelStyle(.titleAndIcon).foregroundStyle(Spectral.mint)
+                } else if model.runnable != .gguf {
                     Text(model.runnable == .mlx ? "MLX" : "Can't run here").foregroundStyle(Spectral.inkTertiary)
                 } else if f.likelyFits(memoryBytes: memoryBytes) == false {
                     Text("Too big").foregroundStyle(Spectral.danger)
@@ -302,7 +320,9 @@ struct ModelCard: View {
                     Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if model.runnable != .gguf {
+                if let recipe = AppRecipes.forRepo(model.id) {
+                    RecipePanel(recipe: recipe).spectralCard(padding: 16, radius: Spectral.Radius.inner)
+                } else if model.runnable != .gguf {
                     cannotRun
                 } else if loading && choices.isEmpty {
                     HStack { ProgressView().controlSize(.small); Text("Listing downloads…").foregroundStyle(.secondary) }

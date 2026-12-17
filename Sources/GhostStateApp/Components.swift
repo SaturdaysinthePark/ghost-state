@@ -118,6 +118,7 @@ extension ModelKind {
         case .embedding: return "point.3.connected.trianglepath.dotted"
         case .draft: return "hare"
         case .component: return "puzzlepiece"
+        case .threeD: return "cube.transparent"
         case .unknown: return "questionmark.square.dashed"
         }
     }
@@ -129,6 +130,7 @@ extension ModelKind {
         case .embedding: return Spectral.lilac
         case .draft: return Spectral.amber
         case .component: return Spectral.inkSecondary
+        case .threeD: return Spectral.mint
         case .unknown: return Spectral.inkTertiary
         }
     }

@@ -135,6 +135,7 @@ public actor EngineManager {
 
     public static func standardAdapters() -> [any EngineAdapter] {
         [LlamaCppAdapter(), SplashAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter()]
+            + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
     static func key(_ engineID: String) -> String { "engine.\(engineID)" }
@@ -457,6 +458,10 @@ public actor EngineManager {
     /// by the app instead. Output goes to the engine's install log.
     public func install(engineID: String) async throws -> String {
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
+        if let app = a as? AppRecipeAdapter {
+            try await app.runSetup(log: supervisor.logURL(Self.key("install-" + engineID)))
+            return app.detect().executablePath ?? ""
+        }
         guard let recipe = a.install, let command = recipe.command else {
             throw EngineError.requestFailed("\(a.displayName) is installed from its website: \(a.install?.url ?? "")")
         }

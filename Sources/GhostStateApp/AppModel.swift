@@ -372,6 +372,11 @@ final class AppModel {
         guard let client else { return [] }
         do { return try await client.hubVariants(repo: repo) } catch { report(error); return [] }
     }
+    /// Named files of a repository (an app recipe's checkpoint), through the download queue.
+    func downloadFiles(repo: String, files: [String]) {
+        perform { try await $0.hubDownload(repo: repo, files: files) }
+    }
+
     func download(repo: String, variant: String, startWhenDone: Bool = false) {
         perform { try await $0.hubDownload(repo: repo, variant: variant, startWhenDone: startWhenDone) }
     }

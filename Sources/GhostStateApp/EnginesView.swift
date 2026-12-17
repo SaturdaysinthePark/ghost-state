@@ -109,6 +109,9 @@ struct InstallPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if engine.install?.method == .recipe, let recipe = AppRecipes.all().first(where: { $0.engineID == engine.id }) {
+                RecipePanel(recipe: recipe)
+            } else {
             Label("\(engine.name) is not installed", systemImage: "arrow.down.circle").font(.headline)
             if let recipe = engine.install {
                 if let command = recipe.command {
@@ -133,6 +136,7 @@ struct InstallPanel: View {
                     Link(destination: url) { Label("Download \(engine.name)", systemImage: "arrow.down.app") }
                         .buttonStyle(.borderedProminent)
                 }
+            }
             }
         }
         .glassCard(cornerRadius: 14, padding: 14)

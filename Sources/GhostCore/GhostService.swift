@@ -658,7 +658,8 @@ public actor GhostService {
         }
     }
 
-    private struct DownloadBody: Decodable { var repo: String; var variant: String; var startWhenDone: Bool? }
+    /// A GGUF `variant` by name, or named `files` (an app recipe's checkpoint, any format).
+    private struct DownloadBody: Decodable { var repo: String; var variant: String?; var files: [String]?; var startWhenDone: Bool? }
 
     /// Downloads run one at a time, in `downloadOrder`; paused ones keep their place but are skipped.
     private var downloadOrder: [String] = []
@@ -719,16 +720,27 @@ public actor GhostService {
     }
 
     private func hubDownload(body: Data) async -> HTTPResponse {
-        guard let b = try? GhostJSON.decoder().decode(DownloadBody.self, from: body), Self.validRepo(b.repo) else {
-            return .error(400, "Expected {\"repo\": \"OWNER/NAME\", \"variant\": \"…\"}")
+        guard let b = try? GhostJSON.decoder().decode(DownloadBody.self, from: body), Self.validRepo(b.repo), b.variant != nil || b.files?.isEmpty == false else {
+            return .error(400, "Expected {\"repo\": \"OWNER/NAME\", \"variant\": \"…\"} or {\"repo\": …, \"files\": [\"…\"]}")
         }
-        let choices: [HubChoice]
-        do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
-        guard let choice = choices.first(where: { $0.variant.name == b.variant }) else { return .error(404, "No \(b.variant) in \(b.repo)") }
+        let files: [HubFile], title: String
+        if let variant = b.variant {
+            let choices: [HubChoice]
+            do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
+            guard let choice = choices.first(where: { $0.variant.name == variant }) else { return .error(404, "No \(variant) in \(b.repo)") }
+            files = choice.variant.files; title = choice.variant.name
+        } else {
+            let wanted = Set(b.files ?? [])
+            let all: [HubFile]
+            do { all = try await Hub.files(repo: b.repo, base: hubBase) } catch { return .error(502, error.localizedDescription) }
+            files = all.filter { wanted.contains($0.path) }
+            guard files.count == wanted.count else { return .error(404, "\(b.repo) has no \(wanted.subtracting(files.map(\.path)).sorted().joined(separator: ", "))") }
+            title = (b.repo.split(separator: "/").last.map(String.init) ?? b.repo) + " " + files.map(\.path).joined(separator: ", ")
+        }
         let dest = Hub.destination(repo: b.repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
-        let label = "Download \(choice.variant.name)"
+        let label = "Download \(title)"
         if await jobs.snapshot().contains(where: { $0.status == .running && $0.label == label }) {
-            return .error(409, "\(choice.variant.name) is already downloading or queued")
+            return .error(409, "\(title) is already downloading or queued")
         }
         let base = hubBase, jobs = self.jobs, startAfter = b.startWhenDone == true
         let idBox = LockedBox<String>("")
@@ -746,7 +758,7 @@ public actor GhostService {
                         await jobs.setWaiting(id, true)
                         try await self.acquireDownloadSlot(id)
                         await jobs.setWaiting(id, false)
-                        paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
+                        paths = try await Hub.download(repo: b.repo, files: files, to: dest, base: base,
                                                        progress: { done, total in report(total > 0 ? Double(done) / Double(total) : 0) },
                                                        isCancelled: { Task.isCancelled || paused.get().contains(id) })
                         break
@@ -817,7 +829,7 @@ public actor GhostService {
                     return try JSONValue.from(result, ok: true)
                 }
             case "install":
-                guard adapter.install?.command != nil else {
+                guard adapter.install?.command != nil || adapter.install?.method == .recipe else {
                     return .error(409, "\(adapter.displayName) is installed from its website: \(adapter.install?.url ?? "")")
                 }
                 job = try await jobs.submit(kind: "install", label: "Install \(adapter.displayName)", group: "install") { [weak self] in

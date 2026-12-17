@@ -193,3 +193,53 @@ func makeSuiteChecks() -> [Check] { [
         expect(!loop && why.contains("15 seconds"), why)
     }),
 ] }
+
+func makeRecipeChecks() -> [Check] { [
+    ("app recipe: installs from git, lists its checkpoint, starts its web app, stops", {
+        let fm = FileManager.default
+        // The "code": a git repository with a setup script.
+        let src = tempDir()
+        try Data("echo set up > ready.txt\n".utf8).write(to: URL(fileURLWithPath: src + "/setup.sh"))
+        for args in [["init", "-q", "-b", "main"], ["add", "."], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "x"]] {
+            let r = try await Exec.run("/usr/bin/git", args, cwd: src)
+            expectEqual(r.code, 0)
+        }
+        let python = AppRecipe.resolveTool("python3") ?? "/usr/bin/python3"
+        let recipe = AppRecipe(id: "demo", name: "Demo", summary: "A test app", kind: .threeD,
+                               source: .init(git: src, ref: nil, submodules: false), setup: [["bash", "setup.sh"]],
+                               start: ["{tool:python}", "-m", "http.server", "{port}", "--bind", "127.0.0.1"], healthPath: "/", startupTimeout: 30,
+                               tools: ["python": [python]], license: .init(name: "Test", url: "https://example.com", restricted: false),
+                               huggingFace: "test/Demo", checkpoints: [.init(file: "demo.ckpt", title: "Demo", recommended: true)],
+                               platforms: nil, homepage: nil)
+        let root = tempDir(), models = tempDir()
+        let adapter = AppRecipeAdapter(recipe: recipe, root: root, models: models)
+        expectEqual(adapter.detect().installed, false)
+        try await adapter.runSetup(log: URL(fileURLWithPath: tempDir() + "/install.log"))
+        expectEqual(adapter.detect().installed, true)
+        expect(fm.fileExists(atPath: root + "/apps/demo/ready.txt"), "setup ran in the code's folder")
+        // Its checkpoint, once downloaded, is listed as a model that this app runs.
+        try fm.createDirectory(atPath: models + "/test/Demo", withIntermediateDirectories: true)
+        try Data("weights".utf8).write(to: URL(fileURLWithPath: models + "/test/Demo/demo.ckpt"))
+        var roots = ScanRoots(ghostStateModels: models); roots.appRecipes = [recipe]
+        guard let model = Registry.scan(roots).first(where: { $0.path.hasSuffix("demo.ckpt") }) else { expect(false, "checkpoint not listed"); return }
+        expectEqual(model.kind, .threeD)
+        expectEqual(model.engines, ["app-demo"])
+        if case .compatible = adapter.compatibility(with: model) {} else { expect(false, "should run its own checkpoint") }
+        // Start: the web app answers, Ghost State gives its address; stop.
+        let dir = URL(fileURLWithPath: tempDir())
+        let m = EngineManager(adapters: [adapter], supervisor: Supervisor(stateDirectory: dir), stateDirectory: dir, healthInterval: 0.1)
+        let out = try await m.start(engineID: "app-demo", model: model)
+        expect(out.webURL?.hasPrefix("http://127.0.0.1:") == true, "web address: \(String(describing: out.webURL))")
+        if let web = out.webURL, let url = URL(string: web) { let up = await HTTPClient.isHealthy(url); expect(up, "the app answers") }
+        _ = try await m.stop(engineID: "app-demo")
+        // A recipe from a JSON file joins the built-in ones; one with a strange id is ignored.
+        let state = URL(fileURLWithPath: tempDir())
+        try fm.createDirectory(at: state.appendingPathComponent("recipes"), withIntermediateDirectories: true)
+        try JSONEncoder().encode(recipe).write(to: state.appendingPathComponent("recipes/demo.json"))
+        var bad = recipe; bad.id = "../evil"
+        try JSONEncoder().encode(bad).write(to: state.appendingPathComponent("recipes/bad.json"))
+        let ids = AppRecipes.all(stateDirectory: state).map(\.id)
+        expect(ids.contains("demo") && ids.contains("flito") && !ids.contains("../evil"), "\(ids)")
+        expectEqual(AppRecipes.forRepo("apple/flito", in: AppRecipes.builtIn)?.id, "flito")
+    }),
+] }

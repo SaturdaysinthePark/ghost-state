@@ -78,6 +78,9 @@ treats memory as the scarce resource it is on a Mac.
   Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
   model, paste, and it turns green when the first request arrives). OpenCode is one click: Ghost State
   adds itself to OpenCode's settings with every model, and keeps the list current.
+- **App recipes:** research models that come with their own web app run as engines too. Ghost State
+  installs the app from its source, downloads the checkpoint, starts it on a free port and opens it.
+  Apple's FLiTo (one photo to a 3D object) is built in; add more as JSON files in `~/.ghoststate/recipes/`.
 - **Before a model starts,** a preview shows what it will do: memory used and left (or what macOS must
   compress), what stops first, its speed (measured, or estimated from your other models), and load time.
 - **What's using memory:** every app's memory, grouped by kind (browsers, office, communication…). When a

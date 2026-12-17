@@ -14,6 +14,8 @@ public enum ModelKind: String, Codable, Sendable, CaseIterable {
     case draft
     /// A part used alongside a model, such as a vision projector or an engram table.
     case component
+    /// A model that makes 3D objects (run through an app recipe, such as FLiTo).
+    case threeD
     case unknown
 
     public var label: String {
@@ -24,6 +26,7 @@ public enum ModelKind: String, Codable, Sendable, CaseIterable {
         case .embedding: return "Embedding"
         case .draft: return "Draft"
         case .component: return "Component"
+        case .threeD: return "3D"
         case .unknown: return "Unknown"
         }
     }

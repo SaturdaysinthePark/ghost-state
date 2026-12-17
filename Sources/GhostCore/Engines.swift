@@ -60,6 +60,8 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
         case uvTool
         /// A Mac app the user downloads from the project's site.
         case download
+        /// An app recipe: Ghost State clones its code and runs its setup (see AppRecipe).
+        case recipe
     }
     public var method: Method
     public var package: String
@@ -75,7 +77,7 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
         switch method {
         case .homebrew: return ["brew", "install", package]
         case .uvTool: return ["uv", "tool", "install", package]
-        case .download: return nil
+        case .download, .recipe: return nil
         }
     }
 }
@@ -229,6 +231,7 @@ extension Compatibility {
         case .embedding: return .incompatible("This is an embedding model; \(engine) chat serving is not set up for it yet.")
         case .draft: return .incompatible("This is a draft model that speeds up a bigger model; it is not a model on its own.")
         case .component: return .incompatible("This file is used alongside a model (engram table or vision projector), not a model on its own.")
+        case .threeD: return .incompatible("This makes 3D objects; it runs in its own app (see Engines).")
         }
     }
 }

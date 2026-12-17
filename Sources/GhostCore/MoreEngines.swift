@@ -5,11 +5,12 @@ public enum Exec {
     public struct Result: Sendable { public var code: Int32; public var output: String }
 
     public static func run(_ executable: String, _ arguments: [String], timeout: Double = 120,
-                           environment: [String: String] = [:]) async throws -> Result {
+                           environment: [String: String] = [:], cwd: String? = nil) async throws -> Result {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = arguments
+            if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
             p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
             p.standardInput = FileHandle.nullDevice
             let out = Pipe()

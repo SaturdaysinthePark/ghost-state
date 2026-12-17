@@ -125,6 +125,11 @@ public struct GhostClient: Sendable {
     public func cancel(jobID: String) async throws {
         _ = try await call("/jobs/\(jobID)/cancel", method: "POST", as: JSONValue.self)
     }
+    /// Downloads named files of a repository (an app recipe's checkpoint) through the same queue.
+    public func hubDownload(repo: String, files: [String], startWhenDone: Bool = false) async throws -> JobRecord {
+        try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "files": .array(files.map { .string($0) }),
+                                                              "start_when_done": .bool(startWhenDone)], timeout: 60, as: JobRecord.self)
+    }
     public func pauseDownload(_ id: String) async throws {
         _ = try await call("/downloads/\(id)/pause", method: "POST", as: JSONValue.self)
     }
