@@ -517,8 +517,13 @@ public actor GhostService {
             guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
-            do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, base: hubBase)]) }
+            do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1", base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
+        case ("GET", ["hub", "model"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            do { return .json(try await Hub.model(repo: repo, base: hubBase)) }
+            catch HubError.http(404, _) { return .error(404, "Hugging Face has no model \(repo)") }
+            catch { return .error(502, "Could not read \(repo): \(error.localizedDescription)") }
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(["variants": try await hubVariants(repo: repo)]) }

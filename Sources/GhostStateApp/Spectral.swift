@@ -364,14 +364,17 @@ struct LegendItem: View {
 
 // MARK: dropdowns
 
-/// A pop-up choice that opens wherever it is clicked (the system pop-up in some layouts only
-/// responds on its arrow). Shows the current choice and a chevron; the menu ticks the current one.
+/// A pop-up choice that opens wherever it is clicked: one plain button (so its whole surface takes
+/// the click) showing the current choice, opening a list in a popover. The system pop-up, and a
+/// SwiftUI Menu with a custom label, only respond on their text and arrow in some layouts.
 struct Dropdown<T: Hashable>: View {
     struct Option { var value: T; var title: String; var dividerAfter = false }
     let options: [Option]
     @Binding var selection: T
     var placeholder = "Choose…"
     var compact = false
+    @State private var open = false
+    @State private var hovering = false
 
     init(_ options: [Option], selection: Binding<T>, placeholder: String = "Choose…", compact: Bool = false) {
         self.options = options; _selection = selection; self.placeholder = placeholder; self.compact = compact
@@ -383,14 +386,7 @@ struct Dropdown<T: Hashable>: View {
 
     var body: some View {
         let current = options.first { $0.value == selection }?.title
-        Menu {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, o in
-                Button { selection = o.value } label: {
-                    if o.value == selection { Label(o.title, systemImage: "checkmark") } else { Text(o.title) }
-                }
-                if o.dividerAfter { Divider() }
-            }
-        } label: {
+        Button { open.toggle() } label: {
             HStack(spacing: 8) {
                 Text(current ?? placeholder).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(current == nil ? Spectral.inkTertiary : Spectral.ink)
@@ -398,15 +394,53 @@ struct Dropdown<T: Hashable>: View {
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Spectral.inkSecondary)
             }
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).fill(Spectral.inset))
+            .frame(maxWidth: compact ? nil : .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous)
+                .fill(hovering ? Spectral.hairline : Spectral.inset))
             .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).strokeBorder(Spectral.hairline))
             .contentShape(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .onHover { hovering = $0 }
         .fixedSize(horizontal: compact, vertical: true)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, o in
+                        DropdownRow(title: o.title, chosen: o.value == selection) { selection = o.value; open = false }
+                        if o.dividerAfter { Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.vertical, 3) }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(minWidth: 220, maxWidth: 460, maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: options.count < 12)
+        }
         .accessibilityValue(current ?? placeholder)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct DropdownRow: View {
+    let title: String
+    let chosen: Bool
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").font(.caption.weight(.bold)).opacity(chosen ? 1 : 0).frame(width: 14)
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(hovering ? Color.white : Spectral.ink)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Spectral.cobalt : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 

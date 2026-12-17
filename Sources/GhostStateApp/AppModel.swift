@@ -339,9 +339,14 @@ final class AppModel {
 
     // MARK: Hugging Face
 
-    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30) async -> [HubModel] {
+    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false) async -> [HubModel] {
         guard let client else { return [] }
-        do { return try await client.hubSearch(q, sort: sort, limit: limit) } catch { report(error); return [] }
+        do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat) } catch { report(error); return [] }
+    }
+    /// One repository's facts, for a pasted link; nil (and an alert) when Hugging Face has no such model.
+    func hubModel(_ repo: String) async -> HubModel? {
+        guard let client else { return nil }
+        do { return try await client.hubModel(repo: repo) } catch { report(error); return nil }
     }
     func hubReadme(_ repo: String) async -> String {
         guard let client else { return "" }

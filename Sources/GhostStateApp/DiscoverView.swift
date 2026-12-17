@@ -9,6 +9,8 @@ struct DiscoverView: View {
     @State private var query = ""
     @State private var sort: HubSort = .downloads
     @State private var results: [HubModel] = []
+    /// Repositories in other formats, shown apart (Ghost State cannot run them) so a search never just comes up empty.
+    @State private var others: [HubModel] = []
     @State private var trending: [HubModel] = []
     @State private var searching = false
     @State private var selected: String?
@@ -59,7 +61,7 @@ struct DiscoverView: View {
             .frame(width: 400)
             Divider()
             Group {
-                if let repo = selected, let model = (results + trending).first(where: { $0.id == repo }) {
+                if let repo = selected, let model = (results + others + trending).first(where: { $0.id == repo }) {
                     ModelCard(model: model).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
@@ -79,12 +81,12 @@ struct DiscoverView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search Hugging Face (e.g. qwen3 coder)", text: $query)
+            TextField("Search, or paste a Hugging Face link", text: $query)
                 .textFieldStyle(.plain)
                 .onSubmit { Task { await search() } }
             if searching { ProgressView().controlSize(.small) }
             if !query.isEmpty {
-                Button { query = ""; results = [] } label: { Image(systemName: "xmark.circle.fill") }
+                Button { query = ""; results = []; others = [] } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear the search")
             }
             Menu {
@@ -132,16 +134,21 @@ struct DiscoverView: View {
                 section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
             } else {
                 ForEach(shown) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+                if !others.isEmpty {
+                    Section("Other formats · Ghost State can't run these") {
+                        ForEach(others) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+                    }
+                }
             }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .overlay {
-            if shown.isEmpty && !searching {
+            if shown.isEmpty && others.isEmpty && !searching {
                 EmptyState(title: isBrowsing ? "Loading what's popular" : "Nothing matches",
                            systemImage: "sparkle.magnifyingglass",
                            message: isBrowsing ? "Ghost State lists GGUF models that are trending on Hugging Face and fit this Mac."
-                                               : "Try fewer filters\(fitsOnly ? ", or turn off Fits my Mac" : "").")
+                                               : "Try fewer filters\(fitsOnly ? ", or turn off Fits my Mac" : ""), or paste the model's Hugging Face link.")
             }
         }
     }
@@ -177,12 +184,27 @@ struct DiscoverView: View {
     }
 
     private func search() async {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { results = []; return }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { results = []; others = []; return }
         searching = true
+        defer { searching = false }
+        // A pasted link (or owner/name): open that repository, whatever its format.
+        if let repo = HubModel.repo(fromInput: q) {
+            if let m = await app.hubModel(repo) {
+                if m.runnable == .gguf { results = [m]; others = [] } else { results = []; others = [m] }
+                selected = m.id
+                return
+            }
+        }
         results = await app.hubSearch(q, sort: sort, limit: 50)
-        searching = false
-        selected = shown.first?.id ?? results.first?.id
+        // Few runnable results: also show what exists in other formats, marked as such.
+        if results.filter(passes).count < 5 {
+            let ids = Set(results.map(\.id))
+            others = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { $0.runnable != .gguf && !ids.contains($0.id) }
+        } else {
+            others = []
+        }
+        selected = shown.first?.id ?? results.first?.id ?? others.first?.id
     }
 
     static func count(_ n: Int) -> String {
@@ -241,7 +263,9 @@ struct ResultRow: View {
                 if let b = f.billions { Text(Self.params(b, active: f.activeBillions)) }
                 ForEach(f.capabilities.filter { $0 != .tools }, id: \.self) { Image(systemName: $0.symbol).help($0.title) }
                 if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
-                if f.likelyFits(memoryBytes: memoryBytes) == false {
+                if model.runnable != .gguf {
+                    Text(model.runnable == .mlx ? "MLX" : "Can't run here").foregroundStyle(Spectral.inkTertiary)
+                } else if f.likelyFits(memoryBytes: memoryBytes) == false {
                     Text("Too big").foregroundStyle(Spectral.danger)
                 }
             }
@@ -278,7 +302,9 @@ struct ModelCard: View {
                     Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if loading && choices.isEmpty {
+                if model.runnable != .gguf {
+                    cannotRun
+                } else if loading && choices.isEmpty {
                     HStack { ProgressView().controlSize(.small); Text("Listing downloads…").foregroundStyle(.secondary) }
                 } else if choices.isEmpty {
                     Text("No GGUF files in this repository.").foregroundStyle(.secondary)
@@ -292,14 +318,38 @@ struct ModelCard: View {
             .padding(20)
         }
         .task {
-            async let c = app.hubChoices(model.id)
             async let s = app.hubReadme(model.id)
-            choices = await c
+            if model.runnable == .gguf { choices = await app.hubChoices(model.id) }
             loading = false
             index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0
             summary = await s
         }
         .onChange(of: app.runningJobs.count) { Task { choices = await app.hubChoices(model.id) } }
+    }
+
+    /// For a repository in a format nothing here runs: why, and what to do instead.
+    private var cannotRun: some View {
+        let name = model.id.split(separator: "/").last.map(String.init) ?? model.id
+        return VStack(alignment: .leading, spacing: 10) {
+            switch model.runnable {
+            case .mlx:
+                Label("Runs on the MLX engine, but Ghost State downloads only GGUF so far", systemImage: "info.circle")
+                    .font(.callout.weight(.semibold))
+                Text("Download it with LM Studio or `hf download \(model.id)`; Ghost State then finds it and runs it on MLX. Or look for a GGUF version.")
+                    .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            case .no(let why):
+                Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+                Text(why).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            case .gguf:
+                EmptyView()
+            }
+            if let url = URL(string: "https://huggingface.co/\(model.id)") {
+                Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square") }.font(.callout)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
     }
 
     private var header: some View {

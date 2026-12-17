@@ -17,6 +17,7 @@ struct GhostStateApp: App {
                 .onAppear { app.start() }
         }
         .defaultSize(width: 1180, height: 760)
+        .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
@@ -111,6 +112,11 @@ struct MainView: View {
             case .activity: ActivityView()
             }
         }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { HeaderQuickStart() }
+        }
+        // The header sits on the page itself: no separate toolbar strip to fall out of line with the sidebar.
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .onChange(of: app.linkScreen) { if let s = app.linkScreen { section = s; app.linkScreen = nil } }
         .confirmationDialog("Start \(app.startRequest?.name ?? "")?",
                             isPresented: Binding(get: { app.startRequest != nil }, set: { if !$0 { app.startRequest = nil } })) {

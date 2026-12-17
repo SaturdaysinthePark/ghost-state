@@ -11,8 +11,59 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var gated: Bool?
     public var lastModified: Date?
     public var trendingScore: Double?
+    /// The library the repository is for ("transformers", "mlx", "ml-flito"…).
+    public var libraryName: String?
 
-    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore }
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name" }
+
+    /// What Ghost State can do with this repository.
+    public enum Runnable: Equatable, Sendable {
+        /// GGUF files: downloadable here, runs on llama.cpp and friends.
+        case gguf
+        /// An MLX language model: runs on the MLX engine, but Ghost State downloads only GGUF so far.
+        case mlx
+        /// Nothing here runs it; the reason in plain words.
+        case no(String)
+    }
+
+    public var runnable: Runnable {
+        let t = Set((tags ?? []).map { $0.lowercased() })
+        if t.contains("gguf") || libraryName == "gguf" { return .gguf }
+        let task = pipelineTag ?? ""
+        let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
+        if (libraryName == "mlx" || t.contains("mlx")) && (textTasks.contains(task) || task.isEmpty) { return .mlx }
+        let what = Self.taskName(task)
+        let lib = libraryName.map { " for the \($0) library" } ?? ""
+        let engines = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, and image models through ComfyUI."
+        if task.isEmpty { return .no("This repository has no GGUF or MLX language model\(lib). \(engines)") }
+        return .no("This is \(what)\(lib). \(engines)")
+    }
+
+    /// "image-to-3d" → "an image-to-3D model".
+    static func taskName(_ tag: String) -> String {
+        let words = tag.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: " 3d", with: " 3D")
+        let first = words.first.map { "aeiou".contains($0) ? "an" : "a" } ?? "a"
+        return "\(first) \(words) model"
+    }
+
+    /// The repository a pasted link or "owner/name" points to: huggingface.co/owner/name (any page
+    /// of it), hf.co/owner/name, or owner/name itself. Datasets and Spaces are not models: nil.
+    public static func repo(fromInput raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.contains(" ") else { return nil }
+        for prefix in ["https://", "http://", "www."] where s.lowercased().hasPrefix(prefix) { s.removeFirst(prefix.count) }
+        let lower = s.lowercased()
+        var path: Substring
+        if lower.hasPrefix("huggingface.co/") { path = s.dropFirst("huggingface.co/".count) }
+        else if lower.hasPrefix("hf.co/") { path = s.dropFirst("hf.co/".count) }
+        else if s.split(separator: "/").count == 2, !s.contains(".co") { path = Substring(s) }
+        else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 2, !["datasets", "spaces", "docs", "blog", "models", "papers"].contains(parts[0].lowercased()) else { return nil }
+        let repo = parts[0] + "/" + (parts[1].split(separator: "?").first.map(String.init) ?? parts[1])
+        let ok = repo.split(separator: "/").allSatisfy { p in !p.isEmpty && p.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) } }
+        return ok ? repo : nil
+    }
 
     /// What can be told from the name and tags (size, capabilities, publisher).
     public var facts: HubFacts { HubFacts(model: self) }
@@ -35,6 +86,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
             lastModified = try? c.decodeIfPresent(Date.self, forKey: .lastModified)
         }
         trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
+        libraryName = try? c.decodeIfPresent(String.self, forKey: .libraryName)
         // "gated" is false, or a string such as "auto" / "manual".
         if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
         else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }
@@ -104,15 +156,22 @@ public enum Hub {
 
     /// GGUF model repositories matching `query`, most downloaded first.
     /// An empty query lists all GGUF repositories in that order (used for Discover's starting rows).
-    public static func search(_ query: String, sort: HubSort = .downloads, limit: Int = 25, base: URL = defaultBase) async throws -> [HubModel] {
+    /// With `anyFormat`, every repository (to show what exists even when nothing here can run it).
+    public static func search(_ query: String, sort: HubSort = .downloads, limit: Int = 25, anyFormat: Bool = false,
+                              base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [.init(name: "filter", value: "gguf"), .init(name: "sort", value: sort.apiValue),
-                        .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
+        c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
+        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: "gguf"), at: 0) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
-        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore"] {
+        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name"] {
             c.queryItems!.append(.init(name: "expand[]", value: field))
         }
         return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))
+    }
+
+    /// One repository's facts, whatever its format (for a pasted link).
+    public static func model(repo: String, base: URL = defaultBase) async throws -> HubModel {
+        try JSONDecoder().decode(HubModel.self, from: try await get(base.appendingPathComponent("api/models/\(repo)")))
     }
 
     private struct TreeEntry: Decodable {

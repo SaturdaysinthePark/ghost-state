@@ -47,6 +47,21 @@ func makeWave4Checks() -> [Check] { [
 ] }
 
 func makeLinkChecks() -> [Check] { [
+    ("discover: pasted links and owner/name open a repository; other formats say why they can't run", {
+        expectEqual(HubModel.repo(fromInput: "https://huggingface.co/apple/FLiTo"), "apple/FLiTo")
+        expectEqual(HubModel.repo(fromInput: "  huggingface.co/unsloth/Qwen3-0.6B-GGUF/tree/main  "), "unsloth/Qwen3-0.6B-GGUF")
+        expectEqual(HubModel.repo(fromInput: "https://hf.co/Qwen/Qwen3-8B?library=gguf"), "Qwen/Qwen3-8B")
+        expectEqual(HubModel.repo(fromInput: "apple/FLiTo"), "apple/FLiTo")
+        expectEqual(HubModel.repo(fromInput: "https://huggingface.co/datasets/allenai/objaverse"), nil)
+        expectEqual(HubModel.repo(fromInput: "qwen3 coder"), nil)
+        expectEqual(HubModel.repo(fromInput: "https://example.com/a/b"), nil)
+        var flito = HubModel(id: "apple/FLiTo", pipelineTag: "image-to-3d", tags: ["ml-flito", "mlx", "3d"]); flito.libraryName = "ml-flito"
+        guard case .no(let why) = flito.runnable else { expect(false, "FLiTo should not be runnable"); return }
+        expect(why.hasPrefix("This is an image to 3D model for the ml-flito library."), why)
+        var mlx = HubModel(id: "mlx-community/Qwen3-8B-4bit", pipelineTag: "text-generation", tags: ["mlx"]); mlx.libraryName = "mlx"
+        expectEqual(mlx.runnable, .mlx)
+        expectEqual(HubModel(id: "x/y-GGUF", tags: ["gguf"]).runnable, .gguf)
+    }),
     ("engine choice: saved, else fastest measured, else Splash, else the first", {
         let m = ModelRecord(id: "m", name: "M", path: "/m.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local,
                             engines: ["llamacpp", "splash"], notes: "", kind: .text)

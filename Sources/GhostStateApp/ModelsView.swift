@@ -193,71 +193,114 @@ struct ModelInspector: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 8) {
-                    KindBadge(kind: model.kind)
-                    Text(model.name).font(.title3.weight(.semibold)).textSelection(.enabled)
-                    Text([model.parameters, model.quant, Fmt.bytes(model.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .foregroundStyle(.secondary)
-                }
-
+            VStack(alignment: .leading, spacing: 20) {
+                header
                 if !model.engines.isEmpty { startSection }
                 else if model.enginesAfterJoining.isEmpty {
-                    Label(whyNotRunnable, systemImage: "info.circle")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Label(whyNotRunnable, systemImage: "info.circle").font(.callout).foregroundStyle(Spectral.inkSecondary)
                 }
                 if !model.enginesAfterJoining.isEmpty { joinSection }
-                if !model.companions.isEmpty { companionsSection }
-
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    row("Format", model.format.rawValue.uppercased())
-                    if !model.architecture.isEmpty { row("Architecture", model.architecture) }
-                    if let c = model.contextLength { row("Context", "\(Fmt.tokens(c)) tokens") }
-                    row("Source", model.sourceKind == .huggingface ? "Hugging Face cache"
-                        : model.sourceKind == .lmstudio ? "LM Studio" : "Local folder")
-                    if model.kind == .text {
-                        row("Last used", app.lastUsed(model).map { $0.formatted(.relative(presentation: .named)) } ?? "Not through the router yet")
-                    }
-                }
-                .font(.callout)
-
-                let sibs = model.siblings(in: app.models)
-                if !sibs.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Other copies").font(.headline)
-                        ForEach(sibs) { s in
-                            Text("\(s.name) · \(s.quant.isEmpty ? s.format.rawValue : s.quant) · \(Fmt.bytes(s.sizeBytes))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text("Keeping one copy frees \(Fmt.bytes(sibs.reduce(0) { $0 + $1.sizeBytes })) if you don’t need the others.")
-                            .font(.caption).foregroundStyle(.tertiary)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Location").font(.headline)
-                    Text(model.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    HStack {
-                        Button("Show in Finder") { app.reveal(model.path) }
-                        if model.source.hasPrefix("https://"), let url = URL(string: model.source) {
-                            Link("Model page", destination: url)
-                        }
-                    }
-                    .controlSize(.small)
-                }
-
-                if app.isRunning(model) {
-                    Button("Move to Trash…", role: .destructive, action: onTrash).disabled(true).help("Stop the model first")
-                } else {
-                    HoldToConfirmButton(title: "Hold to Move to Trash") { app.trash(model) }
-                    Text("Press and hold. You can put it back from the Trash until you empty it.")
-                        .font(.caption).foregroundStyle(.tertiary)
-                }
+                details
+                copies
+                file
             }
             .padding(16)
         }
         .onAppear(perform: reset)
         .onChange(of: model.id) { reset() }
+    }
+
+    // MARK: sections
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            KindBadge(kind: model.kind)
+            Text(model.name).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            FlowRow(spacing: 6) {
+                ForEach([model.parameters, model.quant, Fmt.bytes(model.sizeBytes)].filter { !$0.isEmpty }, id: \.self) { t in
+                    Text(t).font(.caption.weight(.medium).monospaced()).foregroundStyle(Spectral.inkSecondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(Spectral.inset))
+                        .overlay(Capsule().strokeBorder(Spectral.hairline))
+                }
+            }
+        }
+    }
+
+    private func sectionTitle(_ t: String) -> some View {
+        Text(t).font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary).textCase(.uppercase)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("Details")
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
+                row("Format", model.format.rawValue.uppercased())
+                if !model.architecture.isEmpty { row("Architecture", model.architecture) }
+                if let c = model.contextLength { row("Longest context", "\(Fmt.tokens(c)) tokens") }
+                row("Found in", model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
+                if model.kind == .text {
+                    row("Last used", app.lastUsed(model).map { $0.formatted(.relative(presentation: .named)) } ?? "Not by a tool yet")
+                }
+                if !model.companions.isEmpty {
+                    GridRow(alignment: .firstTextBaseline) {
+                        Text("Used with").foregroundStyle(Spectral.inkSecondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let e = model.companions.engram { companion((e as NSString).lastPathComponent, "puzzlepiece", "Engram table, added automatically") }
+                            if let v = model.companions.visionProjector { companion((v as NSString).lastPathComponent, "eye", "Vision projector") }
+                            ForEach(model.companions.draftIDs.compactMap(app.model(id:))) { d in companion(d.name, "hare", "Draft model that can speed this one up") }
+                        }
+                    }
+                }
+            }
+            .font(.callout)
+        }
+    }
+
+    private func companion(_ name: String, _ symbol: String, _ help: String) -> some View {
+        Label(name, systemImage: symbol).lineLimit(1).truncationMode(.middle).help(help)
+    }
+
+    @ViewBuilder private var copies: some View {
+        let sibs = model.siblings(in: app.models)
+        if !sibs.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionTitle("Other copies")
+                ForEach(sibs) { s in
+                    HStack {
+                        Text(s.name).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(Fmt.bytes(s.sizeBytes)).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+                    }
+                    .font(.callout)
+                }
+                Text("Keeping just one frees \(Fmt.bytes(sibs.reduce(0) { $0 + $1.sizeBytes })).")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
+            }
+        }
+    }
+
+    private var file: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("File")
+            HStack(spacing: 8) {
+                Text(model.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    .font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(model.path)
+                Spacer(minLength: 4)
+                Button { app.reveal(model.path) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Show in Finder")
+                CopyButton(text: model.path)
+                if model.source.hasPrefix("https://"), let url = URL(string: model.source) {
+                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }.help("Open the model's page")
+                }
+            }
+            if app.isRunning(model) {
+                Text("Stop the model to move it to the Trash.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            } else {
+                HoldToConfirmButton(title: "Hold to Move to Trash") { app.trash(model) }.frame(maxWidth: .infinity)
+                Text("You can put it back from the Trash until you empty it.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            }
+        }
     }
 
     private var whyNotRunnable: String {
@@ -271,74 +314,100 @@ struct ModelInspector: View {
     }
 
     private var startSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LabeledDropdown("Engine", model.engines.map { ($0, app.engineName($0)) }, selection: $engineID)
-            LabeledDropdown("Context", [4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
-                .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
-            if model.companions.visionProjector != nil {
-                Toggle("Image input (vision)", isOn: $vision)
-                    .help("Loads the vision projector so the model can read images. Uses a little more memory.")
-            }
-            let drafts = usableDrafts
-            if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
-                LabeledDropdown("Speed-up draft",
-                                [("", app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in (\(app.engineName(engineID)) picks)" : "None")]
+        VStack(alignment: .leading, spacing: 14) {
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                settingRow("Engine") { Dropdown(model.engines.map { ($0, app.engineName($0)) }, selection: $engineID) }
+                settingRow("Context") {
+                    Dropdown([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
+                        .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
+                }
+                let drafts = usableDrafts
+                if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
+                    settingRow("Draft") {
+                        Dropdown([("", app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in" : "None")]
                                     + drafts.map { ($0.id, "\($0.name) · \(Fmt.bytes($0.sizeBytes))") }, selection: $draftID)
-                .help("A small draft model of the same family predicts tokens that the big model then checks: same answers, often much faster.")
-            }
-            if engineID == "splash" {
-                HStack {
-                    Text("Memory limit")
-                    Slider(value: $memoryLimit, in: 0...app.totalMemoryGB, step: 1)
-                    Text(memoryLimit == 0 ? "Auto" : "\(Int(memoryLimit)) GB").monospacedDigit().frame(width: 50, alignment: .trailing)
+                            .help("A small model of the same family drafts tokens that the big one checks: same answers, often much faster.")
+                    }
+                }
+                if engineID == "splash" {
+                    settingRow("Memory cap") {
+                        HStack {
+                            Slider(value: $memoryLimit, in: 0...app.totalMemoryGB, step: 1)
+                            Text(memoryLimit == 0 ? "Auto" : "\(Int(memoryLimit)) GB").monospacedDigit().frame(width: 44, alignment: .trailing)
+                        }
+                        .help("Splash streams the weights from disk, so it can run in less memory than the model's size")
+                    }
+                }
+                if model.companions.visionProjector != nil {
+                    settingRow("Images") { Toggle("Read images (vision)", isOn: $vision).toggleStyle(.checkbox) }
                 }
             }
-            if !app.isRunning(model), let fit = app.fit(model, context: context, options: launchOptions) {
-                FitAdvice(fit: fit)
-            }
-            if model.kind == .text { toolsRow }
+            .font(.callout)
+
             if app.isRunning(model) {
-                Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Label("Running on \(app.engineName(app.engines.first { $0.run?.modelID == model.id }?.id ?? engineID))", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
             } else {
-                Button {
-                    app.requestStart(model, on: engineID, options: launchOptions)
-                } label: {
+                if let fit = app.fit(model, context: context, options: launchOptions) {
+                    FitMeter(fit: fit, totalBytes: Int64(app.totalMemoryGB * 1_073_741_824))
+                    if let need = app.shortfall(fit) { CompactQuitSuggestion(need: need) }
+                }
+                Button { app.requestStart(model, on: engineID, options: launchOptions) } label: {
                     Label("Start on \(app.engineName(engineID))", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(app.isBusy || engineID.isEmpty)
                 if let other = app.runningEngine, other.run?.modelID != model.id {
-                    Text("\(other.run?.modelName ?? other.name) will be stopped first to free memory.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Stops \(other.run?.modelName ?? other.name) first.").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
             }
+            if model.kind == .text {
+                Rectangle().fill(Spectral.hairline).frame(height: 1)
+                toolsRow
+            }
         }
-        .glassCard(cornerRadius: 14, padding: 12)
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 
-    /// What the router uses when a tool asks for this model: saved engine and context, or the defaults.
+    private func settingRow<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(Spectral.inkSecondary).gridColumnAlignment(.leading)
+            content()
+        }
+    }
+
+    /// What the router uses when a tool asks for this model: one line, and a button to save the
+    /// settings above for tools (or go back to the defaults).
     private var toolsRow: some View {
         let savedEngine = app.router.routerEngines?[model.id], savedContext = app.router.routerModelContext?[model.id]
         let saved = savedEngine != nil || savedContext != nil
         let effectiveEngine = app.preferredEngine(model) ?? ""
         let effectiveContext = savedContext ?? app.router.routerContextTokens ?? 32768
         let matches = effectiveEngine == engineID && effectiveContext == context
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("When a tool asks for this model, Ghost State starts it on \(app.engineName(effectiveEngine)) with \(Fmt.tokens(effectiveContext)) tokens\(saved ? "" : " (the defaults)").")
-                .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button(matches ? "Tools use these settings" : "Use These Settings for Tools") {
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "point.3.filled.connected.trianglepath.dotted").foregroundStyle(Spectral.inkTertiary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("For tools").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+                Text("\(app.engineName(effectiveEngine)) · \(Fmt.tokens(effectiveContext)) tokens\(saved ? "" : " (defaults)")")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
+            }
+            Spacer()
+            if matches {
+                Label("Same as above", systemImage: "checkmark").font(.caption).foregroundStyle(Spectral.ok).labelStyle(.titleAndIcon)
+            } else {
+                Button("Use Above") {
                     var s = GhostSettings(); s.routerEngines = [model.id: engineID]; s.routerModelContext = [model.id: context]; app.updateRouter(s)
                 }
-                .disabled(matches)
-                if saved {
-                    Button("Back to Defaults") {
-                        var s = GhostSettings(); s.routerEngines = [model.id: ""]; s.routerModelContext = [model.id: 0]; app.updateRouter(s)
-                    }
-                }
+                .controlSize(.small)
+                .help("When a tool asks for this model, start it with the engine and context chosen above")
             }
-            .controlSize(.small)
+            if saved {
+                Button { var s = GhostSettings(); s.routerEngines = [model.id: ""]; s.routerModelContext = [model.id: 0]; app.updateRouter(s) } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .buttonStyle(.borderless).help("Back to the defaults for tools")
+            }
         }
     }
 
@@ -376,27 +445,10 @@ struct ModelInspector: View {
         .glassCard(cornerRadius: 14, padding: 12)
     }
 
-    private var companionsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Used with this model").font(.headline)
-            if let e = model.companions.engram {
-                Label((e as NSString).lastPathComponent, systemImage: "puzzlepiece").help("Engram table, added automatically")
-            }
-            if let v = model.companions.visionProjector {
-                Label((v as NSString).lastPathComponent, systemImage: "eye").help("Vision projector")
-            }
-            ForEach(model.companions.draftIDs.compactMap(app.model(id:))) { d in
-                Label(d.name, systemImage: "hare").help("Draft model that can speed this model up")
-            }
-        }
-        .font(.caption)
-        .lineLimit(1).truncationMode(.middle)
-    }
-
     private func row(_ k: String, _ v: String) -> some View {
         GridRow {
-            Text(k).foregroundStyle(.secondary)
-            Text(v).textSelection(.enabled)
+            Text(k).foregroundStyle(Spectral.inkSecondary)
+            Text(v).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
         }
     }
 
@@ -513,5 +565,79 @@ struct UnusedSheet: View {
         }
         .padding(24)
         .frame(width: 680, height: 520)
+    }
+}
+
+/// Memory for a start, in one line and one bar: what it needs against what is free, coloured by
+/// whether it fits. The full explanation is in the tooltip.
+struct FitMeter: View {
+    let fit: FitEstimate
+    let totalBytes: Int64
+
+    var body: some View {
+        let color: Color = fit.verdict == .fits ? Spectral.ok : fit.verdict == .tight ? Spectral.amber : Spectral.danger
+        let gib = { (b: Int64) in Fmt.gibibytes(UInt64(max(0, b))) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: fit.verdict == .fits ? "checkmark.circle.fill" : fit.verdict == .tight ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(color)
+                Text(verdict).font(.callout.weight(.semibold)).foregroundStyle(color)
+                Spacer()
+                Text("\(gib(fit.totalBytes)) of \(gib(fit.budgetBytes)) free").font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
+            }
+            // Free memory as the floor; what the model needs drawn over it.
+            HalftoneBar(segments: [.init(fraction: Double(min(fit.totalBytes, fit.budgetBytes)) / Double(max(totalBytes, 1)), color: color),
+                                   .init(fraction: Double(max(0, fit.totalBytes - fit.budgetBytes)) / Double(max(totalBytes, 1)), color: Spectral.danger)],
+                        height: 8)
+            Text("Model \(gib(fit.weightsBytes)) · context \(gib(fit.contextBytes)) · working \(gib(fit.overheadBytes))")
+                .font(.caption2).foregroundStyle(Spectral.inkTertiary)
+        }
+        .help(fit.message)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var verdict: String {
+        let short = Fmt.gibibytes(UInt64(max(0, fit.totalBytes - fit.budgetBytes)))
+        switch fit.verdict {
+        case .fits: return "Fits"
+        case .tight: return "Tight: other apps get squeezed"
+        case .tooBig: return fit.totalBytes > fit.budgetBytes ? "Short by \(short)" : "Too big for this Mac"
+        }
+    }
+}
+
+/// The quit suggestion folded to one line, opening to the list of apps.
+struct CompactQuitSuggestion: View {
+    @Environment(AppModel.self) private var app
+    let need: UInt64
+    @State private var open = false
+
+    var body: some View {
+        let apps = app.quitSuggestions(need: need)
+        let frees = apps.reduce(UInt64(0)) { $0 + app.reclaimable($1) }
+        if !apps.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Button { withAnimation(Spectral.quick) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lightbulb").foregroundStyle(Spectral.amber)
+                        Text(frees >= need ? "Quit \(apps.count) idle app\(apps.count == 1 ? "" : "s") to make room"
+                                           : "Quitting \(apps.count) idle app\(apps.count == 1 ? "" : "s") frees \(Fmt.gibibytes(frees))")
+                            .foregroundStyle(Spectral.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                    .font(.callout)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if open {
+                    ForEach(apps) { a in AppRow(usage: a, compact: true) }
+                    if apps.count > 1 { Button("Quit All \(apps.count)") { apps.forEach(app.quit) }.controlSize(.small) }
+                }
+            }
+            .padding(10)
+            .background(Spectral.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        }
     }
 }
