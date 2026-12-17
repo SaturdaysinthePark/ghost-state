@@ -272,24 +272,18 @@ struct ModelInspector: View {
 
     private var startSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("Engine", selection: $engineID) {
-                ForEach(model.engines, id: \.self) { Text(app.engineName($0)).tag($0) }
-            }
-            Picker("Context", selection: $context) {
-                ForEach([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }, id: \.self) {
-                    Text("\(Fmt.tokens($0)) tokens").tag($0)
-                }
-            }
+            LabeledDropdown("Engine", model.engines.map { ($0, app.engineName($0)) }, selection: $engineID)
+            LabeledDropdown("Context", [4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
+                .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
             if model.companions.visionProjector != nil {
                 Toggle("Image input (vision)", isOn: $vision)
                     .help("Loads the vision projector so the model can read images. Uses a little more memory.")
             }
             let drafts = usableDrafts
             if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
-                Picker("Speed-up draft", selection: $draftID) {
-                    Text(app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in (\(app.engineName(engineID)) picks)" : "None").tag("")
-                    ForEach(drafts) { d in Text("\(d.name) · \(Fmt.bytes(d.sizeBytes))").tag(d.id) }
-                }
+                LabeledDropdown("Speed-up draft",
+                                [("", app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in (\(app.engineName(engineID)) picks)" : "None")]
+                                    + drafts.map { ($0.id, "\($0.name) · \(Fmt.bytes($0.sizeBytes))") }, selection: $draftID)
                 .help("A small draft model of the same family predicts tokens that the big model then checks: same answers, often much faster.")
             }
             if engineID == "splash" {

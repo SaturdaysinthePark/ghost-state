@@ -109,19 +109,14 @@ struct DiscoverView: View {
         FlowRow(spacing: 6) {
             Chip(title: "Fits my Mac", systemImage: "checkmark.seal", on: fitsOnly) { fitsOnly.toggle() }
                 .help("Hide models whose usual download would not fit in this Mac's memory")
-            Picker("Size", selection: $size) { ForEach(SizeFilter.allCases) { Text($0.rawValue).tag($0) } }
-                .pickerStyle(.menu).labelsHidden().fixedSize()
+            Dropdown(SizeFilter.allCases.map { ($0, $0.rawValue) }, selection: $size, compact: true)
             ForEach([HubFacts.Capability.coding, .vision, .reasoning], id: \.self) { c in
                 Chip(title: c.title, systemImage: c.symbol, on: capabilities.contains(c)) {
                     if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
                 }
             }
             if publishers.count > 1 {
-                Picker("Publisher", selection: $publisher) {
-                    Text("Any publisher").tag("")
-                    ForEach(publishers, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.menu).labelsHidden().fixedSize()
+                Dropdown([("", "Any publisher")] + publishers.map { ($0, $0) }, selection: $publisher, compact: true)
             }
         }
         .padding(12)

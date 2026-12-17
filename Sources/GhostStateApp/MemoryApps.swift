@@ -26,7 +26,9 @@ struct AppsMemoryCard: View {
                 HalftoneBar(segments: segments(cats))
                 FlowRow(spacing: 14) {
                     ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.gibibytes(b), color: Self.color(c)) }
-                    if let models = modelsBytes, models > 0 { LegendItem(name: "Models", value: Fmt.gibibytes(models), color: Spectral.lilac) }
+                    if let models = modelsBytes, models > 0 {
+                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.gibibytes(models), color: Spectral.lilac)
+                    }
                 }
                 VStack(spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, a in
@@ -56,16 +58,24 @@ struct AppsMemoryCard: View {
 
     private var modelsBytes: UInt64? { app.engines.compactMap(\.footprintBytes).reduce(0, +) }
 
+    /// Memory in use right now (what is not free).
+    private var inUse: Double { app.memory.map { Double($0.totalBytes) - Double($0.availableBytes) } ?? 0 }
+    /// A model's figure counts memory macOS has swapped out; when it is more than is in use, part is on disk.
+    private var modelsOnDisk: Bool { Double(modelsBytes ?? 0) > inUse * 0.9 }
+
     /// The bar is what is in use: each kind's share of the apps' total, scaled to memory in use.
     private func segments(_ cats: [(AppCategory, UInt64)]) -> [HalftoneBar.Segment] {
         guard let m = app.memory else { return [] }
         let total = Double(m.totalBytes)
+        // Everyone's figures (models' included) count memory macOS compressed or swapped to disk, so
+        // together they add up to more than is in use: share what is in use out in proportion.
+        let used = total - Double(m.availableBytes)
+        let wired = min(Double(m.wiredBytes), used)
         let models = Double(modelsBytes ?? 0)
-        let wired = Double(m.wiredBytes)
-        let appsInUse = max(0, total - Double(m.availableBytes) - wired - models)
-        let sum = Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
-        var out: [HalftoneBar.Segment] = [.init(fraction: models / total, color: Spectral.lilac)]
-        for (c, b) in cats where sum > 0 { out.append(.init(fraction: Double(b) / sum * appsInUse / total, color: Self.color(c))) }
+        let sum = models + Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
+        let scale = sum > 0 ? max(0, used - wired) / sum : 0
+        var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: Spectral.lilac)]
+        for (c, b) in cats { out.append(.init(fraction: Double(b) * scale / total, color: Self.color(c))) }
         out.append(.init(fraction: wired / total, color: Spectral.inkSecondary))
         return out
     }

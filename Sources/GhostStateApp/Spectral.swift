@@ -361,3 +361,69 @@ struct LegendItem: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+// MARK: dropdowns
+
+/// A pop-up choice that opens wherever it is clicked (the system pop-up in some layouts only
+/// responds on its arrow). Shows the current choice and a chevron; the menu ticks the current one.
+struct Dropdown<T: Hashable>: View {
+    struct Option { var value: T; var title: String; var dividerAfter = false }
+    let options: [Option]
+    @Binding var selection: T
+    var placeholder = "Choose…"
+    var compact = false
+
+    init(_ options: [Option], selection: Binding<T>, placeholder: String = "Choose…", compact: Bool = false) {
+        self.options = options; _selection = selection; self.placeholder = placeholder; self.compact = compact
+    }
+    /// Plain (value, title) pairs.
+    init(_ pairs: [(T, String)], selection: Binding<T>, placeholder: String = "Choose…", compact: Bool = false) {
+        self.init(pairs.map { Option(value: $0.0, title: $0.1) }, selection: selection, placeholder: placeholder, compact: compact)
+    }
+
+    var body: some View {
+        let current = options.first { $0.value == selection }?.title
+        Menu {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, o in
+                Button { selection = o.value } label: {
+                    if o.value == selection { Label(o.title, systemImage: "checkmark") } else { Text(o.title) }
+                }
+                if o.dividerAfter { Divider() }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Text(current ?? placeholder).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(current == nil ? Spectral.inkTertiary : Spectral.ink)
+                if !compact { Spacer(minLength: 4) }
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Spectral.inkSecondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).fill(Spectral.inset))
+            .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).strokeBorder(Spectral.hairline))
+            .contentShape(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: compact, vertical: true)
+        .accessibilityValue(current ?? placeholder)
+    }
+}
+
+/// A dropdown with its label on the left, as in a form.
+struct LabeledDropdown<T: Hashable>: View {
+    let title: String
+    let options: [Dropdown<T>.Option]
+    @Binding var selection: T
+    init(_ title: String, _ options: [(T, String)], selection: Binding<T>) {
+        self.title = title; self.options = options.map { .init(value: $0.0, title: $0.1) }; _selection = selection
+    }
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).foregroundStyle(Spectral.inkSecondary).fixedSize()
+            Dropdown(options, selection: $selection)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title)
+    }
+}

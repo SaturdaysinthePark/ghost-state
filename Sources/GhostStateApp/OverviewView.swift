@@ -27,7 +27,7 @@ struct OverviewView: View {
                     MemoryFlow()
                     AppsMemoryCard()
                     HStack(alignment: .top, spacing: 16) {
-                        MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
+                        MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory, modelRunning: app.runningEngine != nil)
                         LibraryCard()
                     }
                     HistoryChart()
@@ -84,6 +84,7 @@ struct ConnectionCard: View {
 struct MemoryCard: View {
     let memory: MemoryInfo
     let history: [Double]
+    var modelRunning = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -98,12 +99,12 @@ struct MemoryCard: View {
             }
             MemoryBar(memory: memory)
             FlowRow(spacing: 14) {
-                LegendItem(name: "Wired", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
+                // A running model's weights are held by the GPU, which macOS counts as wired.
+                LegendItem(name: modelRunning ? "Wired (incl. the model)" : "Wired", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
                 LegendItem(name: "Compressed", value: Fmt.bytes(memory.compressedBytes), color: Spectral.amber)
                 LegendItem(name: "Apps", value: Fmt.gb(appsGB), color: Spectral.cobalt)
-                LegendItem(name: "Swap", value: memory.swapTotalBytes == 0 ? "none" : "\(Fmt.gb(memory.swapUsedGB)) of \(Fmt.gb(memory.swapTotalGB))",
-                           color: memory.swapUsedGB > 2 ? Spectral.danger : Spectral.inkTertiary)
             }
+            SwapGauge(memory: memory)
             if history.count >= 3 {
                 VStack(alignment: .leading, spacing: 4) {
                     HalftoneSpark(values: history, maxValue: memory.totalGB, color: memory.pressure.color).frame(height: 56)
@@ -115,6 +116,38 @@ struct MemoryCard: View {
     }
     private var appsGB: Double {
         max(0, memory.totalGB - memory.availableGB - memory.wiredGB - Double(memory.compressedBytes) / 1_073_741_824)
+    }
+}
+
+/// Swap: memory macOS has moved to disk. Its own bar, because it is what makes a Mac feel slow:
+/// a little is normal, a lot means apps and the model wait on the disk.
+struct SwapGauge: View {
+    let memory: MemoryInfo
+    var body: some View {
+        let used = Double(memory.swapUsedBytes), total = Double(max(memory.swapTotalBytes, 1))
+        let gb = used / 1_073_741_824
+        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Swap").font(.callout.weight(.semibold))
+                Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                Spacer()
+                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.gb(memory.swapUsedGB)) of \(Fmt.gb(memory.swapTotalGB))")
+                    .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
+            }
+            if memory.swapTotalBytes > 0 {
+                HalftoneBar(segments: [.init(fraction: used / total, color: color)], height: 10)
+            }
+            if gb >= 2 {
+                Text(gb >= 8
+                     ? "A lot is on disk, so switching apps and the model's answers will be slow. Stopping the model, a shorter context, or quitting apps you are not using brings it back."
+                     : "Some memory is on disk. Fine for now; if the Mac feels slow, quit apps you are not using.")
+                    .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -185,11 +218,11 @@ struct RunningEngineCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(engine.run?.modelName ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1)
-                    Text(engine.name).foregroundStyle(.secondary)
+                    Text(engine.run?.modelName ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Label("On \(engine.name)", systemImage: "gearshape.2").foregroundStyle(Spectral.inkSecondary)
                 }
                 Spacer()
-                StatusPill(text: engine.status.label, color: engine.status.color,
+                StatusPill(text: engine.status == .running ? "Running on \(engine.name)" : engine.status.label, color: engine.status.color,
                            pulsing: engine.status == .starting || engine.status == .stopping)
             }
             if let web = engine.webURL, let url = URL(string: web) {
@@ -197,6 +230,10 @@ struct RunningEngineCard: View {
             } else if let run = engine.run {
                 let endpoint = "http://127.0.0.1:\(run.port)/v1"
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Engine").foregroundStyle(.secondary)
+                        Text(engine.name).fontWeight(.semibold)
+                    }
                     GridRow {
                         Text("API").foregroundStyle(.secondary)
                         HStack(spacing: 6) { Text(endpoint).monospaced().textSelection(.enabled); CopyButton(text: endpoint) }

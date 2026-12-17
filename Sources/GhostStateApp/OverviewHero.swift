@@ -44,7 +44,7 @@ struct LiveCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkle").foregroundStyle(Spectral.mint)
-                    Text("\(run.modelName) is live").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text("\(run.modelName) is live on \(engine.name)").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if generating, let t = engine.liveTokensPerSecond {
@@ -160,12 +160,9 @@ struct MemoryFlow: View {
             HStack {
                 Text("Where memory goes").font(.title3.weight(.semibold))
                 Spacer()
-                Picker("Preview", selection: $whatIf) {
-                    Text("Now").tag("")
-                    Divider()
-                    ForEach(app.textModels) { Text("If I start \($0.name)").tag($0.id) }
-                }
-                .pickerStyle(.menu).labelsHidden().frame(maxWidth: 280)
+                Dropdown([.init(value: "", title: "Now", dividerAfter: true)] + app.textModels.map { .init(value: $0.id, title: "If I start \($0.name)") },
+                         selection: $whatIf)
+                    .frame(maxWidth: 280)
                 if let p = app.memory?.pressure { StatusPill(text: "Pressure: \(p.label)", color: p.color) }
             }
             HStack(alignment: .top, spacing: 0) {

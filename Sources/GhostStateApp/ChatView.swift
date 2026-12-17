@@ -104,10 +104,8 @@ struct ChatView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Model", selection: $current.model) {
-                    ForEach(app.textModels) { Text($0.name).tag($0.name) }
-                }
-                .frame(maxWidth: 380)
+                Dropdown(app.textModels.map { ($0.name, $0.name) }, selection: $current.model, placeholder: "Choose a model")
+                    .frame(maxWidth: 380)
                 TextField("System prompt (optional)", text: $current.system).textFieldStyle(.roundedBorder)
             }
             .padding(12)
