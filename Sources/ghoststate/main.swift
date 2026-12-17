@@ -27,6 +27,7 @@ MODELS AND SYSTEM
   ghoststate models [--json] [--refresh]     Models Ghost State can see, and which engines run them
   ghoststate chat MODEL "message"            Ask a model through the router (starts it if needed)
   ghoststate connect [TOOL] [--model NAME]   Settings for Claude Code, OpenCode, Cline, Python, curl
+  ghoststate claude [MODEL] [-- ARGS]        Start one Claude Code session on a local model (nothing else changes)
   ghoststate idle [MINUTES|off]              Stop models after this long without requests
   ghoststate history [--hours N] [--json]    Memory, swap and speed over time
   ghoststate usage [--hours N] [--json]      Tokens generated through the router, by model and tool
@@ -414,6 +415,44 @@ case "connect":
         let snip = ConnectGuide.snippet(for: t, model: model, port: port, contextTokens: settings?.routerContextTokens ?? 32768)
         print("== \(t.title)\n\(snip.instructions)\n\n\(snip.text)\n")
     }
+
+case "claude":
+    // One Claude Code session on a local model: the settings go to that process only, never to the
+    // shell or ~/.claude/settings.json, so other sessions keep using the Claude account.
+    let split = args.firstIndex(of: "--")
+    let own = Array(args[1..<(split ?? args.count)]), extra = split.map { Array(args[($0 + 1)...]) } ?? []
+    let c = await client()
+    let settings = try? await c.settings()
+    let models: [ModelRecord] = ((try? await c.models()) ?? []).filter { $0.kind == .text && !$0.engines.isEmpty }
+    let running = (try? await c.state())?.engines.compactMap(\.run).first?.modelName
+    let model: String
+    if let want = own.first(where: { !$0.hasPrefix("-") }) {
+        let hits = models.filter { $0.name == want || $0.id == want || $0.name.localizedCaseInsensitiveContains(want) }
+        guard let m = hits.first(where: { $0.name == want }) ?? (hits.count == 1 ? hits.first : nil) else {
+            die(hits.isEmpty ? "no model matches \(want); see ghoststate models" : "\(want) matches several models: " + hits.map(\.name).joined(separator: ", "))
+        }
+        model = m.name
+    } else if let r = running {
+        model = r
+    } else {
+        die("which model? e.g. ghoststate claude \(models.first?.name ?? "MODEL")", code: 2)
+    }
+    guard let claude = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+        .map({ "\($0)/claude" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+        ?? ["\(NSHomeDirectory())/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        die("Claude Code (claude) is not installed or not on PATH")
+    }
+    var env = ProcessInfo.processInfo.environment
+    env["ANTHROPIC_API_KEY"] = nil   // an account key would take precedence over the local address
+    for (k, v) in ConnectGuide.claudeEnvironment(model: model, port: settings?.routerPort ?? ModelRouter.defaultPort,
+                                                 contextTokens: settings?.routerContextTokens ?? 32768) { env[k] = v }
+    FileHandle.standardError.write(Data("ghoststate: Claude Code on \(model) through Ghost State (this session only)\n".utf8))
+    let argv = [claude] + extra
+    let cArgs = argv.map { strdup($0) } + [nil]
+    let cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    execve(claude, cArgs, cEnv)
+    die("could not start \(claude): \(String(cString: strerror(errno)))")
 
 case "inspect":
     guard args.count >= 2 else { die("which file?", code: 2) }

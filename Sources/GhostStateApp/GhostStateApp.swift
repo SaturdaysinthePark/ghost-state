@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
                 Snapshotter.run(into: CommandLine.arguments[i + 1])
             }
+            if CommandLine.arguments.contains("--perf") { Snapshotter.perf() }
         }
     }
     /// The menu bar keeps working with the window closed, and models keep running.
@@ -122,7 +123,7 @@ struct MainView: View {
             Button("OK") { app.linkProblem = nil }
         } message: { Text(app.linkProblem ?? "") }
         .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
-        .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") { showWelcome = true } }
+        .onAppear { if !welcomed && !CommandLine.arguments.contains("--snapshot") && !CommandLine.arguments.contains("--perf") { showWelcome = true } }
         .alert("Something went wrong", isPresented: Binding(get: { app.alert != nil }, set: { if !$0 { app.alert = nil } })) {
             Button("OK") { app.alert = nil }
         } message: {

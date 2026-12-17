@@ -120,6 +120,9 @@ struct MemoryFlow: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var whatIf: String = ""
+    /// The flow moves for a moment after a figure changes, then holds still.
+    @State private var moving = true
+    @State private var settleTask: Task<Void, Never>?
 
     struct Stage { var title: String; var bytes: Double; var color: Color }
     /// Memory is counted in binary gigabytes, as macOS shows it (a 36 GB Mac has 36 here).
@@ -127,7 +130,8 @@ struct MemoryFlow: View {
 
     private var stages: (stages: [Stage], left: Double, note: String?) {
         guard let s = app.state else { return ([], 0, nil) }
-        let total = Double(s.system.totalBytes), free = Double(s.system.availableBytes)
+        let mem = app.memory ?? s.system
+        let total = Double(mem.totalBytes), free = Double(mem.availableBytes)
         let engine = app.runningEngine
         let footprint = Double(engine?.footprintBytes ?? 0)
         let weights = Double(engine?.weightsBytes ?? 0), working = max(0, footprint - weights)
@@ -162,7 +166,7 @@ struct MemoryFlow: View {
                     ForEach(app.textModels) { Text("If I start \($0.name)").tag($0.id) }
                 }
                 .pickerStyle(.menu).labelsHidden().frame(maxWidth: 280)
-                if let p = app.state?.system.pressure { StatusPill(text: "Pressure: \(p.label)", color: p.color) }
+                if let p = app.memory?.pressure { StatusPill(text: "Pressure: \(p.label)", color: p.color) }
             }
             HStack(alignment: .top, spacing: 0) {
                 ForEach(Array(st.stages.enumerated()), id: \.offset) { i, s in
@@ -174,10 +178,12 @@ struct MemoryFlow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { ctx in
-                Canvas { g, size in draw(g, size: size, st: st.stages, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate) }
-            }
+            FlowCanvas(remaining: FlowCanvas.remaining(st.stages, gib: gib), over: st.stages.count == 5 && st.stages[4].bytes < 0,
+                       moving: moving && !reduceMotion)
+                .equatable()
             .frame(height: 150)
+            .onHover { inside in if inside { stir() } }
+            .onChange(of: signature(st.stages), initial: true) { stir() }
             .accessibilityElement()
             .accessibilityLabel("Memory flow")
             .accessibilityValue(st.stages.map { "\($0.title) \(String(format: "%.1f", $0.bytes / gib)) gigabytes" }.joined(separator: ", "))
@@ -189,12 +195,46 @@ struct MemoryFlow: View {
         .spectralCard(padding: 20)
     }
 
+    /// The figures, rounded to a quarter gigabyte, so ordinary jitter in free memory does not wake it.
+    private func signature(_ st: [Stage]) -> [Int] { st.map { Int(($0.bytes / gib * 4).rounded()) } }
+
+    private func stir() {
+        moving = true
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { moving = false }
+        }
+    }
+
+}
+
+/// The flow itself. Its own view, compared by value, so the 2-second state updates redraw it only
+/// when a figure moves by a quarter gigabyte or more; and it animates only while `moving`.
+struct FlowCanvas: View, Equatable {
+    /// What is still available after each stage, in quarter gigabytes.
+    let remaining: [Double]
+    let over: Bool
+    let moving: Bool
+
+    static func remaining(_ st: [MemoryFlow.Stage], gib: Double) -> [Double] {
+        guard st.count == 5 else { return [] }
+        let total = st[0].bytes
+        let raw = [total, total - st[1].bytes, total - st[1].bytes - st[2].bytes, st[4].bytes, st[4].bytes]
+        return raw.map { ($0 / gib * 4).rounded() / 4 }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: !moving || !Motion.shared.lively)) { ctx in
+            Canvas { g, size in draw(g, size: size, t: moving ? ctx.date.timeIntervalSinceReferenceDate : 0) }
+        }
+    }
+
     /// Heights: what is still available after each stage (installed, after macOS, after weights,
     /// after working memory), joined by smooth curves and filled with halftone dots.
-    private func draw(_ g: GraphicsContext, size: CGSize, st: [Stage], t: Double) {
-        guard st.count == 5, st[0].bytes > 0 else { return }
-        let total = st[0].bytes
-        let remaining = [total, total - st[1].bytes, total - st[1].bytes - st[2].bytes, st[4].bytes, st[4].bytes]
+    private func draw(_ g: GraphicsContext, size: CGSize, t: Double) {
+        guard remaining.count == 5, remaining[0] > 0 else { return }
+        let total = remaining[0]
         let cols = 5, colW = size.width / CGFloat(cols), mid = size.height / 2, maxH = size.height - 8
         func h(_ v: Double) -> CGFloat { CGFloat(max(0.012, v / total)) * maxH }
         let xs = (0..<cols).map { CGFloat($0) * colW + colW * 0.5 }
@@ -211,7 +251,6 @@ struct MemoryFlow: View {
         shape.addLine(to: bottoms[0]); bottom.move(to: bottoms[0])
         for i in 1..<bottoms.count { curve(&bottom, from: bottoms[i - 1], to: bottoms[i]); curve(&shape, from: bottoms[i - 1], to: bottoms[i]) }
         shape.closeSubpath()
-        let over = st[4].bytes < 0
         // Column guides.
         for i in 1..<cols {
             var line = Path()

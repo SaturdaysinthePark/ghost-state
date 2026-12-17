@@ -32,7 +32,7 @@ struct DiscoverView: View {
         }
     }
 
-    private var memoryBytes: UInt64 { app.state?.system.totalBytes ?? 16 << 30 }
+    private var memoryBytes: UInt64 { UInt64(app.totalMemoryGB * 1_073_741_824) }
     private var isBrowsing: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     private func passes(_ m: HubModel) -> Bool {

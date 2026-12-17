@@ -281,7 +281,7 @@ struct ModelInspector: View {
             if engineID == "splash" {
                 HStack {
                     Text("Memory limit")
-                    Slider(value: $memoryLimit, in: 0...Double(Int((app.state?.system.totalGB ?? 32).rounded())), step: 1)
+                    Slider(value: $memoryLimit, in: 0...app.totalMemoryGB, step: 1)
                     Text(memoryLimit == 0 ? "Auto" : "\(Int(memoryLimit)) GB").monospacedDigit().frame(width: 50, alignment: .trailing)
                 }
             }

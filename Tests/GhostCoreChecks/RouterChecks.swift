@@ -163,15 +163,22 @@ func makeRouterChecks() -> [Check] { [
             expectEqual(Set(reqs.map(\.tool)), ["Python", "Claude Code", "Other"])   // URLSession sends its own agent
             expect(reqs.allSatisfy { $0.model == "Tiny-Q4_K_M" && $0.status == 200 }, "\(reqs)")
             expect(reqs.allSatisfy { ($0.completionTokens ?? 0) > 0 }, "tokens counted: \(reqs.map(\.completionTokens))")
+            // Only what is new: nothing after the newest, then just the one sent since.
+            let newest = reqs.map(\.time).max()!
+            expectEqual(try await r.h.client.requests(after: newest).count, 0)
+            _ = try await r.post("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "messages": [["role": "user", "content": "again"]]],
+                                 headers: ["Content-Type": "application/json", "User-Agent": "curl/8.7"])
+            try await Task.sleep(nanoseconds: 300_000_000)
+            expectEqual(try await r.h.client.requests(after: newest).map(\.tool), ["curl"])
             let streamed = reqs.first { $0.tool == "Other" }
             expect(streamed?.timeToFirstToken != nil, "first token time for streams")
             let usage = try await r.h.client.usage(hours: 1, buckets: 12)
-            expectEqual(usage.requests, 3)
+            expectEqual(usage.requests, 4)
             expectEqual(usage.buckets.count, 12)
-            expectEqual(usage.totalTokens, reqs.compactMap(\.completionTokens).reduce(0, +))
+            expectEqual(usage.totalTokens, try await r.h.client.requests(hours: 1).compactMap(\.completionTokens).reduce(0, +))
             let onlyCC = try await r.h.client.usage(hours: 1, buckets: 12, tools: ["Claude Code"])
             expectEqual(onlyCC.requests, 1)
-            expectEqual(onlyCC.tools.count, 3)   // the chips still list every tool
+            expectEqual(onlyCC.tools.count, 4)   // the chips still list every tool
             let activity = try await r.h.client.activity(days: 1)
             expect(activity.contains { $0.label.contains("for an API request") }, "start in Activity")
             let stored = try await r.h.service.history?.jobs(since: Date().addingTimeInterval(-60)) ?? []

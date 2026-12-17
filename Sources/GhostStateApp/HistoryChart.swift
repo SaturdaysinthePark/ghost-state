@@ -47,7 +47,7 @@ struct HistoryChart: View {
                 }
                 .chartForegroundStyleScale(["Free": Spectral.mint, "Swap": Spectral.amber, "Model": Spectral.cobalt.opacity(0.28)])
                 .chartLegend(.hidden)
-                .chartYScale(domain: 0...(app.state?.system.totalGB ?? 36))
+                .chartYScale(domain: 0...app.totalMemoryGB)   // not app.state, which changes every 2 s and would redraw the chart
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [1, 3])).foregroundStyle(Spectral.hairline)

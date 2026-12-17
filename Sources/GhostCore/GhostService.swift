@@ -461,6 +461,13 @@ public actor GhostService {
             return .json(["jobs": await activity(days: days)])
         case ("GET", ["requests"]):
             let hours = min(24 * 90, max(0.05, Double(req.query["hours"] ?? "24") ?? 24))
+            // ?after=UNIX_TIME: only requests newer than that (the app asks for what it has not seen yet).
+            if let after = req.query["after"].flatMap(Double.init) {
+                let since = Date(timeIntervalSince1970: after)
+                // Times travel with millisecond precision, so the newest one the app holds reads up to 1 ms early.
+                let newer = ((try? await history?.requests(since: since)) ?? []).filter { $0.time > since.addingTimeInterval(0.001) }
+                return .json(["requests": newer])
+            }
             return .json(["requests": await requests(hours: hours)])
         case ("GET", ["usage"]):
             let hours = min(24 * 90, max(0.05, Double(req.query["hours"] ?? "24") ?? 24))

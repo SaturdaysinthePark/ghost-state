@@ -26,23 +26,30 @@ public enum ConnectGuide {
 
     public static func baseURL(port: Int) -> String { "http://127.0.0.1:\(port)" }
 
+    /// What Claude Code needs to talk to Ghost State, for one session only (see `ghoststate claude`).
+    /// Every model slot points at the same local model, so sub-agents and quick tasks use it too.
+    public static func claudeEnvironment(model: String, port: Int = ModelRouter.defaultPort, contextTokens: Int = 32768) -> [(String, String)] {
+        [("ANTHROPIC_BASE_URL", baseURL(port: port)),
+         ("ANTHROPIC_AUTH_TOKEN", "ghoststate"),
+         ("ANTHROPIC_MODEL", model),
+         ("ANTHROPIC_DEFAULT_OPUS_MODEL", model),
+         ("ANTHROPIC_DEFAULT_SONNET_MODEL", model),
+         ("ANTHROPIC_DEFAULT_HAIKU_MODEL", model),
+         ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", String(contextTokens)),
+         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")]
+    }
+
     public static func snippet(for tool: Tool, model: String, port: Int = ModelRouter.defaultPort, contextTokens: Int = 32768) -> Snippet {
         let base = baseURL(port: port)
         switch tool {
         case .claudeCode:
+            // Settings written in front of the command apply to that one process: the shell, other
+            // terminals and every other Claude Code session keep using the person's Claude account.
+            let env = claudeEnvironment(model: model, port: port, contextTokens: contextTokens)
+            let lines = env.map { k, v in "\(k)=\(v.contains(" ") || v.contains("-") ? "\"\(v)\"" : v) \\" }
             return Snippet(
-                instructions: "Run Claude Code with these settings (paste into your terminal), or put the same values in the \"env\" section of ~/.claude/settings.json to make them permanent.",
-                text: """
-                export ANTHROPIC_BASE_URL=\(base)
-                export ANTHROPIC_AUTH_TOKEN=ghoststate
-                export ANTHROPIC_MODEL="\(model)"
-                export ANTHROPIC_DEFAULT_OPUS_MODEL="\(model)"
-                export ANTHROPIC_DEFAULT_SONNET_MODEL="\(model)"
-                export ANTHROPIC_DEFAULT_HAIKU_MODEL="\(model)"
-                export CLAUDE_CODE_MAX_CONTEXT_TOKENS=\(contextTokens)
-                export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-                claude
-                """)
+                instructions: "Paste into Terminal to start one Claude Code session on this model. Only this session uses it: your shell and your other Claude Code sessions keep using your Claude account. (Avoid putting these in ~/.claude/settings.json, which would switch every session.)",
+                text: (["env -u ANTHROPIC_API_KEY \\"] + lines + ["claude"]).joined(separator: "\n"))   // a key in the shell would win over the local address
         case .openCode:
             let json = """
             {

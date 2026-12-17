@@ -33,11 +33,61 @@ import SwiftUI
         }
     }
 
+    /// `Ghost State --perf`: shows each screen for a while, as if someone were watching it, and
+    /// prints the CPU and memory the app used. Exits 1 if a screen goes over its budget.
+    static func perf() {
+        Motion.shared.forced = true
+        let app = AppModel()
+        app.start()
+        Task { @MainActor in
+            for _ in 0..<100 where app.state == nil || app.models.isEmpty || app.library == nil {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            for w in NSApp.windows { w.close() }   // measure one screen at a time
+            let budget = Double(ProcessInfo.processInfo.environment["GHOSTSTATE_CPU_BUDGET"] ?? "3") ?? 3
+            var over = false
+            print(String(format: "%-10@ %8@ %8@", "Screen" as NSString, "CPU" as NSString, "Memory" as NSString))
+            let only = ProcessInfo.processInfo.environment["GHOSTSTATE_PERF_SCREENS"]?.split(separator: ",").map(String.init)
+            for item in SidebarItem.allCases where only?.contains(item.rawValue) ?? true {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+                                      styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                window.contentView = NSHostingView(rootView: MainView(initial: item).environment(app).frame(width: 1180, height: 760))
+                window.orderFrontRegardless()
+                try? await Task.sleep(for: .seconds(4))   // load, and let one-off animations settle
+                let a = cpuSeconds(), t0 = Date()
+                try? await Task.sleep(for: .seconds(8))
+                let pct = (cpuSeconds() - a) / Date().timeIntervalSince(t0) * 100
+                over = over || pct > budget
+                print(String(format: "%-10@ %7.1f%% %6d MB%@", item.rawValue as NSString, pct, residentMB(), pct > budget ? "  over budget" : "")); fflush(stdout)
+                window.isReleasedWhenClosed = false
+                window.close()
+                window.contentView = nil
+                try? await Task.sleep(for: .seconds(1))
+            }
+            exit(over ? 1 : 0)
+        }
+    }
+
+    private static func cpuSeconds() -> Double {
+        var u = rusage()
+        getrusage(RUSAGE_SELF, &u)
+        return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
+    }
+
+    private static func residentMB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return kr == KERN_SUCCESS ? Int(info.resident_size / 1_048_576) : 0
+    }
+
     private static func lowerCards(_ app: AppModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if let s = app.state {
                 HStack(alignment: .top, spacing: 16) {
-                    MemoryCard(memory: s.system, history: app.memoryHistory)
+                    MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
                     LibraryCard()
                 }
                 HistoryChart()

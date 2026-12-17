@@ -11,6 +11,7 @@ struct QualitySlider: View {
     var tint: (Int) -> Color = { _ in Spectral.inkTertiary }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragging = false
+    @State private var hovering = false
 
     var body: some View {
         VStack(spacing: 6) {
@@ -19,10 +20,12 @@ struct QualitySlider: View {
             }
             .font(.callout).foregroundStyle(Spectral.inkSecondary)
             GeometryReader { geo in
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
+                // Twinkles only while the pointer is on it or it is being dragged; otherwise one still frame.
+                TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion || !(hovering || dragging) || !Motion.shared.lively)) { ctx in
                     Canvas { g, size in draw(g, size: size, t: ctx.date.timeIntervalSinceReferenceDate) }
                 }
                 .contentShape(Rectangle())
+                .onHover { hovering = $0 }
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { v in dragging = true; pick(x: v.location.x, width: geo.size.width) }
                     .onEnded { _ in dragging = false })

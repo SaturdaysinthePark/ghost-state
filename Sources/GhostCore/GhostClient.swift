@@ -160,6 +160,10 @@ public struct GhostClient: Sendable {
     public func requests(hours: Double = 24) async throws -> [RequestRecord] {
         try await call("/requests?hours=\(hours)", as: RequestsBody.self).requests
     }
+    /// Only requests newer than `after`, newest first.
+    public func requests(after: Date) async throws -> [RequestRecord] {
+        try await call("/requests?after=\(after.timeIntervalSince1970)", as: RequestsBody.self).requests
+    }
     /// Tokens generated, bucketed, filtered to some models and tools (nil: all).
     public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil) async throws -> UsageReport {
         func list(_ s: Set<String>) -> String {

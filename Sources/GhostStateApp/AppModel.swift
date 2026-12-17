@@ -107,8 +107,29 @@ final class AppModel {
         }
     }
 
+    /// Installed memory, which never changes; read this rather than `state` so a view does not
+    /// redraw with every 2-second update.
+    private(set) var totalMemoryGB: Double = 36
+
+    /// Live memory figures, replaced with every update (every 2 s). Only the views that show them read this.
+    private(set) var memory: MemoryInfo?
+    /// Memory as fit estimates use it: replaced only when free memory moves by 256 MB or pressure
+    /// changes, so screens that show fit verdicts are not redrawn every 2 seconds.
+    private(set) var fitMemory: MemoryInfo?
+
     private func apply(_ s: ServiceState) {
-        state = s
+        memory = s.system
+        if let f = fitMemory, f.pressure == s.system.pressure,
+           abs(Int64(f.availableBytes) - Int64(s.system.availableBytes)) < 256 << 20 {
+        } else {
+            fitMemory = s.system
+        }
+        // The rest only when it changed: assigning `state` redraws every view that reads it.
+        if let old = state, old.version == s.version, old.engines == s.engines, old.jobs == s.jobs {
+        } else {
+            state = s
+        }
+        if totalMemoryGB != s.system.totalGB.rounded() { totalMemoryGB = s.system.totalGB.rounded() }
         memoryHistory.append(s.system.availableGB)
         // Keep the chart moving: refetch stored history every half minute.
         if Date().timeIntervalSince(lastHistoryFetch) > 30 { lastHistoryFetch = Date(); Task { await refreshHistory() } }
@@ -224,7 +245,17 @@ final class AppModel {
     func refreshActivity() async {
         guard let client else { return }
         if let a = try? await client.activity(days: 30) { activity = a }
-        if let r = try? await client.requests(hours: max(requestHours, 24 * 30)) { requests = r }
+        // The first time, 30 days; after that only what is new (this runs after every job and while
+        // Connect is open, so it must stay cheap however long the history grows).
+        if let newest = requests.first?.time {
+            if let r = try? await client.requests(after: newest), !r.isEmpty {
+                let cutoff = Date().addingTimeInterval(-max(requestHours, 24 * 30) * 3600)
+                let known = Set(requests.prefix(50))
+                requests = (r.filter { !known.contains($0) } + requests).filter { $0.time >= cutoff }
+            }
+        } else if let r = try? await client.requests(hours: max(requestHours, 24 * 30)) {
+            requests = r
+        }
     }
 
     func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
@@ -318,7 +349,7 @@ final class AppModel {
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
         return FitEstimate.estimate(model: model, contextTokens: context, options: options, draft: draft,
-                                    memory: s.system, freedByStopping: freed, measured: measurements)
+                                    memory: fitMemory ?? s.system, freedByStopping: freed, measured: measurements)
     }
 
     func refreshBenchmarks() async {

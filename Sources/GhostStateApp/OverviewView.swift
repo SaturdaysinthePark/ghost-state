@@ -25,7 +25,7 @@ struct OverviewView: View {
                     if app.runningEngine == nil { QuickStartCard() }
                     MemoryFlow()
                     HStack(alignment: .top, spacing: 16) {
-                        MemoryCard(memory: s.system, history: app.memoryHistory)
+                        MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
                         LibraryCard()
                     }
                     HistoryChart()

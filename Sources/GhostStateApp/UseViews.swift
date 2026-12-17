@@ -124,7 +124,25 @@ struct ConnectView: View {
                 }
             }
 
-            Step(number: 4, title: "Check it works", last: true) {
+            if tool == .claudeCode {
+                Step(number: 4, title: "Or use one short command") {
+                    let cli = "\"\(Bundle.main.bundleURL.path)/Contents/MacOS/ghoststate\" claude \"\(modelName)\""
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code (for example -- --resume).")
+                            .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .top) {
+                            Text(cli).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            CopyPill(text: cli, title: "Copy")
+                        }
+                        .padding(12)
+                        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                    }
+                }
+            }
+
+            Step(number: tool == .claudeCode ? 5 : 4, title: "Check it works", last: true) {
                 checkRow
             }
         }

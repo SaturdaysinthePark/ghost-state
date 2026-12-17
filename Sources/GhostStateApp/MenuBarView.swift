@@ -19,12 +19,12 @@ struct MenuBarView: View {
                     HStack {
                         Text("Memory").foregroundStyle(.secondary)
                         Spacer()
-                        Text("\(Fmt.gb(s.system.availableGB)) free of \(Int(s.system.totalGB.rounded())) GB").monospacedDigit()
+                        Text("\(Fmt.gb((app.memory ?? s.system).availableGB)) free of \(Int((app.memory ?? s.system).totalGB.rounded())) GB").monospacedDigit()
                     }
-                    MemoryBar(memory: s.system, height: 8)
-                    if s.system.swapUsedGB > 0.5 || s.system.pressure != .normal {
-                        Text("Swap \(Fmt.gb(s.system.swapUsedGB)) · pressure \(s.system.pressure.label.lowercased())")
-                            .font(.caption).foregroundStyle(s.system.pressure.color)
+                    MemoryBar(memory: app.memory ?? s.system, height: 8)
+                    if (app.memory ?? s.system).swapUsedGB > 0.5 || (app.memory ?? s.system).pressure != .normal {
+                        Text("Swap \(Fmt.gb((app.memory ?? s.system).swapUsedGB)) · pressure \((app.memory ?? s.system).pressure.label.lowercased())")
+                            .font(.caption).foregroundStyle((app.memory ?? s.system).pressure.color)
                     }
                 }
                 .font(.callout)

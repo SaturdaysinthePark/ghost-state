@@ -11,7 +11,7 @@ struct PixelProgress: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion)) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 12, paused: reduceMotion || !Motion.shared.visible)) { ctx in
             Canvas { g, size in
                 draw(g, size: size, t: ctx.date.timeIntervalSinceReferenceDate)
             }
@@ -132,7 +132,7 @@ struct ParticleBorder: ViewModifier {
     func body(content: Content) -> some View {
         content.overlay {
             if active {
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { ctx in
+                TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion || !Motion.shared.lively)) { ctx in
                     Canvas { g, size in
                         draw(g, size: size, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate)
                     }
@@ -146,15 +146,14 @@ struct ParticleBorder: ViewModifier {
 
 extension ParticleBorder {
     func draw(_ g: GraphicsContext, size: CGSize, t: Double) {
-        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
-        let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
-        let per: CGFloat = 2 * (rect.width + rect.height)
-        let n: Int = max(1, Int(per / 7))
+        let ring = PerimeterCache.points(size: size, radius: radius)
+        let n: Int = max(1, ring.count / 4)
+        guard ring.count > 1 else { return }
         var glow = g
         glow.addFilter(.blur(radius: 2.5))
         for k in 0..<n {
             let f: Double = (Double(k) / Double(n) + t * 0.025).truncatingRemainder(dividingBy: 1)
-            guard let p = path.trimmedPath(from: f, to: min(1, f + 0.0001)).currentPoint else { continue }
+            let p: CGPoint = ring[min(ring.count - 1, Int(f * Double(ring.count)))]
             let wave: Double = 0.5 + 0.5 * sin(Double(k) * 0.35 - t * 2.2)
             let c: Color = colors[(k * colors.count * 3 / n) % colors.count]
             let r: CGFloat = 0.8 + 0.7 * CGFloat(wave)
@@ -162,6 +161,71 @@ extension ParticleBorder {
             g.fill(dot, with: .color(c.opacity(0.3 + 0.7 * wave)))
             if wave > 0.8 { glow.fill(dot, with: .color(c.opacity(0.6))) }
         }
+    }
+}
+
+/// Points spaced evenly along a rounded rectangle's outline, worked out once per size. (Finding
+/// each point by trimming the path every frame cost more the bigger the card.)
+enum PerimeterCache {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: [CGPoint]] = [:]
+
+    static func points(size: CGSize, radius: CGFloat) -> [CGPoint] {
+        let key = "\(Int(size.width))x\(Int(size.height))r\(Int(radius))"
+        if let hit = lock.withLock({ cache[key] }) { return hit }
+        let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+        let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+        let count = max(8, Int(2 * (rect.width + rect.height) / 1.75))   // a point every ~1.75 pt
+        var out: [CGPoint] = []
+        out.reserveCapacity(count)
+        // Walk the flattened outline once, dropping a point at each equal step of length.
+        var segs: [(CGPoint, CGPoint)] = []
+        var start = CGPoint.zero, last = CGPoint.zero
+        path.forEach { e in
+            switch e {
+            case .move(let p): start = p; last = p
+            case .line(let p): segs.append((last, p)); last = p
+            case .quadCurve(let p, let c):
+                var prev = last
+                for i in 1...8 { let s = CGFloat(i) / 8; let q = quad(last, c, p, s); segs.append((prev, q)); prev = q }
+                last = p
+            case .curve(let p, let c1, let c2):
+                let a = last
+                var prev = a
+                for i in 1...12 { let s = CGFloat(i) / 12; let q = cubic(a, c1, c2, p, s); segs.append((prev, q)); prev = q }
+                last = p
+            case .closeSubpath: segs.append((last, start)); last = start
+            }
+        }
+        let total = segs.reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        guard total > 0 else { return [] }
+        let step = total / CGFloat(count)
+        var want: CGFloat = 0, walked: CGFloat = 0
+        for (a, b) in segs {
+            let len = hypot(b.x - a.x, b.y - a.y)
+            while want <= walked + len, out.count < count, len > 0 {
+                let s = (want - walked) / len
+                out.append(CGPoint(x: a.x + (b.x - a.x) * s, y: a.y + (b.y - a.y) * s))
+                want += step
+            }
+            walked += len
+        }
+        lock.withLock {
+            if cache.count > 64 { cache.removeAll() }
+            cache[key] = out
+        }
+        return out
+    }
+
+    private static func quad(_ a: CGPoint, _ c: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        return CGPoint(x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y)
+    }
+    private static func cubic(_ a: CGPoint, _ c1: CGPoint, _ c2: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        let u = 1 - t
+        let x = u * u * u * a.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * b.x
+        let y = u * u * u * a.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * b.y
+        return CGPoint(x: x, y: y)
     }
 }
 
@@ -189,12 +253,19 @@ struct GhostOrb: View {
     }()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || mode == .stopped)) { ctx in
+        // Generating: smooth while it can be seen. Idle: a slow breath, only while Ghost State is in front.
+        TimelineView(.animation(minimumInterval: mode == .idle ? 1 / 12 : 1 / 30, paused: orbPaused)) { ctx in
             Canvas { g, sz in draw(g, sz, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate) }
         }
         .frame(width: size, height: size)
         .accessibilityElement()
         .accessibilityLabel(label)
+    }
+
+    private var orbPaused: Bool {
+        if reduceMotion || mode == .stopped { return true }
+        let motion = Motion.shared
+        return mode == .idle ? !motion.lively : !motion.visible
     }
 
     private var label: String {
