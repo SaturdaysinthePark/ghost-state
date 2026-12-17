@@ -19,6 +19,10 @@ public struct JobRecord: Codable, Sendable, Hashable, Identifiable {
     public var progress: Double?
     /// True while the job waits its turn (a queued download).
     public var waiting: Bool?
+    /// True for a download the person paused (it keeps its place and what has arrived).
+    public var paused: Bool?
+    /// A download's place in the queue, 0 being the one that runs next or now.
+    public var position: Int?
 
     public init(id: String, kind: String, label: String, group: String?, status: JobStatus, started: Date,
                 finished: Date?, result: JSONValue?, error: String?, progress: Double? = nil) {
@@ -110,6 +114,12 @@ public actor JobManager {
         records[id]?.waiting = w ? true : nil
     }
 
+    public func setQueue(_ id: String, position: Int?, paused: Bool) {
+        guard records[id]?.status == .running else { return }
+        records[id]?.position = position
+        records[id]?.paused = paused ? true : nil
+    }
+
     func setProgress(_ id: String, _ p: Double) {
         guard records[id]?.status == .running else { return }
         records[id]?.progress = min(1, max(0, p))
@@ -141,7 +151,7 @@ public actor JobManager {
             r.status = .done
             r.result = value
         }
-        r.waiting = nil
+        r.waiting = nil; r.paused = nil; r.position = nil
         if error is CancellationError || (error as? HubError) == .cancelled { r.error = "Cancelled" }
         records[id] = r
         tasks[id] = nil

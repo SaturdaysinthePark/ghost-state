@@ -27,17 +27,12 @@ struct TokensChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spectral.Space.l) {
             HStack(alignment: .center) {
-                Text("Tokens generated").font(.title3.weight(.semibold))
+                CardTitle(title: "Tokens generated", systemImage: "chart.bar.xaxis")
                 Spacer()
-                Picker("Range", selection: $range) { ForEach(Range.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                SegmentChips(options: Range.allCases.map { ($0, $0.rawValue) }, selection: $range)
             }
             if let tools = report?.tools, tools.count > 1 {
-                Picker("Tool", selection: $tool) {
-                    Text("All tools").tag("")
-                    ForEach(tools, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                ChoiceChips(options: [("", "All tools")] + tools.map { ($0, $0) }, selection: $tool)
             }
             stats
             chart

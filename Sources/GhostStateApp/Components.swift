@@ -25,7 +25,7 @@ enum Fmt {
 
 extension View {
     /// The app's card surface: the Spectral card (one look everywhere, light and dark).
-    func glassCard(cornerRadius: CGFloat = 18, padding: CGFloat = 16) -> some View {
+    func glassCard(cornerRadius: CGFloat = Spectral.Radius.card, padding: CGFloat = 20) -> some View {
         spectralCard(padding: padding, radius: cornerRadius)
     }
 }
@@ -34,11 +34,14 @@ struct CardTitle: View {
     let title: String
     var systemImage: String? = nil
     var body: some View {
-        Label {
-            Text(title).font(.headline)
-        } icon: {
-            if let systemImage { Image(systemName: systemImage).foregroundStyle(.secondary) }
+        HStack(spacing: 8) {
+            if let systemImage {
+                Image(systemName: systemImage).font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+            }
+            Text(title).font(.title3.weight(.semibold)).foregroundStyle(Spectral.ink)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -56,10 +59,10 @@ extension EngineRunStatus {
     }
     var color: Color {
         switch self {
-        case .running: return .green
-        case .starting, .stopping: return .orange
-        case .external: return .purple
-        case .stopped: return .secondary
+        case .running: return Spectral.ok
+        case .starting, .stopping: return Spectral.amber
+        case .external: return Spectral.lilac
+        case .stopped: return Spectral.inkTertiary
         }
     }
 }
@@ -93,10 +96,10 @@ extension MemoryPressure {
     }
     var color: Color {
         switch self {
-        case .normal: return .green
-        case .warning: return .orange
-        case .critical: return .red
-        case .unknown: return .secondary
+        case .normal: return Spectral.ok
+        case .warning: return Spectral.amber
+        case .critical: return Spectral.danger
+        case .unknown: return Spectral.inkTertiary
         }
     }
 }
@@ -115,13 +118,13 @@ extension ModelKind {
     }
     var tint: Color {
         switch self {
-        case .text: return .blue
-        case .image: return .pink
-        case .speech: return .teal
-        case .embedding: return .indigo
-        case .draft: return .orange
-        case .component: return .gray
-        case .unknown: return .secondary
+        case .text: return Spectral.cobalt
+        case .image: return Spectral.rose
+        case .speech: return Spectral.cyan
+        case .embedding: return Spectral.lilac
+        case .draft: return Spectral.amber
+        case .component: return Spectral.inkSecondary
+        case .unknown: return Spectral.inkTertiary
         }
     }
 }
@@ -141,54 +144,21 @@ struct KindBadge: View {
 
 // MARK: memory
 
-/// Unified memory as one bar: wired, other used, available.
+/// Unified memory as one dot bar: wired, compressed, other used; the faint floor is what is free.
 struct MemoryBar: View {
     let memory: MemoryInfo
-    var height: CGFloat = 10
+    var height: CGFloat = 14
     var body: some View {
-        GeometryReader { geo in
-            let total = max(Double(memory.totalBytes), 1)
-            let wired = Double(memory.wiredBytes) / total
-            let used = max(0, 1 - Double(memory.availableBytes) / total - wired)
-            HStack(spacing: 2) {
-                Capsule().fill(memory.pressure.color.gradient).frame(width: geo.size.width * wired)
-                Capsule().fill(memory.pressure.color.opacity(0.45)).frame(width: geo.size.width * used)
-                Capsule().fill(.quaternary)
-            }
-        }
-        .frame(height: height)
-        .animation(.smooth, value: memory.availableBytes)
-        .accessibilityElement()
-        .accessibilityLabel("Memory: \(Fmt.gb(memory.availableGB)) available of \(Fmt.gb(memory.totalGB))")
+        HalftoneBar(segments: MemoryBar.segments(memory), height: height)
+            .accessibilityElement()
+            .accessibilityLabel("Memory: \(Fmt.gb(memory.availableGB)) available of \(Fmt.gb(memory.totalGB))")
     }
-}
-
-/// A small line chart of recent values.
-struct Sparkline: View {
-    let values: [Double]
-    let maxValue: Double
-    var color: Color = .accentColor
-    var body: some View {
-        GeometryReader { geo in
-            let pts = points(in: geo.size)
-            ZStack {
-                if pts.count > 1 {
-                    Path { p in
-                        p.move(to: CGPoint(x: pts[0].x, y: geo.size.height))
-                        pts.forEach { p.addLine(to: $0) }
-                        p.addLine(to: CGPoint(x: pts.last!.x, y: geo.size.height))
-                    }.fill(color.opacity(0.15).gradient)
-                    Path { p in p.addLines(pts) }.stroke(color, style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-                }
-            }
-        }
-    }
-    private func points(in size: CGSize) -> [CGPoint] {
-        guard values.count > 1, maxValue > 0 else { return [] }
-        let step = size.width / CGFloat(max(values.count - 1, 1))
-        return values.enumerated().map { i, v in
-            CGPoint(x: CGFloat(i) * step, y: size.height * (1 - CGFloat(min(v / maxValue, 1))))
-        }
+    static func segments(_ m: MemoryInfo) -> [HalftoneBar.Segment] {
+        let total = max(Double(m.totalBytes), 1)
+        let wired = Double(m.wiredBytes) / total, compressed = Double(m.compressedBytes) / total
+        let other = max(0, 1 - Double(m.availableBytes) / total - wired - compressed)
+        return [.init(fraction: wired, color: Spectral.lilac), .init(fraction: compressed, color: Spectral.amber),
+                .init(fraction: other, color: Spectral.cobalt)]
     }
 }
 

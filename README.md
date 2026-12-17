@@ -50,8 +50,8 @@ treats memory as the scarce resource it is on a Mac.
 - **Discover** opens on what is trending and fits this Mac, with sort and filters (size, coding,
   vision, reasoning, publisher). Each model's card has a Faster ↔ Smarter slider over its
   quantizations with the right one for this Mac preselected.
-- Downloads queue, resume after interruptions, are checked against Hugging Face's checksums, and
-  can start the model when they finish.
+- Downloads queue (drag to reorder, pause, resume), pick up after interruptions, are checked
+  against Hugging Face's checksums, and can start the model when they finish.
 
 **Start anything, on the right engine**
 - Only engines that can actually run a model are offered, with a reason when none can.
@@ -74,12 +74,13 @@ treats memory as the scarce resource it is on a Mac.
 **One address for every model**
 - A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI and Anthropic APIs**. Ask for
   any model by name and Ghost State starts it on the right engine, switching models when needed.
-- Point **Claude Code**, OpenCode, Cline or your own scripts at it: the Connect screen (and
-  `ghoststate connect`) gives ready-to-paste settings. Tool calls and streaming are translated both ways.
+- Point **Claude Code**, OpenCode, Cline or your own scripts at it: the Connect screen walks you
+  through it (pick a tool, pick a model, paste, and it turns green when the first request arrives;
+  `ghoststate connect` prints the same settings). Tool calls and streaming are translated both ways.
 - **Tokens generated**: every request through the router is recorded (model, tool, tokens, speed),
   charted by hour or day and filterable by model and tool. Connect shows which tools are connected.
 - A **chat** window with saved conversations, and a **side-by-side compare** for trying models on
-  your own prompts.
+  your own prompts, with coding tests; every comparison is saved to reopen later.
 - **Coding tests**: eight small Python tasks to compare models by whether their code works. The
   model's code runs in a sandbox with no network and no writes outside a scratch folder.
 

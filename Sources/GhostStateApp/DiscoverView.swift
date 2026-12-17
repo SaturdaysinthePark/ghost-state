@@ -417,31 +417,103 @@ struct Tag: View {
 }
 
 /// Downloads in progress and waiting, under the results.
+/// Downloads in turn order. Waiting ones can be dragged into a new order or moved from their menu;
+/// any one can be paused (it keeps its place and what has arrived) or cancelled.
 struct DownloadQueue: View {
     @Environment(AppModel.self) private var app
+    @State private var dropTarget: String?
+
     var body: some View {
-        let jobs = app.runningJobs.filter { $0.kind == "download" }.sorted { $0.started < $1.started }
+        let jobs = app.downloadQueue
         if !jobs.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(jobs.count == 1 ? "Downloading" : "Downloads · \(jobs.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(jobs) { job in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(job.label.replacingOccurrences(of: "Download ", with: "")).font(.callout).lineLimit(1).truncationMode(.middle)
-                            if job.waiting == true {
-                                Text("Waiting its turn").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                PixelProgress(value: job.progress ?? 0).frame(height: 8)
-                            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(jobs.count == 1 ? "Downloading" : "Downloads · \(jobs.count)")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    if jobs.count > 2 { Text("Drag to reorder").font(.caption2).foregroundStyle(.tertiary) }
+                }
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(Array(jobs.enumerated()), id: \.element.id) { index, job in
+                            row(job, index: index, count: jobs.count, movable: isMovable(job))
                         }
-                        Button { app.cancel(job) } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).foregroundStyle(.secondary)
-                            .help("Stop this download (what has arrived is kept, and the next download resumes from it)")
                     }
                 }
+                .frame(maxHeight: 210)
+                .fixedSize(horizontal: false, vertical: jobs.count < 5)
             }
             .padding(12)
             .background(Spectral.inset)
         }
+    }
+
+    private func isMovable(_ job: JobRecord) -> Bool { job.waiting == true }
+    private func name(_ job: JobRecord) -> String { job.label.replacingOccurrences(of: "Download ", with: "") }
+
+    private func row(_ job: JobRecord, index: Int, count: Int, movable: Bool) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: movable ? "line.3.horizontal" : "arrow.down.circle.fill")
+                .font(.caption)
+                .foregroundStyle(movable ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Spectral.mint))
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name(job)).font(.callout).lineLimit(1).truncationMode(.middle)
+                status(job, index: index)
+            }
+            Spacer(minLength: 4)
+            if job.paused == true {
+                IconAction("Resume: it downloads when its turn comes", systemImage: "play.fill", tint: Spectral.mint, size: 24) { app.setPaused(job, false) }
+            } else {
+                IconAction("Pause: it keeps its place and what has arrived", systemImage: "pause.fill", tint: Spectral.amber, size: 24) { app.setPaused(job, true) }
+            }
+            IconAction("Cancel this download (what has arrived is kept, so downloading it again resumes)", systemImage: "xmark", tint: Spectral.danger, size: 24) { app.cancel(job) }
+        }
+        .padding(.vertical, 5).padding(.horizontal, 6)
+        .background(dropTarget == job.id ? Spectral.cobalt.opacity(0.15) : .clear,
+                    in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        .overlay(alignment: .top) {
+            if dropTarget == job.id { Rectangle().fill(Spectral.cobalt).frame(height: 2) }
+        }
+        .contentShape(Rectangle())
+        .draggable(job.id) { Text(name(job)).padding(6) }
+        .dropDestination(for: String.self) { ids, _ in
+            guard let id = ids.first, let dragged = app.downloadQueue.first(where: { $0.id == id }), isMovable(dragged) else { return false }
+            app.moveDownload(dragged, to: index)
+            return true
+        } isTargeted: { on in
+            if on { dropTarget = job.id } else if dropTarget == job.id { dropTarget = nil }
+        }
+        .contextMenu {
+            if movable {
+                Button("Move to Top") { app.moveDownload(job, to: 0) }.disabled(index <= 1)
+                Button("Move Up") { app.moveDownload(job, to: index - 1) }.disabled(index <= 1)
+                Button("Move Down") { app.moveDownload(job, to: index + 1) }.disabled(index >= count - 1)
+                Button("Move to Bottom") { app.moveDownload(job, to: count - 1) }.disabled(index >= count - 1)
+                Divider()
+            }
+            Button(job.paused == true ? "Resume" : "Pause") { app.setPaused(job, job.paused != true) }
+            Button("Cancel Download", role: .destructive) { app.cancel(job) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name(job)), \(statusText(job, index: index))")
+        .accessibilityActions {
+            if movable && index > 1 { Button("Move up") { app.moveDownload(job, to: index - 1) } }
+            if movable && index < count - 1 { Button("Move down") { app.moveDownload(job, to: index + 1) } }
+        }
+    }
+
+    @ViewBuilder private func status(_ job: JobRecord, index: Int) -> some View {
+        if job.waiting == true {
+            Text(statusText(job, index: index)).font(.caption).foregroundStyle(job.paused == true ? AnyShapeStyle(Spectral.amber) : AnyShapeStyle(.secondary))
+        } else {
+            PixelProgress(value: job.progress ?? 0).frame(height: 8)
+        }
+    }
+
+    private func statusText(_ job: JobRecord, index: Int) -> String {
+        if job.paused == true { return (job.progress ?? 0) > 0 ? "Paused at \(Int((job.progress ?? 0) * 100))%" : "Paused" }
+        if job.waiting == true { return index <= 1 ? "Up next" : "Waiting · \(index) ahead" }
+        return "Downloading · \(Int((job.progress ?? 0) * 100))%"
     }
 }

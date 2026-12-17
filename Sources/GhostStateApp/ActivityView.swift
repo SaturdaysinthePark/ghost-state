@@ -58,10 +58,7 @@ struct ActivityView: View {
             VStack(alignment: .leading, spacing: 16) {
                 TokensChart()
                 HStack {
-                    Picker("Show", selection: $filter) {
-                        ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    SegmentChips(options: Filter.allCases.map { ($0, $0.rawValue) }, selection: $filter)
                     Spacer()
                     Text("Kept for 30 days").font(.caption).foregroundStyle(.secondary)
                 }

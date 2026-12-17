@@ -25,10 +25,22 @@ public struct RequestRecord: Codable, Sendable, Hashable {
     }
 
     /// Generation speed, when it can be worked out.
+    ///
+    /// Streamed answers are timed from the first token to the last. An answer sent all at once has no
+    /// such gap (its "first token" is the whole answer), so it is timed over the whole request, which
+    /// includes reading the prompt and so is a little slow rather than wildly fast.
     public var tokensPerSecond: Double? {
-        guard let c = completionTokens, c > 1 else { return nil }
-        let gen = seconds - (timeToFirstToken ?? 0)
-        return gen > 0 ? Double(c - 1) / gen : nil
+        guard let (tokens, time) = generation else { return nil }
+        return Double(tokens) / time
+    }
+
+    /// The tokens and seconds a speed is worked out from (see `tokensPerSecond`).
+    public var generation: (tokens: Int, seconds: Double)? {
+        guard let c = completionTokens, c > 1, seconds > 0 else { return nil }
+        if let t = timeToFirstToken, seconds - t >= 0.05, seconds - t >= seconds * 0.05 { return (c - 1, seconds - t) }
+        guard seconds >= 0.05 else { return nil }
+        let speed = Double(c) / seconds
+        return speed < 20_000 ? (c, seconds) : nil
     }
 
     /// Names the tool from its User-Agent (and Ghost State's own header for its chat and compare).
@@ -70,18 +82,18 @@ public struct UsageReport: Codable, Sendable, Hashable {
                             models: Set<String>?, tools: Set<String>?) -> UsageReport {
         let span = max(1, until.timeIntervalSince(since)), size = span / Double(max(1, count))
         var buckets = (0..<count).map { Bucket(start: since.addingTimeInterval(Double($0) * size), tokens: [:]) }
-        var total = 0, n = 0, byModel: [String: Int] = [:], byTool: [String: Int] = [:], speeds: [Double] = []
+        var total = 0, n = 0, byModel: [String: Int] = [:], byTool: [String: Int] = [:], genTokens = 0, genSeconds = 0.0
         for r in records where r.time >= since && r.time <= until {
             guard models.map({ $0.contains(r.model) }) ?? true, tools.map({ $0.contains(r.tool) }) ?? true else { continue }
             let i = min(count - 1, Int(r.time.timeIntervalSince(since) / size))
             let tok = r.completionTokens ?? 0
             buckets[i].tokens[r.model, default: 0] += tok
             total += tok; n += 1; byModel[r.model, default: 0] += tok; byTool[r.tool, default: 0] += tok
-            if let s = r.tokensPerSecond { speeds.append(s) }
+            if let g = r.generation { genTokens += g.tokens; genSeconds += g.seconds }
         }
         let inRange = records.filter { $0.time >= since && $0.time <= until }
         return UsageReport(bucketSeconds: size, buckets: buckets, totalTokens: total, requests: n,
-                           averageTokensPerSecond: speeds.isEmpty ? nil : speeds.reduce(0, +) / Double(speeds.count),
+                           averageTokensPerSecond: genSeconds > 0 ? Double(genTokens) / genSeconds : nil,   // weighted by time, so one tiny request cannot dominate
                            tokensByModel: byModel, tokensByTool: byTool,
                            models: Array(Set(inRange.map(\.model))).sorted(), tools: Array(Set(inRange.map(\.tool))).sorted())
     }
@@ -139,7 +151,8 @@ public final class RequestMeter: @unchecked Sendable {
         let record = RequestRecord(time: started, model: model, engine: engine, tool: tool, api: api, promptTokens: prompt,
                                    completionTokens: completion ?? (pieces > 0 ? pieces : nil),
                                    seconds: now.timeIntervalSince(started),
-                                   timeToFirstToken: firstToken.map { $0.timeIntervalSince(started) }, status: status)
+                                   timeToFirstToken: pieces > 1 ? firstToken.map { $0.timeIntervalSince(started) } : nil,   // one piece: not streamed
+                                   status: status)
         lock.unlock()
         store(record)
     }

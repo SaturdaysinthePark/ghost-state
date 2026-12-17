@@ -12,25 +12,18 @@ struct HistoryChart: View {
             HStack {
                 CardTitle(title: "History", systemImage: "chart.xyaxis.line")
                 Spacer()
-                Picker("Range", selection: $app.historyHours) {
-                    Text("1 hour").tag(1.0)
-                    Text("24 hours").tag(24.0)
-                    Text("7 days").tag(168.0)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+                SegmentChips(options: [(1.0, "1 hour"), (24.0, "24 hours"), (168.0, "7 days")], selection: $app.historyHours)
             }
             if app.history.count < 2 {
                 Text("Ghost State records memory every 5 seconds; the chart fills in as it runs.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(Spectral.inkSecondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 Chart {
                     // Pressure: one band per elevated stretch, not a line per sample.
                     ForEach(Array(pressureBands.enumerated()), id: \.offset) { _, b in
                         RectangleMark(xStart: .value("From", b.start), xEnd: .value("To", b.end))
-                            .foregroundStyle((b.critical ? Color.red : Color.orange).opacity(0.13))
+                            .foregroundStyle((b.critical ? Spectral.danger : Spectral.amber).opacity(0.12))
                     }
                     // The model's memory only where a model was loaded, stepped, so it drops when the model stops.
                     ForEach(Array(modelSegments.enumerated()), id: \.offset) { i, seg in
@@ -43,22 +36,43 @@ struct HistoryChart: View {
                     ForEach(app.history, id: \.time) { s in
                         LineMark(x: .value("Time", s.time), y: .value("GB", gib(s.availableBytes)), series: .value("Series", "Free"))
                             .foregroundStyle(by: .value("Series", "Free"))
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                             .interpolationMethod(.monotone)
+                            .shadow(color: Spectral.mint.opacity(0.6), radius: 4)
                         LineMark(x: .value("Time", s.time), y: .value("GB", gib(s.swapUsedBytes)), series: .value("Series", "Swap"))
                             .foregroundStyle(by: .value("Series", "Swap"))
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                            .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 4]))
                             .interpolationMethod(.monotone)
                     }
                 }
-                .chartForegroundStyleScale(["Free": Color.green, "Swap": Color.orange, "Model": Color.blue.opacity(0.35)])
-                .chartYAxisLabel("GB")
+                .chartForegroundStyleScale(["Free": Spectral.mint, "Swap": Spectral.amber, "Model": Spectral.cobalt.opacity(0.28)])
+                .chartLegend(.hidden)
                 .chartYScale(domain: 0...(app.state?.system.totalGB ?? 36))
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { v in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [1, 3])).foregroundStyle(Spectral.hairline)
+                        AxisValueLabel { if let g = v.as(Double.self) { Text("\(Int(g)) GB").font(.caption2.monospaced()).foregroundStyle(Spectral.inkTertiary) } }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                        AxisValueLabel().font(.caption2.monospaced()).foregroundStyle(Spectral.inkTertiary)
+                    }
+                }
                 .frame(height: 170)
-                Text("Shaded: memory pressure was elevated. Dashed: swap in use.")
-                    .font(.caption).foregroundStyle(.secondary)
+                FlowRow(spacing: 14) {
+                    LegendItem(name: "Free", value: "", color: Spectral.mint)
+                    LegendItem(name: "Swap", value: "", color: Spectral.amber)
+                    LegendItem(name: "Model", value: "", color: Spectral.cobalt)
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 2).fill(Spectral.amber.opacity(0.25)).frame(width: 11, height: 11)
+                        Text("Memory pressure raised").foregroundStyle(Spectral.inkSecondary)
+                    }
+                    .font(.caption)
+                }
             }
         }
-        .glassCard()
+        .spectralCard(padding: 20)
     }
 
     private func gib(_ b: UInt64) -> Double { Double(b) / 1_073_741_824 }

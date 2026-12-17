@@ -165,3 +165,199 @@ struct StatColumn: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+// MARK: icon actions
+
+/// One look for every start, stop, pause, resume and cancel: a round icon button that fills with its
+/// colour on hover. The title is its tooltip and what VoiceOver reads.
+struct IconAction: View {
+    let title: String
+    let systemImage: String
+    var tint: Color = Spectral.cobalt
+    var size: CGFloat = 28
+    let action: () -> Void
+
+    init(_ title: String, systemImage: String, tint: Color = Spectral.cobalt, size: CGFloat = 28, action: @escaping () -> Void) {
+        self.title = title; self.systemImage = systemImage; self.tint = tint; self.size = size; self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage).font(.system(size: size * 0.4, weight: .bold))
+        }
+        .buttonStyle(IconActionStyle(tint: tint, size: size))
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+struct IconActionStyle: ButtonStyle {
+    var tint: Color
+    var size: CGFloat
+    func makeBody(configuration: Configuration) -> some View {
+        IconActionBody(configuration: configuration, tint: tint, size: size)
+    }
+}
+
+private struct IconActionBody: View {
+    let configuration: ButtonStyleConfiguration
+    let tint: Color
+    let size: CGFloat
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let on = hovering && enabled
+        configuration.label
+            .foregroundStyle(on ? Color.white : tint)
+            .frame(width: size, height: size)
+            .background(Circle().fill(on ? tint : tint.opacity(0.14)))
+            .overlay(Circle().strokeBorder(tint.opacity(on ? 0 : 0.25)))
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .opacity(enabled ? 1 : 0.4)
+            .contentShape(Circle())
+            .onHover { hovering = $0 }
+            .animation(Spectral.quick, value: on)
+            .animation(Spectral.quick, value: configuration.isPressed)
+    }
+}
+
+// MARK: choices and halftone marks
+
+/// A small set of exclusive choices (a time range, say) as capsules on an inset track; the chosen one
+/// is filled with ink. Replaces the system segmented control so it matches the rest of Spectral.
+struct SegmentChips<T: Hashable>: View {
+    let options: [(T, String)]
+    @Binding var selection: T
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let on = option.0 == selection
+                Button { withAnimation(Spectral.quick) { selection = option.0 } } label: {
+                    Text(option.1).font(.callout.weight(on ? .semibold : .regular)).lineLimit(1)
+                        .padding(.horizontal, 11).padding(.vertical, 4)
+                        .foregroundStyle(on ? Spectral.surface : Spectral.inkSecondary)
+                        .background {
+                            if on { Capsule().fill(Spectral.ink).matchedGeometryEffect(id: "chip", in: ns) }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(Spectral.inset))
+        .overlay(Capsule().strokeBorder(Spectral.hairline))
+        .fixedSize()
+    }
+}
+
+/// Exclusive choices that wrap onto more lines when there are many (tools, say).
+struct ChoiceChips: View {
+    let options: [(String, String)]
+    @Binding var selection: String
+    var body: some View {
+        FlowRow(spacing: 6) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let on = option.0 == selection
+                Button { withAnimation(Spectral.quick) { selection = option.0 } } label: {
+                    Text(option.1).font(.callout.weight(on ? .semibold : .regular)).lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .foregroundStyle(on ? Spectral.surface : Spectral.inkSecondary)
+                        .background(Capsule().fill(on ? Spectral.ink : Spectral.inset))
+                        .overlay(Capsule().strokeBorder(on ? .clear : Spectral.hairline))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+    }
+}
+
+/// A bar made of dots: each segment a run of coloured dot columns over a faint dot floor, which is
+/// what is left (free memory, say).
+struct HalftoneBar: View {
+    struct Segment: Hashable { var fraction: Double; var color: Color }
+    let segments: [Segment]
+    var height: CGFloat = 14
+
+    var body: some View {
+        Canvas { ctx, size in HalftoneBar.draw(ctx, size: size, segments: segments) }
+            .frame(height: height)
+            .animation(Spectral.settle, value: segments)
+    }
+
+    static func draw(_ ctx: GraphicsContext, size: CGSize, segments: [Segment]) {
+        let step: CGFloat = 4, dot: CGFloat = 2.6
+        let rows = max(1, Int((size.height + step - dot) / step))
+        let columns = Int(size.width / step)
+        var floor = Path()
+        for c in 0..<columns { for r in 0..<rows { floor.addRect(CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: dot, height: dot)) } }
+        ctx.fill(floor, with: .color(Spectral.inkTertiary.opacity(0.22)))
+        var start = 0
+        for s in segments {
+            let count = Int((Double(columns) * min(1, max(0, s.fraction))).rounded())
+            guard count > 0 else { continue }
+            let end = min(columns, start + count)
+            var dots = Path()
+            for c in start..<end where !(c == end - 1 && end < columns && count > 1) {   // one empty column between segments
+                for r in 0..<rows { dots.addRect(CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: dot, height: dot)) }
+            }
+            let x0 = CGFloat(start) * step - 1, w = CGFloat(end - start) * step - 1
+            ctx.fill(Path(roundedRect: CGRect(x: x0, y: -1, width: w, height: CGFloat(rows) * step), cornerRadius: 3), with: .color(s.color.opacity(0.12)))
+            ctx.fill(dots, with: .color(s.color))
+            start = end
+        }
+    }
+}
+
+/// Recent values as halftone columns under one glowing stepped line (the Tokens chart in miniature).
+struct HalftoneSpark: View {
+    let values: [Double]
+    let maxValue: Double
+    var color: Color = Spectral.mint
+
+    var body: some View {
+        Canvas { ctx, size in HalftoneSpark.draw(ctx, size: size, values: values, maxValue: maxValue, color: color) }
+            .accessibilityHidden(true)
+    }
+
+    static func draw(_ ctx: GraphicsContext, size: CGSize, values: [Double], maxValue: Double, color: Color) {
+        guard values.count > 1, maxValue > 0 else { return }
+        let step: CGFloat = 4, dot: CGFloat = 2.2
+        let columns = max(1, Int(size.width / step))
+        var dots = Path(), line = Path()
+        for c in 0..<columns {
+            let i = min(values.count - 1, Int(Double(c) / Double(columns) * Double(values.count)))
+            let h = size.height * CGFloat(min(1, max(0, values[i] / maxValue)))
+            let x = CGFloat(c) * step, top = size.height - h
+            var y = size.height - step
+            while y >= top - 0.5 { dots.addRect(CGRect(x: x, y: y, width: dot, height: dot)); y -= step }
+            if c == 0 { line.move(to: CGPoint(x: x, y: top)) } else { line.addLine(to: CGPoint(x: x, y: top)) }
+            line.addLine(to: CGPoint(x: x + step, y: top))
+        }
+        ctx.fill(dots, with: .color(color.opacity(0.55)))
+        var glow = ctx
+        glow.addFilter(.shadow(color: color.opacity(0.7), radius: 4))
+        glow.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.3, lineJoin: .round))
+    }
+}
+
+/// A legend entry: dot swatch, name, value.
+struct LegendItem: View {
+    let name: String
+    let value: String
+    let color: Color
+    var body: some View {
+        HStack(spacing: 6) {
+            HalftoneSwatch(color: color)
+            Text(name).foregroundStyle(Spectral.inkSecondary)
+            if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink) }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+    }
+}

@@ -276,6 +276,18 @@ final class AppModel {
         guard let client else { return }
         Task { do { try await client.cancel(jobID: job.id) } catch { report(error) } }
     }
+    func setPaused(_ job: JobRecord, _ paused: Bool) {
+        guard let client else { return }
+        Task { do { paused ? try await client.pauseDownload(job.id) : try await client.resumeDownload(job.id) } catch { report(error) } }
+    }
+    func moveDownload(_ job: JobRecord, to position: Int) {
+        guard let client else { return }
+        Task { do { try await client.moveDownload(job.id, to: position) } catch { report(error) } }
+    }
+    /// Downloads in queue order: the one downloading now first.
+    var downloadQueue: [JobRecord] {
+        runningJobs.filter { $0.kind == "download" }.sorted { ($0.position ?? .max, $0.started) < ($1.position ?? .max, $1.started) }
+    }
     func hubChoices(_ repo: String) async -> [HubChoice] {
         guard let client else { return [] }
         do { return try await client.hubVariants(repo: repo) } catch { report(error); return [] }

@@ -50,10 +50,10 @@ struct MenuBarView: View {
                             if let web = e.webURL, let url = URL(string: web) {
                                 Link("Open \(e.name)", destination: url)
                             } else {
-                                Button("Benchmark") { app.benchmark(e.id) }.disabled(e.status != .running || app.isBusy)
+                                IconAction("Benchmark", systemImage: "speedometer", tint: Spectral.cyan, size: 24) { app.benchmark(e.id) }.disabled(e.status != .running || app.isBusy)
                             }
                             Spacer()
-                            Button("Stop", role: .destructive) { app.stop(e.id) }.disabled(e.status == .stopping)
+                            IconAction("Stop \(e.run?.modelName ?? e.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 24) { app.stop(e.id) }.disabled(e.status == .stopping)
                         }
                         .controlSize(.small)
                     }
@@ -63,7 +63,7 @@ struct MenuBarView: View {
                         HStack {
                             Text(m.name).lineLimit(1).truncationMode(.middle).font(.callout)
                             Spacer()
-                            StartButton(model: m).controlSize(.small)
+                            StartButton(model: m, size: 24)
                         }
                     }
                 }

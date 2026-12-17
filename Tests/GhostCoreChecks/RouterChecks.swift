@@ -186,6 +186,21 @@ func makeRouterChecks() -> [Check] { [
         let r = RequestRecord(time: Date(), model: "m", engine: "e", tool: "t", api: "openai", promptTokens: 10, completionTokens: 101,
                               seconds: 6, timeToFirstToken: 1, status: 200)
         expectEqual(r.tokensPerSecond, 20)
+        // An answer sent all at once: its "first token" is the whole answer, so time the whole request
+        // (this once showed 214,259 tok/s).
+        let whole = RequestRecord(time: Date(), model: "m", engine: "e", tool: "t", api: "openai", promptTokens: 10, completionTokens: 300,
+                                  seconds: 3.0, timeToFirstToken: 2.9999, status: 200)
+        expectEqual(whole.tokensPerSecond, 100)
+        let instant = RequestRecord(time: Date(), model: "m", engine: "e", tool: "t", api: "openai", promptTokens: 10, completionTokens: 300,
+                                    seconds: 0.001, timeToFirstToken: nil, status: 200)
+        expectEqual(instant.tokensPerSecond, nil)
+        // The average is weighted by time: 1,000 tokens over 10 s and 10 over 0.1 s is 1,010 / 10.1 s.
+        let t = Date()
+        let report = UsageReport.make([
+            RequestRecord(time: t, model: "m", engine: "e", tool: "t", api: "openai", promptTokens: nil, completionTokens: 1000, seconds: 10, timeToFirstToken: nil, status: 200),
+            RequestRecord(time: t, model: "m", engine: "e", tool: "t", api: "openai", promptTokens: nil, completionTokens: 10, seconds: 0.1, timeToFirstToken: nil, status: 200),
+        ], since: t.addingTimeInterval(-60), until: t.addingTimeInterval(60), count: 4, models: nil, tools: nil)
+        expectEqual(report.averageTokensPerSecond.map { ($0 * 10).rounded() / 10 }, 100)
     }),
     ("router: browsers, other hosts and non-JSON posts are refused", {
         try await RouterHarness.with { r in

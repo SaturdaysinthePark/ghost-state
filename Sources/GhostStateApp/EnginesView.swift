@@ -52,10 +52,10 @@ struct EngineDetail: View {
                 Spacer()
                 if engine.run != nil {
                     if engine.api == .openAI {
-                        Button("Benchmark", systemImage: "speedometer") { app.benchmark(engine.id) }
+                        IconAction("Benchmark \(engine.run?.modelName ?? engine.name)", systemImage: "speedometer", tint: Spectral.cyan) { app.benchmark(engine.id) }
                             .disabled(engine.status != .running || app.isBusy)
                     }
-                    Button("Stop", systemImage: "stop.fill", role: .destructive) { app.stop(engine.id) }
+                    IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger) { app.stop(engine.id) }
                 }
             }
             if !engine.installed { InstallPanel(engine: engine) }

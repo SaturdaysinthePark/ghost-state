@@ -24,8 +24,30 @@ import SwiftUI
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                              to: "\(dir)/\(item.rawValue)-light.png", light: true)
             }
+            // The cards below the fold, which a window-sized render never reaches.
+            for light in [false, true] {
+                await render(lowerCards(app).environment(app), size: NSSize(width: 980, height: 1500),
+                             to: "\(dir)/overview-cards\(light ? "-light" : "").png", light: light)
+            }
             NSApp.terminate(nil)
         }
+    }
+
+    private static func lowerCards(_ app: AppModel) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let s = app.state {
+                HStack(alignment: .top, spacing: 16) {
+                    MemoryCard(memory: s.system, history: app.memoryHistory)
+                    LibraryCard()
+                }
+                HistoryChart()
+                RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
+                TokensChart()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(Spectral.canvas)
     }
 
     private static func render<V: View>(_ view: V, size: NSSize, to path: String, light: Bool = false) async {

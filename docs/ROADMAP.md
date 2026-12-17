@@ -17,14 +17,14 @@ hands-on test with real models.
 | Wave 2 | Discover: trending rows that fit, sort and filters, model cards, recommended quantization, download queue | Done |
 | Wave 3 | Spectral design: light and dark, the ghost, live cards, memory flow, tokens chart, staged loading, hold to Trash, saved chats | Done |
 | Wave 4 | Duplicates across apps, measured fit, per-tool usage, `ghoststate://` links, coding tests | Done |
+| Wave 5 | Drag to reorder and pause queued downloads, saved comparisons, a guided Connect screen, one icon button for every start/stop, Spectral cards on Overview | Done |
 | 8 | First release: signed and notarized 0.1.0 on GitHub Releases, website | Next |
 
 ## Also planned
 
 - A "Use this model" entry for Ghost State on Hugging Face model pages (the `ghoststate://` links
   are ready; listing needs Hugging Face's approval).
-- Reordering and pausing queued downloads (today: queue, cancel and resume).
-- Saved comparisons, and more coding tasks (other languages, multi-file edits).
+- More coding tasks (other languages, multi-file edits).
 - Memory figures for engines that run inside another app (LM Studio).
 
 Suggestions are welcome in [issues](https://github.com/SaturdaysinthePark/ghost-state/issues).

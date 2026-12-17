@@ -82,104 +82,93 @@ struct MemoryCard: View {
     let memory: MemoryInfo
     let history: [Double]
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 CardTitle(title: "Memory", systemImage: "memorychip")
                 Spacer()
-                StatusPill(text: "Pressure: \(memory.pressure.label)", color: memory.pressure.color)
+                StatusPill(text: memory.pressure.label, color: memory.pressure.color)
+                    .help("Memory pressure, as macOS reports it")
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(String(format: "%.1f", memory.availableGB)).font(.system(size: 34, weight: .semibold, design: .rounded))
-                    .contentTransition(.numericText())
-                Text("GB available of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(.secondary)
+                Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
+                Text("GB free of \(Int(memory.totalGB.rounded()))").foregroundStyle(Spectral.inkSecondary)
             }
             MemoryBar(memory: memory)
+            FlowRow(spacing: 14) {
+                LegendItem(name: "Wired", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
+                LegendItem(name: "Compressed", value: Fmt.bytes(memory.compressedBytes), color: Spectral.amber)
+                LegendItem(name: "Apps", value: Fmt.gb(appsGB), color: Spectral.cobalt)
+                LegendItem(name: "Swap", value: memory.swapTotalBytes == 0 ? "none" : "\(Fmt.gb(memory.swapUsedGB)) of \(Fmt.gb(memory.swapTotalGB))",
+                           color: memory.swapUsedGB > 2 ? Spectral.danger : Spectral.inkTertiary)
+            }
             if history.count >= 3 {
-                Sparkline(values: history, maxValue: memory.totalGB, color: memory.pressure.color)
-                    .frame(height: 36)
+                VStack(alignment: .leading, spacing: 4) {
+                    HalftoneSpark(values: history, maxValue: memory.totalGB, color: memory.pressure.color).frame(height: 56)
+                    Text("Free memory, last few minutes").font(.caption2).foregroundStyle(Spectral.inkTertiary)
+                }
             }
-            HStack(spacing: 16) {
-                legend("Wired", Fmt.gb(memory.wiredGB), memory.pressure.color)
-                legend("Compressed", Fmt.bytes(memory.compressedBytes), memory.pressure.color.opacity(0.45))
-                legend("Swap", memory.swapTotalBytes == 0 ? "none" : "\(Fmt.gb(memory.swapUsedGB)) of \(Fmt.gb(memory.swapTotalGB))",
-                       memory.swapUsedGB > 2 ? .orange : .secondary)
-            }
-            .font(.caption)
         }
-        .glassCard()
+        .spectralCard(padding: 20)
     }
-    private func legend(_ name: String, _ value: String, _ color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(name).foregroundStyle(.secondary)
-            Text(value).monospacedDigit()
-        }
+    private var appsGB: Double {
+        max(0, memory.totalGB - memory.availableGB - memory.wiredGB - Double(memory.compressedBytes) / 1_073_741_824)
     }
 }
 
 struct LibraryCard: View {
     @Environment(AppModel.self) private var app
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             CardTitle(title: "Library", systemImage: "shippingbox")
             if let lib = app.library {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(lib.modelCount)").font(.system(size: 34, weight: .semibold, design: .rounded))
-                    Text("models · \(Fmt.bytes(lib.totalBytes))").foregroundStyle(.secondary)
+                    Text("\(lib.modelCount)").font(Spectral.number(36))
+                    Text(lib.modelCount == 1 ? "model" : "models").foregroundStyle(Spectral.inkSecondary)
+                    Text("· \(Fmt.bytes(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
                 }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
-                ForEach(lib.volumes, id: \.path) { v in
-                    HStack {
-                        Image(systemName: "internaldrive").foregroundStyle(.secondary)
-                        Text(v.name)
-                        Spacer()
-                        Text("\(Fmt.bytes(v.freeBytes)) free").foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    .font(.caption)
-                }
+                ForEach(lib.volumes, id: \.path) { v in VolumeRow(volume: v) }
             } else {
                 ProgressView().controlSize(.small)
             }
         }
-        .glassCard()
+        .spectralCard(padding: 20)
     }
 }
 
-/// Disk use split by model kind.
+/// One disk: how full it is, with the models on it picked out.
+struct VolumeRow: View {
+    let volume: VolumeUsage
+    var body: some View {
+        let total = max(Double(volume.totalBytes), 1)
+        let used = Double(volume.totalBytes - volume.freeBytes) / total, models = Double(volume.modelBytes) / total
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "internaldrive").foregroundStyle(Spectral.inkTertiary)
+                Text(volume.name).foregroundStyle(Spectral.ink)
+                Spacer()
+                Text("\(Fmt.bytes(volume.freeBytes)) free").monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+            }
+            .font(.caption)
+            HalftoneBar(segments: [.init(fraction: models, color: Spectral.cobalt),
+                                   .init(fraction: max(0, used - models), color: Spectral.inkSecondary)], height: 6)
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(volume.name): \(Fmt.bytes(volume.freeBytes)) free, models use \(Fmt.bytes(volume.modelBytes))")
+    }
+}
+
+/// Disk use split by model kind, as a dot bar with a legend.
 struct KindBar: View {
     let bytesByKind: [String: Int64]
     let total: Int64
     var body: some View {
         let parts = ModelKind.allCases.compactMap { k in bytesByKind[k.rawValue].map { (k, $0) } }
-        VStack(alignment: .leading, spacing: 8) {
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(parts, id: \.0) { k, b in
-                        Capsule().fill(k.tint.gradient)
-                            .frame(width: max(3, geo.size.width * CGFloat(b) / CGFloat(max(total, 1)) - 2))
-                    }
-                }
-            }
-            .frame(height: 10)
-            FlowRow(parts.map { k, b in (k, b) })
-        }
-    }
-    private struct FlowRow: View {
-        let items: [(ModelKind, Int64)]
-        init(_ items: [(ModelKind, Int64)]) { self.items = items }
-        var body: some View {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12, alignment: .leading)], alignment: .leading, spacing: 4) {
-                content
-            }
-            .font(.caption)
-        }
-        @ViewBuilder private var content: some View {
-            ForEach(items, id: \.0) { k, b in
-                HStack(spacing: 5) {
-                    Circle().fill(k.tint).frame(width: 6, height: 6)
-                    Text(k.label).foregroundStyle(.secondary)
-                    Text(Fmt.bytes(b)).monospacedDigit()
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HalftoneBar(segments: parts.map { .init(fraction: Double($0.1) / Double(max(total, 1)), color: $0.0.tint) })
+            FlowRow(spacing: 14) {
+                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.bytes(b), color: k.tint) }
             }
         }
     }
@@ -254,15 +243,14 @@ struct RunningEngineCard: View {
                 Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
             }
             HStack {
+                Spacer()
                 if engine.api == .openAI {
-                    Button("Benchmark", systemImage: "speedometer") { app.benchmark(engine.id) }
+                    IconAction("Benchmark \(engine.run?.modelName ?? engine.name)", systemImage: "speedometer", tint: Spectral.cyan, size: 32) { app.benchmark(engine.id) }
                         .disabled(engine.status != .running || app.runningJobs.contains { $0.kind == "benchmark" })
                 }
-                Spacer()
-                Button("Stop", systemImage: "stop.fill", role: .destructive) { app.stop(engine.id) }
+                IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 32) { app.stop(engine.id) }
                     .disabled(engine.status == .stopping)
             }
-            .controlSize(.large)
         }
         .glassCard()
     }
@@ -294,40 +282,50 @@ struct QuickStartCard: View {
     }
 }
 
-/// Start on the first compatible engine, with the others in a menu.
+/// Start on the first compatible engine. Every start button looks the same; when a model runs on
+/// more than one engine, the others are in its right-click menu.
 struct StartButton: View {
     @Environment(AppModel.self) private var app
     let model: ModelRecord
+    var size: CGFloat = 28
     var body: some View {
         if let first = model.engines.first {
-            if model.engines.count > 1 {
-                Menu {
-                    ForEach(model.engines, id: \.self) { e in
-                        Button("Start on \(app.engineName(e))") { app.start(model, on: e) }
-                    }
-                } label: {
-                    Text("Start")
-                } primaryAction: {
-                    app.start(model, on: first)
+            let others = model.engines.count > 1 ? " (right-click for other engines)" : ""
+            IconAction("Start \(model.name) on \(app.engineName(first))\(others)", systemImage: "play.fill", tint: Spectral.mint, size: size) {
+                app.start(model, on: first)
+            }
+            .disabled(app.isBusy)
+            .contextMenu {
+                ForEach(model.engines, id: \.self) { e in
+                    Button("Start on \(app.engineName(e))") { app.start(model, on: e) }
                 }
-                .fixedSize()
-                .disabled(app.isBusy)
-            } else {
-                Button("Start") { app.start(model, on: first) }.disabled(app.isBusy)
             }
         }
     }
 }
 
 struct RecentActivityCard: View {
+    @Environment(AppModel.self) private var app
     let jobs: [JobRecord]
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            CardTitle(title: "Recent activity", systemImage: "clock.arrow.circlepath")
-            if jobs.isEmpty { Text("Nothing yet.").foregroundStyle(.secondary) }
-            ForEach(jobs) { JobRow(job: $0) }
+            HStack {
+                CardTitle(title: "Recent activity", systemImage: "clock.arrow.circlepath")
+                Spacer()
+                Button { app.linkScreen = .activity } label: {
+                    HStack(spacing: 4) { Text("See all"); Image(systemName: "arrow.right") }.font(.callout)
+                }
+                .buttonStyle(.plain).foregroundStyle(Spectral.cobalt)
+            }
+            if jobs.isEmpty { Text("Nothing yet.").foregroundStyle(Spectral.inkSecondary) }
+            VStack(spacing: 0) {
+                ForEach(Array(jobs.enumerated()), id: \.element.id) { i, job in
+                    if i > 0 { Rectangle().fill(Spectral.hairline).frame(height: 1) }
+                    JobRow(job: job).padding(.vertical, 8)
+                }
+            }
         }
-        .glassCard()
+        .spectralCard(padding: 20)
     }
 }
 
@@ -335,26 +333,28 @@ struct JobRow: View {
     let job: JobRecord
     @State private var expanded = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                icon
-                Text(job.label).lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                icon.frame(width: 22, height: 22)
+                Text(job.label).lineLimit(1).truncationMode(.middle).foregroundStyle(Spectral.ink)
                 Spacer()
                 if job.status == .running {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(String(format: "%.0f s", job.elapsed())).monospacedDigit().foregroundStyle(.secondary)
+                        Text(Fmt.duration(job.elapsed())).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
                     }
                 } else {
-                    Text(job.started.formatted(date: .omitted, time: .shortened)).foregroundStyle(.secondary)
+                    Text(job.started.formatted(date: .omitted, time: .shortened))
+                        .font(.callout.monospaced()).foregroundStyle(Spectral.inkTertiary)
                 }
             }
             if job.status == .running, let p = job.progress {
-                ProgressView(value: p).controlSize(.small)
+                PixelProgress(value: p).frame(height: 8).padding(.leading, 32)
             }
             if let e = job.error {
                 Text(expanded ? e : String(e.split(separator: "\n").first ?? ""))
-                    .font(.caption.monospaced()).foregroundStyle(.red)
+                    .font(.caption.monospaced()).foregroundStyle(Spectral.danger)
                     .textSelection(.enabled)
+                    .padding(.leading, 32)
                     .onTapGesture { expanded.toggle() }
             }
         }
@@ -363,8 +363,12 @@ struct JobRow: View {
     @ViewBuilder private var icon: some View {
         switch job.status {
         case .running: ProgressView().controlSize(.small)
-        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .done: glyph("checkmark", Spectral.ok)
+        case .failed: glyph(job.error == "Cancelled" ? "minus" : "exclamationmark", job.error == "Cancelled" ? Spectral.inkTertiary : Spectral.danger)
         }
+    }
+    private func glyph(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name).font(.system(size: 10, weight: .heavy)).foregroundStyle(color)
+            .frame(width: 22, height: 22).background(Circle().fill(color.opacity(0.14)))
     }
 }

@@ -178,6 +178,50 @@ func makeHubChecks() -> [Check] { [
         expectEqual(await service.engines.currentRuns().map(\.modelName), ["C-Q4_K_M"])
         for r in await service.engines.currentRuns() { _ = try? await service.engines.stop(engineID: r.engineID) }
     }),
+    ("api: queued downloads can be reordered, paused and resumed", {
+        let names = ["A", "B", "C", "D"]
+        var files: [String: Data] = [:]
+        for n in names { files["o/\(n)-GGUF/\(n)-Q4_K_M.gguf"] = GGUFBytes.model() }
+        files["o/E-GGUF/E-Q4_K_M.gguf"] = GGUFBytes.model()
+        let hub = try FakeHub(files: files, slow: ["o/A-GGUF/A-Q4_K_M.gguf", "o/E-GGUF/E-Q4_K_M.gguf"])
+        defer { hub.server.stop() }
+        let own = tempDir()
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                       roots: ScanRoots(ghostStateModels: own), healthInterval: 0.1, hubBase: hub.base)
+        let server = HTTPServer(port: 0) { await service.handle($0) }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        let client = GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: await service.authToken())
+        var ids: [String: String] = [:]
+        for n in names {
+            ids[n] = try await client.hubDownload(repo: "o/\(n)-GGUF", variant: "\(n)-Q4_K_M").id
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+        expectEqual(try await client.job(ids["A"]!).position, 0)
+        expectEqual(try await client.job(ids["D"]!).position, 3)
+        try await client.moveDownload(ids["D"]!, to: 0)          // asks for the front; lands just after the running one
+        try await client.pauseDownload(ids["C"]!)
+        expectEqual(try await client.job(ids["D"]!).position, 1)
+        expectEqual(try await client.job(ids["C"]!).paused, true)
+        do { try await client.moveDownload(ids["A"]!, to: 3); expect(false, "running download moved") } catch {}
+        let d = try await client.job(ids["D"]!, wait: true), b = try await client.job(ids["B"]!, wait: true)
+        expect(d.finished! <= b.finished!, "D went before B")
+        let c = try await client.job(ids["C"]!)
+        expectEqual(c.status, .running); expectEqual(c.waiting, true)   // paused: skipped, still queued
+        try await client.resumeDownload(ids["C"]!)
+        expectEqual(try await client.job(ids["C"]!, wait: true).status, .done)
+        // Pausing the one downloading now stops the transfer; resuming finishes it from what arrived.
+        let e = try await client.hubDownload(repo: "o/E-GGUF", variant: "E-Q4_K_M")
+        try await Task.sleep(nanoseconds: 400_000_000)
+        try await client.pauseDownload(e.id)
+        try await Task.sleep(nanoseconds: 1_800_000_000)
+        let paused = try await client.job(e.id)
+        expectEqual(paused.status, .running); expectEqual(paused.paused, true); expectEqual(paused.waiting, true)
+        expect(!FileManager.default.fileExists(atPath: own + "/o/E-GGUF/E-Q4_K_M.gguf"), "not finished while paused")
+        try await client.resumeDownload(e.id)
+        expectEqual(try await client.job(e.id, wait: true).status, .done)
+        expect(FileManager.default.fileExists(atPath: own + "/o/E-GGUF/E-Q4_K_M.gguf"), "finished after resume")
+    }),
     ("hub: facts from names, README summaries, recommended quantization", {
         let f = HubModel(id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", tags: ["gguf"]).facts
         expectEqual(f.billions, 30); expectEqual(f.activeBillions, 3); expectEqual(f.publisher, "unsloth")

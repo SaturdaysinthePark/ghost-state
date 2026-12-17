@@ -482,6 +482,17 @@ public actor GhostService {
             return .json(["jobs": await jobs.snapshot()])
         case ("POST", let p) where p.count == 3 && p[0] == "jobs" && p[2] == "cancel":
             return await jobs.cancel(p[1]) ? .json(["ok": true] as JSONValue) : .error(404, "No running job \(p[1])")
+        case ("POST", let p) where p.count == 3 && p[0] == "downloads" && ["pause", "resume", "move"].contains(p[2]):
+            let ok: Bool
+            switch p[2] {
+            case "pause": ok = await pauseDownload(p[1])
+            case "resume": ok = await resumeDownload(p[1])
+            default:
+                struct MoveBody: Decodable { var position: Int }
+                guard let m = try? GhostJSON.decoder().decode(MoveBody.self, from: req.body) else { return .error(400, "Expected {\"position\": N}") }
+                ok = await moveDownload(p[1], to: m.position)
+            }
+            return ok ? .json(["ok": true] as JSONValue) : .error(404, "No queued download \(p[1]) that can do that")
         case ("GET", ["hub", "readme"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             return .json(["summary": .string(await Hub.readmeSummary(repo: repo, base: hubBase))] as JSONValue)
@@ -560,13 +571,63 @@ public actor GhostService {
 
     private struct DownloadBody: Decodable { var repo: String; var variant: String; var startWhenDone: Bool? }
 
-    /// Downloads run one at a time; the rest wait their turn (shown as queued in Activity).
-    private var downloadBusy = false
-    private func acquireDownloadSlot() async throws {
-        while downloadBusy { try Task.checkCancellation(); try await Task.sleep(nanoseconds: 300_000_000) }
-        downloadBusy = true
+    /// Downloads run one at a time, in `downloadOrder`; paused ones keep their place but are skipped.
+    private var downloadOrder: [String] = []
+    private var activeDownload: String?
+    private let pausedDownloads = LockedBox<Set<String>>([])
+
+    private func acquireDownloadSlot(_ id: String) async throws {
+        while !(activeDownload == nil && downloadOrder.first(where: { !pausedDownloads.get().contains($0) }) == id) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        activeDownload = id
+        downloadOrder.removeAll { $0 == id }
+        downloadOrder.insert(id, at: 0)
+        await publishQueue()
     }
-    private func releaseDownloadSlot() { downloadBusy = false }
+    private func releaseDownloadSlot(_ id: String) async {
+        if activeDownload == id { activeDownload = nil }
+        await publishQueue()
+    }
+    private func leaveDownloadQueue(_ id: String) async {
+        if activeDownload == id { activeDownload = nil }
+        downloadOrder.removeAll { $0 == id }
+        pausedDownloads.update { $0.remove(id) }
+        await publishQueue()
+    }
+    private func publishQueue() async {
+        let paused = pausedDownloads.get()
+        for (i, id) in downloadOrder.enumerated() { await jobs.setQueue(id, position: i, paused: paused.contains(id)) }
+    }
+
+    /// Pauses a queued or downloading item; it keeps its place and what has arrived so far.
+    public func pauseDownload(_ id: String) async -> Bool {
+        guard downloadOrder.contains(id) else { return false }
+        pausedDownloads.update { $0.insert(id) }
+        await publishQueue()
+        return true
+    }
+    public func resumeDownload(_ id: String) async -> Bool {
+        guard downloadOrder.contains(id) else { return false }
+        pausedDownloads.update { $0.remove(id) }
+        await publishQueue()
+        return true
+    }
+    /// Moves a waiting download to `position` in the queue. The one downloading now is not interrupted,
+    /// so the earliest place a waiting download can take is just after it.
+    public func moveDownload(_ id: String, to position: Int) async -> Bool {
+        guard let from = downloadOrder.firstIndex(of: id), id != activeDownload else { return false }
+        downloadOrder.remove(at: from)
+        let floor = activeDownload == nil ? 0 : 1
+        downloadOrder.insert(id, at: min(max(position, floor), downloadOrder.count))
+        await publishQueue()
+        return true
+    }
+    private func enqueueDownload(_ id: String) async {
+        if !downloadOrder.contains(id) { downloadOrder.append(id) }
+        await publishQueue()
+    }
 
     private func hubDownload(body: Data) async -> HTTPResponse {
         guard let b = try? GhostJSON.decoder().decode(DownloadBody.self, from: body), Self.validRepo(b.repo) else {
@@ -585,21 +646,29 @@ public actor GhostService {
         do {
             let job = try await jobs.submit(kind: "download", label: label) { [weak self] report in
                 guard let self else { throw CancellationError() }
-                var id = idBox.get()
-                for _ in 0..<200 where id.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000); id = idBox.get() }   // set just after submit returns
-                await jobs.setWaiting(id, true)
-                try await self.acquireDownloadSlot()
-                await jobs.setWaiting(id, false)
-                let paths: [String]
-                do {
-                    paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
-                                                   progress: { done, total in report(total > 0 ? Double(done) / Double(total) : 0) },
-                                                   isCancelled: { Task.isCancelled })
-                } catch {
-                    await self.releaseDownloadSlot()
-                    throw error
+                var found = idBox.get()
+                for _ in 0..<200 where found.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000); found = idBox.get() }   // set just after submit returns
+                let id = found
+                await self.enqueueDownload(id)
+                let paused = self.pausedDownloads
+                var paths: [String] = []
+                while true {
+                    do {
+                        await jobs.setWaiting(id, true)
+                        try await self.acquireDownloadSlot(id)
+                        await jobs.setWaiting(id, false)
+                        paths = try await Hub.download(repo: b.repo, files: choice.variant.files, to: dest, base: base,
+                                                       progress: { done, total in report(total > 0 ? Double(done) / Double(total) : 0) },
+                                                       isCancelled: { Task.isCancelled || paused.get().contains(id) })
+                        break
+                    } catch HubError.cancelled where !Task.isCancelled && paused.get().contains(id) {
+                        await self.releaseDownloadSlot(id)   // paused mid-download: wait to be resumed, then carry on from the partial file
+                    } catch {
+                        await self.leaveDownloadQueue(id)
+                        throw error
+                    }
                 }
-                await self.releaseDownloadSlot()
+                await self.leaveDownloadQueue(id)
                 let models = await self.modelList(refresh: true)
                 var started: JSONValue = .null
                 if startAfter, let main = paths.first(where: { !($0 as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }),

@@ -122,6 +122,16 @@ public struct GhostClient: Sendable {
     public func cancel(jobID: String) async throws {
         _ = try await call("/jobs/\(jobID)/cancel", method: "POST", as: JSONValue.self)
     }
+    public func pauseDownload(_ id: String) async throws {
+        _ = try await call("/downloads/\(id)/pause", method: "POST", as: JSONValue.self)
+    }
+    public func resumeDownload(_ id: String) async throws {
+        _ = try await call("/downloads/\(id)/resume", method: "POST", as: JSONValue.self)
+    }
+    /// Moves a waiting download to `position` (0 is next; it never jumps ahead of the one downloading now).
+    public func moveDownload(_ id: String, to position: Int) async throws {
+        _ = try await call("/downloads/\(id)/move", method: "POST", body: ["position": .number(Double(position))], as: JSONValue.self)
+    }
     public func hubVariants(repo: String) async throws -> [HubChoice] {
         try await call("/hub/variants?repo=\(repo)", timeout: 30, as: HubChoices.self).variants
     }
