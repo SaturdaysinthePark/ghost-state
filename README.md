@@ -72,9 +72,9 @@ treats memory as the scarce resource it is on a Mac.
   reminder** (a notification with a Stop button) says when a model has sat unused for a while.
 
 **One address for every model**
-- A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI and Anthropic APIs**. Ask for
+- A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI (Chat Completions and Responses) and Anthropic APIs**. Ask for
   any model by name and Ghost State starts it on the right engine, switching models when needed.
-- Point **Claude Code**, Xcode, Zed, VS Code, Continue, Cline, Aider, Goose, Open WebUI, Jan,
+- Point **Claude Code**, Codex, Xcode, Zed, VS Code, Continue, Cline, Aider, Goose, Open WebUI, Jan,
   Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
   model, paste, and it turns green when the first request arrives).
 - **Claude Code, one session at a time:** `ghoststate claude MODEL` (or the snippet on Connect) starts

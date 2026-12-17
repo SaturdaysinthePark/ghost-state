@@ -19,13 +19,13 @@ hands-on test with real models.
 | Wave 4 | Duplicates across apps, measured fit, per-tool usage, `ghoststate://` links, coding tests | Done |
 | Wave 5 | Drag to reorder and pause queued downloads, saved comparisons, a guided Connect screen, one icon button for every start/stop, Spectral cards on Overview | Done |
 | Wave 6 | Fast and light (Overview 11–21% → 2–3% CPU, Discover 21% → 0.2%), Claude Code one session at a time (`ghoststate claude`), apps gallery on Connect (17 apps), router port and sharing on the network with a key, a model per tool, saved launch settings per model, unused-model clean-up, ⌘K palette, plainer errors | Done |
+| Wave 7 | OpenAI's Responses API on the router (Codex CLI, with function and free-form tools, reasoning and streaming) | Done |
 | 8 | First release: signed and notarized 0.1.0 on GitHub Releases, website | Next |
 
 ## Also planned
 
 - A "Use this model" entry for Ghost State on Hugging Face model pages (the `ghoststate://` links
   are ready; listing needs Hugging Face's approval).
-- OpenAI's Responses API on the router, so Codex CLI can connect.
 - More coding tasks (other languages, multi-file edits).
 - Memory figures for engines that run inside another app (LM Studio).
 

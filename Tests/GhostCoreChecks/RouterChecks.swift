@@ -123,6 +123,81 @@ func makeRouterChecks() -> [Check] { [
             expect(lines.contains { $0.contains("[DONE]") }, "stream end")
         }
     }),
+    ("responses → chat: instructions, history, function and free-form tools", {
+        let r: JSONValue = [
+            "model": "m", "instructions": "You are Codex.", "stream": true, "max_output_tokens": 500,
+            "input": [
+                ["type": "message", "role": "developer", "content": [["type": "input_text", "text": "Follow AGENTS.md."]]],
+                ["type": "message", "role": "user", "content": [["type": "input_text", "text": "fix the bug"]]],
+                ["type": "reasoning", "id": "rs_1", "summary": []],
+                ["type": "function_call", "call_id": "c1", "name": "shell", "arguments": #"{"command":["ls"]}"#],
+                ["type": "function_call_output", "call_id": "c1", "output": "a.txt"],
+                ["type": "custom_tool_call", "call_id": "c2", "name": "apply_patch", "input": "*** Begin Patch"],
+                ["type": "custom_tool_call_output", "call_id": "c2", "output": "Done"],
+            ],
+            "tools": [["type": "function", "name": "shell", "description": "Run", "parameters": ["type": "object"]],
+                      ["type": "custom", "name": "apply_patch", "description": "Patch files", "format": ["type": "grammar", "definition": "start: patch"]],
+                      ["type": "web_search"]],
+            "tool_choice": "auto"]
+        let t = ResponsesBridge.chatRequest(from: r)
+        guard case .array(let m)? = t.chat["messages"] else { expect(false, "no messages"); return }
+        expectEqual(m.map { $0["role"]?.stringValue ?? "" }, ["system", "user", "assistant", "tool", "assistant", "tool"])
+        expectEqual(m[0]["content"], "You are Codex.\n\nFollow AGENTS.md.")   // one system message, first
+        expectEqual(m[2]["tool_calls"]?.arrayFirst?["function"]?["name"], "shell")
+        expectEqual(m[3]["tool_call_id"], "c1")
+        expectEqual(m[4]["tool_calls"]?.arrayFirst?["function"]?["arguments"], #"{"input":"*** Begin Patch"}"#)
+        expectEqual(t.customTools, ["apply_patch"])
+        if case .array(let tools)? = t.chat["tools"] { expectEqual(tools.count, 2) } else { expect(false, "tools") }   // web search dropped
+        expectEqual(t.chat["max_tokens"], 500)
+        expectEqual(t.chat["stream_options"]?["include_usage"], true)
+    }),
+    ("responses ← chat stream: reasoning, text, a free-form tool call, in order", {
+        var tr = ResponsesBridge.StreamTranslator(model: "m", customTools: ["apply_patch"])
+        func chunk(_ delta: JSONValue, finish: String? = nil) -> JSONValue {
+            ["choices": [["index": 0, "delta": delta, "finish_reason": finish.map { .string($0) } ?? .null]]]
+        }
+        var out = tr.translate(chunk(["reasoning_content": "Let me look."]))
+        out += tr.translate(chunk(["content": "I'll patch it."]))
+        out += tr.translate(chunk(["tool_calls": [["index": 0, "id": "call_9", "function": ["name": "apply_patch", "arguments": #"{"input":"*** Begin"#]]]]))
+        out += tr.translate(chunk(["tool_calls": [["index": 0, "function": ["arguments": #" Patch"}"#]]]], finish: "tool_calls"))
+        out += tr.translate(["choices": [], "usage": ["prompt_tokens": 40, "completion_tokens": 12]])
+        out += tr.finish()
+        let events = out.split(separator: "\n").filter { $0.hasPrefix("event: ") }.map { String($0.dropFirst(7)) }
+        expectEqual(events.first, "response.created")
+        expectEqual(events.last, "response.completed")
+        expect(events.contains("response.reasoning_text.delta") && events.contains("response.output_text.delta"), "\(events)")
+        expectEqual(events.filter { $0 == "response.output_item.done" }.count, 3)
+        let datas = out.split(separator: "\n").filter { $0.hasPrefix("data: ") }
+        let seqs = datas.compactMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.dropFirst(6).utf8))["sequence_number"]?.numberValue }
+        expectEqual(seqs, (0..<seqs.count).map(Double.init))
+        guard let last = datas.last, let done = try? JSONDecoder().decode(JSONValue.self, from: Data(last.dropFirst(6).utf8)),
+              case .array(let items)? = done["response"]?["output"] else { expect(false, "no completed response"); return }
+        expectEqual(items.map { $0["type"]?.stringValue ?? "" }, ["reasoning", "message", "custom_tool_call"])
+        expectEqual(items[1]["content"]?.arrayFirst?["text"], "I'll patch it.")
+        expectEqual(items[2]["input"], "*** Begin Patch")
+        expectEqual(items[2]["call_id"], "call_9")
+        expectEqual(done["response"]?["usage"]?["output_tokens"], 12)
+    }),
+    ("router: Responses API (Codex), plain and streamed, with tools", {
+        try await RouterHarness.with { r in
+            let tools = try await r.post("/v1/responses", ["model": "Tiny-Q4_K_M", "input": "read it",
+                "tools": [["type": "function", "name": "read_file", "parameters": ["type": "object"]]]],
+                headers: ["Content-Type": "application/json", "User-Agent": "codex_cli_rs/0.80.0"])
+            expectEqual(tools.status, 200)
+            expectEqual(tools.json?["object"], "response")
+            expectEqual(tools.json?["output"]?.arrayFirst?["type"], "function_call")
+            expectEqual(tools.json?["output"]?.arrayFirst?["name"], "read_file")
+            expectEqual(tools.json?["output"]?.arrayFirst?["arguments"], #"{"filePath":"/tmp/a.txt"}"#)
+            let lines = try await r.stream("/v1/responses", ["model": "Tiny-Q4_K_M", "stream": true, "input": "hi"])
+            let events = lines.filter { $0.hasPrefix("event: ") }.map { String($0.dropFirst(7)) }
+            expectEqual(events.first, "response.created")
+            expectEqual(events.last, "response.completed")
+            expect(events.contains("response.output_text.delta"), "\(events)")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let reqs = try await r.h.client.requests(hours: 1)
+            expect(reqs.contains { $0.tool == "Codex" && $0.api == "responses" }, "recorded as Codex: \(reqs.map(\.tool))")
+        }
+    }),
     ("router: Anthropic Messages API, plain and streamed, with tools", {
         try await RouterHarness.with { r in
             let plain = try await r.post("/v1/messages", ["model": "Tiny-Q4_K_M", "max_tokens": 50, "messages": [["role": "user", "content": "hi"]]],

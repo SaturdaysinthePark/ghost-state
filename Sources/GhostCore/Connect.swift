@@ -80,7 +80,6 @@ public enum ConnectGuide {
         /// False when the app cannot use Ghost State yet, and why.
         public var unsupportedReason: String? {
             switch self {
-            case .codex: "Codex now speaks only OpenAI's Responses API, which Ghost State does not offer yet. It is on the roadmap."
             default: nil
             }
         }
@@ -194,9 +193,19 @@ public enum ConnectGuide {
                 goose session
                 """)
         case .codex:
+            // A profile, so plain `codex` keeps its normal setup; only `codex --profile ghoststate` is local.
             return Snippet(
-                instructions: "Not yet: Codex now speaks only OpenAI's Responses API, which Ghost State does not offer. Use OpenCode, Aider or Goose meanwhile.",
-                text: "")
+                instructions: "Add this to ~/.codex/config.toml, then run codex --profile ghoststate. Your normal codex is unchanged: only that profile uses Ghost State.",
+                text: """
+                [model_providers.ghoststate]
+                name = "Ghost State"
+                base_url = "\(base)/v1"
+                wire_api = "responses"
+
+                [profiles.ghoststate]
+                model_provider = "ghoststate"
+                model = "\(model)"
+                """, file: "config.toml")
         case .xcode:
             return Snippet(
                 instructions: "In Xcode: Settings › Intelligence › Add a Chat Provider › Locally Hosted. Enter the port below and click Add, then choose \(model) from the coding assistant's model menu.",

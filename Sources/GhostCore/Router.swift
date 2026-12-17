@@ -47,6 +47,8 @@ public actor ModelRouter {
             return await forwardOpenAI(path: path, body: req.body, tool: tool)
         case ("POST", "/messages"):
             return await AnthropicBridge.handle(body: req.body, router: self, tool: tool)
+        case ("POST", "/responses"):
+            return await ResponsesBridge.handle(body: req.body, router: self, tool: tool)
         case ("POST", "/messages/count_tokens"):
             return AnthropicBridge.countTokens(body: req.body)
         default:
