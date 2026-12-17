@@ -216,6 +216,11 @@ final class AppModel {
     var isBusy: Bool { !runningJobs.isEmpty }
     func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }
     func isRunning(_ model: ModelRecord) -> Bool { engines.contains { $0.run?.modelID == model.id } }
+    /// The engine a model starts on unless one is picked (the same rule the router uses).
+    func preferredEngine(_ model: ModelRecord) -> String? {
+        EngineChoice.preferred(for: model, saved: router.routerEngines, benchmarks: benchmarks)
+    }
+
     func latestBenchmark(engineID: String, modelID: String) -> BenchmarkResult? {
         benchmarks.last { $0.engineID == engineID && $0.modelID == modelID }
     }

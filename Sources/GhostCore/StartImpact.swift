@@ -77,3 +77,16 @@ public struct StartImpact: Sendable, Hashable {
                     loadSeconds: lastStart ?? max(3, Double(fit.weightsBytes) / 2.5e9 + 3), loadMeasured: lastStart != nil)
     }
 }
+
+/// Which engine starts a model when nobody said: the person's saved choice, else the engine that
+/// ran it fastest in a benchmark here, else Splash where it can (it streams weights under a memory
+/// cap and drafts tokens ahead, so it is usually both faster and lighter), else the first that can.
+public enum EngineChoice {
+    public static func preferred(for model: ModelRecord, saved: [String: String]?, benchmarks: [BenchmarkResult]) -> String? {
+        if let s = saved?[model.id], model.engines.contains(s) { return s }
+        if let best = benchmarks.filter({ $0.modelID == model.id && model.engines.contains($0.engineID) })
+            .max(by: { $0.tokensPerSecond < $1.tokensPerSecond }) { return best.engineID }
+        if model.engines.contains("splash") { return "splash" }
+        return model.engines.first
+    }
+}

@@ -293,7 +293,7 @@ struct StartButton: View {
     let model: ModelRecord
     var size: CGFloat = 28
     var body: some View {
-        if let first = model.engines.first {
+        if let first = app.preferredEngine(model) {
             let others = model.engines.count > 1 ? " (right-click for other engines)" : ""
             IconAction("Start \(model.name) on \(app.engineName(first))\(others)", systemImage: "play.fill", tint: Spectral.mint, size: size) {
                 if app.requestStart(model, on: first) { openWindow(id: "main") }

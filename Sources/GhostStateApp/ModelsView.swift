@@ -162,7 +162,7 @@ struct ModelsView: View {
                 Button("Move to Trash…", role: .destructive) { pendingTrash = m }.disabled(app.isRunning(m))
             }
         } primaryAction: { ids in
-            if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = m.engines.first, !app.isBusy {
+            if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = app.preferredEngine(m), !app.isBusy {
                 app.requestStart(m, on: e)
             }
         }
@@ -327,7 +327,7 @@ struct ModelInspector: View {
     private var toolsRow: some View {
         let savedEngine = app.router.routerEngines?[model.id], savedContext = app.router.routerModelContext?[model.id]
         let saved = savedEngine != nil || savedContext != nil
-        let effectiveEngine = savedEngine ?? model.engines.first ?? ""
+        let effectiveEngine = app.preferredEngine(model) ?? ""
         let effectiveContext = savedContext ?? app.router.routerContextTokens ?? 32768
         let matches = effectiveEngine == engineID && effectiveContext == context
         return VStack(alignment: .leading, spacing: 6) {
@@ -409,7 +409,7 @@ struct ModelInspector: View {
     private func reset() {
         // Start from what tools get for this model, when that was saved.
         let savedEngine = app.router.routerEngines?[model.id].flatMap { model.engines.contains($0) ? $0 : nil }
-        engineID = savedEngine ?? model.engines.first ?? ""
+        engineID = savedEngine ?? app.preferredEngine(model) ?? ""
         let fallback = model.contextLength.map { min($0, 16384) } ?? 16384
         context = app.router.routerModelContext?[model.id] ?? [4096, 8192, 16384, 32768, 65536, 131072].last { $0 <= fallback } ?? 4096
         memoryLimit = 0

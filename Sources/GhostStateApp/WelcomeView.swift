@@ -51,7 +51,7 @@ struct WelcomeView: View {
             HStack {
                 Text("Ghost State runs on this Mac only. No account, no telemetry.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if let m = firstModel, let engine = m.engines.first {
+                if let m = firstModel, let engine = app.preferredEngine(m) {
                     Button("Later") { welcomed = true; dismiss() }
                     Button("Start \(m.name)") { welcomed = true; dismiss(); app.requestStart(m, on: engine) }
                         .buttonStyle(.borderedProminent)

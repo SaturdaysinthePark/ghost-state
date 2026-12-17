@@ -47,6 +47,18 @@ func makeWave4Checks() -> [Check] { [
 ] }
 
 func makeLinkChecks() -> [Check] { [
+    ("engine choice: saved, else fastest measured, else Splash, else the first", {
+        let m = ModelRecord(id: "m", name: "M", path: "/m.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local,
+                            engines: ["llamacpp", "splash"], notes: "", kind: .text)
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: []), "splash")
+        let b = [BenchmarkResult(engineID: "llamacpp", modelID: "m", tokensPerSecond: 85, tokens: 1, seconds: 1, date: Date()),
+                 BenchmarkResult(engineID: "splash", modelID: "m", tokensPerSecond: 60, tokens: 1, seconds: 1, date: Date())]
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: b), "llamacpp")          // measured faster wins
+        expectEqual(EngineChoice.preferred(for: m, saved: ["m": "splash"], benchmarks: b), "splash")  // the person's choice wins
+        expectEqual(EngineChoice.preferred(for: m, saved: ["m": "mlx"], benchmarks: []), "splash")     // a choice that cannot run it is ignored
+        var plain = m; plain.engines = ["llamacpp", "lmstudio"]
+        expectEqual(EngineChoice.preferred(for: plain, saved: nil, benchmarks: []), "llamacpp")
+    }),
     ("opencode: adds Ghost State as a provider, keeps the rest, updates, removes, leaves commented files alone", {
         let home = tempDir()
         let oc = OpenCodeConfig(home: home)

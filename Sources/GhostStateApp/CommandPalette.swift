@@ -27,7 +27,7 @@ struct CommandPalette: View {
             out.append(Item(id: "stop-\(e.id)", title: "Stop \(name)", detail: e.name, symbol: "stop.fill") { app.stop(e.id) })
         }
         for m in app.textModels where !app.isRunning(m) {
-            guard let engine = m.engines.first else { continue }
+            guard let engine = app.preferredEngine(m) else { continue }
             out.append(Item(id: "start-\(m.id)", title: "Start \(m.name)", detail: "\(Fmt.bytes(m.sizeBytes)) · \(app.engineName(engine))", symbol: "play.fill") {
                 app.requestStart(m, on: engine)
             })

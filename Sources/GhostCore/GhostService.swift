@@ -300,7 +300,7 @@ public actor GhostService {
         for _ in 0..<3 {
             if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
             let cfg = currentConfig()
-            guard let engineID = cfg.routerEngines?[model.id].flatMap({ model.engines.contains($0) ? $0 : nil }) ?? model.engines.first else {
+            guard let engineID = EngineChoice.preferred(for: model, saved: cfg.routerEngines, benchmarks: benchmarks) else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
             }
             let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
