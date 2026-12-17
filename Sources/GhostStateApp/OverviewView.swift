@@ -289,18 +289,19 @@ struct QuickStartCard: View {
 /// more than one engine, the others are in its right-click menu.
 struct StartButton: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow   // the preview shows in the main window, also when started from the menu bar
     let model: ModelRecord
     var size: CGFloat = 28
     var body: some View {
         if let first = model.engines.first {
             let others = model.engines.count > 1 ? " (right-click for other engines)" : ""
             IconAction("Start \(model.name) on \(app.engineName(first))\(others)", systemImage: "play.fill", tint: Spectral.mint, size: size) {
-                app.start(model, on: first)
+                if app.requestStart(model, on: first) { openWindow(id: "main") }
             }
             .disabled(app.isBusy)
             .contextMenu {
                 ForEach(model.engines, id: \.self) { e in
-                    Button("Start on \(app.engineName(e))") { app.start(model, on: e) }
+                    Button("Start on \(app.engineName(e))") { if app.requestStart(model, on: e) { openWindow(id: "main") } }
                 }
             }
         }

@@ -1,0 +1,79 @@
+import Foundation
+
+/// How fast a model will answer here: measured when it has been, else estimated from how fast this
+/// Mac runs its other models. Generating each token reads the model's active weights once, so speed
+/// is roughly this Mac's effective memory bandwidth divided by those bytes.
+public struct SpeedEstimate: Codable, Sendable, Hashable {
+    public enum Source: String, Codable, Sendable {
+        /// A benchmark of this model on this engine.
+        case measured
+        /// Answers this model gave tools through the router.
+        case observed
+        /// Worked out from other models' measurements on this Mac.
+        case estimated
+    }
+    public var low: Double
+    public var high: Double
+    public var source: Source
+    public var date: Date?
+
+    public var text: String {
+        low == high || high - low < 2 ? String(format: "%.0f tok/s", low) : String(format: "%.0f–%.0f tok/s", low, high)
+    }
+
+    /// Bytes read per generated token: all the weights for a dense model, the active share for a
+    /// mixture of experts ("35B-A3B" reads about 3/35 of them).
+    public static func activeBytes(_ m: ModelRecord) -> Int64? {
+        let weights = m.sizeBytes - (m.sparseBytes ?? 0)
+        guard weights > 0 else { return nil }
+        let (total, active) = HubFacts.parameters(in: m.parameters.isEmpty ? m.name : m.parameters + " " + m.name)
+        if let total, let active, total > 0, active < total { return Int64(Double(weights) * active / total) }
+        return weights
+    }
+
+    public static func estimate(model: ModelRecord, engineID: String, models: [ModelRecord],
+                                benchmarks: [BenchmarkResult], requests: [RequestRecord]) -> SpeedEstimate? {
+        if let b = benchmarks.filter({ $0.modelID == model.id && $0.engineID == engineID }).max(by: { $0.date < $1.date }) {
+            return SpeedEstimate(low: b.tokensPerSecond, high: b.tokensPerSecond, source: .measured, date: b.date)
+        }
+        let seen = requests.filter { $0.model == model.name }.compactMap(\.tokensPerSecond).sorted()
+        if seen.count >= 3 {
+            return SpeedEstimate(low: seen[seen.count / 4], high: seen[seen.count * 3 / 4], source: .observed, date: requests.first?.time)
+        }
+        // Speculative engines (Splash) run faster than bandwidth alone suggests: only trust their own measurements.
+        guard engineID != "splash", let bytes = activeBytes(model), bytes > 0 else { return nil }
+        let byID = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let rates: [Double] = benchmarks.filter { $0.engineID != "splash" }.compactMap { b in
+            guard let m = byID[b.modelID], let a = activeBytes(m) else { return nil }
+            return b.tokensPerSecond * Double(a)   // effective bytes per second
+        }.sorted()
+        guard !rates.isEmpty else { return nil }
+        let rate = rates[rates.count / 2]
+        let mid = rate / Double(bytes)
+        return SpeedEstimate(low: mid * 0.75, high: mid * 1.15, source: .estimated, date: nil)
+    }
+}
+
+/// What starting a model will do: memory before and after, what stops, speed, and load time.
+public struct StartImpact: Sendable, Hashable {
+    public var fit: FitEstimate
+    /// Memory left once it runs (negative: what macOS must compress or swap from other apps).
+    public var leftBytes: Int64
+    /// The model that will be stopped first, and what that frees.
+    public var stops: (name: String, bytes: Int64)?
+    public var speed: SpeedEstimate?
+    /// Seconds to load: the last start's time when known, else the weights read at about 2.5 GB/s.
+    public var loadSeconds: Double
+    public var loadMeasured: Bool
+
+    public static func == (a: StartImpact, b: StartImpact) -> Bool {
+        a.fit == b.fit && a.leftBytes == b.leftBytes && a.stops?.name == b.stops?.name && a.speed == b.speed && a.loadSeconds == b.loadSeconds
+    }
+    public func hash(into h: inout Hasher) { h.combine(fit); h.combine(leftBytes); h.combine(loadSeconds) }
+
+    public static func make(fit: FitEstimate, model: ModelRecord, stopping: (name: String, bytes: Int64)?, speed: SpeedEstimate?,
+                            lastStart: Double?) -> StartImpact {
+        StartImpact(fit: fit, leftBytes: fit.budgetBytes - fit.totalBytes, stops: stopping, speed: speed,
+                    loadSeconds: lastStart ?? max(3, Double(fit.weightsBytes) / 2.5e9 + 3), loadMeasured: lastStart != nil)
+    }
+}

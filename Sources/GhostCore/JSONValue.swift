@@ -68,9 +68,9 @@ public enum GhostJSON {
     }
 
     /// Plain JSON with no key renaming, for passing other programs' payloads through untouched.
-    public static func compactEncoder() -> JSONEncoder {
+    public static func compactEncoder(pretty: Bool = false) -> JSONEncoder {
         let e = JSONEncoder()
-        e.outputFormatting = [.withoutEscapingSlashes]
+        e.outputFormatting = pretty ? [.withoutEscapingSlashes, .prettyPrinted, .sortedKeys] : [.withoutEscapingSlashes]
         return e
     }
 

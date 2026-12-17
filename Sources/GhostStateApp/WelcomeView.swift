@@ -53,7 +53,7 @@ struct WelcomeView: View {
                 Spacer()
                 if let m = firstModel, let engine = m.engines.first {
                     Button("Later") { welcomed = true; dismiss() }
-                    Button("Start \(m.name)") { app.start(m, on: engine); welcomed = true; dismiss() }
+                    Button("Start \(m.name)") { welcomed = true; dismiss(); app.requestStart(m, on: engine) }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                         .help("Starts the smallest model that fits comfortably, so you can try it in Chat or from a tool")

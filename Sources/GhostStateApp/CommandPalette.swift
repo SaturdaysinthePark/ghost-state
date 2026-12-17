@@ -29,7 +29,7 @@ struct CommandPalette: View {
         for m in app.textModels where !app.isRunning(m) {
             guard let engine = m.engines.first else { continue }
             out.append(Item(id: "start-\(m.id)", title: "Start \(m.name)", detail: "\(Fmt.bytes(m.sizeBytes)) · \(app.engineName(engine))", symbol: "play.fill") {
-                app.start(m, on: engine)
+                app.requestStart(m, on: engine)
             })
         }
         for s in SidebarItem.allCases {

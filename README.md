@@ -76,7 +76,10 @@ treats memory as the scarce resource it is on a Mac.
   any model by name and Ghost State starts it on the right engine, switching models when needed.
 - Point **Claude Code**, Codex, Xcode, Zed, VS Code, Continue, Cline, Aider, Goose, Open WebUI, Jan,
   Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
-  model, paste, and it turns green when the first request arrives).
+  model, paste, and it turns green when the first request arrives). OpenCode is one click: Ghost State
+  adds itself to OpenCode's settings with every model, and keeps the list current.
+- **Before a model starts,** a preview shows what it will do: memory used and left (or what macOS must
+  compress), what stops first, its speed (measured, or estimated from your other models), and load time.
 - **What's using memory:** every app's memory, grouped by kind (browsers, office, communication…). When a
   model won't fit, or memory runs short while one runs, Ghost State suggests apps you aren't using to quit,
   with how much that frees. Quitting is the polite kind: apps can still ask to save.

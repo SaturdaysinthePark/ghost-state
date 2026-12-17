@@ -115,7 +115,7 @@ struct MainView: View {
         .confirmationDialog("Start \(app.startRequest?.name ?? "")?",
                             isPresented: Binding(get: { app.startRequest != nil }, set: { if !$0 { app.startRequest = nil } })) {
             if let m = app.startRequest, let e = m.engines.first {
-                Button("Start on \(app.engineName(e))") { app.start(m, on: e); app.startRequest = nil }
+                Button("Start on \(app.engineName(e))") { app.requestStart(m, on: e); app.startRequest = nil }
             }
             Button("Cancel", role: .cancel) { app.startRequest = nil }
         } message: {
@@ -125,6 +125,9 @@ struct MainView: View {
             Button("OK") { app.linkProblem = nil }
         } message: { Text(app.linkProblem ?? "") }
         .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
+        .sheet(item: Binding(get: { app.pendingStart }, set: { app.pendingStart = $0 })) { p in
+            StartPreview(pending: p).environment(app)
+        }
         .sheet(isPresented: Binding(get: { app.showPalette }, set: { app.showPalette = $0 })) {
             CommandPalette(go: { section = $0 }).environment(app)
         }

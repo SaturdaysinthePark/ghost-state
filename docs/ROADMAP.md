@@ -21,6 +21,7 @@ hands-on test with real models.
 | Wave 6 | Fast and light (Overview 11–21% → 2–3% CPU, Discover 21% → 0.2%), Claude Code one session at a time (`ghoststate claude`), apps gallery on Connect (17 apps), router port and sharing on the network with a key, a model per tool, saved launch settings per model, unused-model clean-up, ⌘K palette, plainer errors | Done |
 | Wave 7 | OpenAI's Responses API on the router (Codex CLI, with function and free-form tools, reasoning and streaming) | Done |
 | Wave 8 | What's using memory: per-app memory by kind, quit suggestions when a model won't fit or memory is short; OpenCode lists every model | Done |
+| Wave 9 | Start preview (memory, speed, load time, what stops); one-click "Add to OpenCode" that keeps its model list current | Done |
 | 8 | First release: signed and notarized 0.1.0 on GitHub Releases, website | Next |
 
 ## Also planned

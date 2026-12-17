@@ -114,8 +114,9 @@ struct ConnectView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-            Step(number: 3, title: snip.file.map { "Save this as \($0)" } ?? "Paste this") {
+            Step(number: 3, title: tool == .openCode ? "Add it to OpenCode" : snip.file.map { "Save this as \($0)" } ?? "Paste this") {
                 VStack(alignment: .leading, spacing: 10) {
+                    if tool == .openCode { OpenCodeSetup() }
                     Text(snip.instructions).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                     if let docs = tool.docs, let url = URL(string: docs) {
                         Link(destination: url) { Label("\(tool.title)'s own setup guide", systemImage: "arrow.up.right.square") }
@@ -269,6 +270,48 @@ struct ConnectView: View {
         }
         .spectralCard(padding: 22)
     }
+}
+
+/// One click to add Ghost State to OpenCode's settings (and keep its model list current), or take it out.
+private struct OpenCodeSetup: View {
+    @Environment(AppModel.self) private var app
+    @State private var status: OpenCodeConfig.Status = .absent
+
+    var body: some View {
+        let names = app.textModels.map(\.name).sorted()
+        VStack(alignment: .leading, spacing: 8) {
+            switch status {
+            case .absent, .notAdded:
+                HStack(spacing: 10) {
+                    Button { app.addToOpenCode(); refresh() } label: { Label("Add Ghost State to OpenCode", systemImage: "plus.circle.fill") }
+                        .buttonStyle(.borderedProminent).disabled(names.isEmpty)
+                    Text("All \(names.count) models, in its model picker")
+                        .font(.callout).foregroundStyle(Spectral.inkSecondary)
+                }
+                Text(status == .absent
+                     ? "Creates ~/.config/opencode/opencode.json with only Ghost State in it."
+                     : "Adds Ghost State to ~/.config/opencode/opencode.json. Nothing else in the file changes, your default model included, and the original is kept as opencode.json.ghoststate-backup.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+            case .added(let listed):
+                HStack(spacing: 10) {
+                    Label("In OpenCode with \(listed.count) model\(listed.count == 1 ? "" : "s")", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
+                    Spacer()
+                    if listed != names { Button("Update List") { app.addToOpenCode(); refresh() } }
+                    Button("Remove") { app.removeFromOpenCode(); refresh() }
+                }
+                Text("Ghost State keeps the list current as you add or remove models. Restart OpenCode if it was open, then pick a Ghost State model.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+            case .unreadable(let why):
+                Label(why, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Spectral.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Or do it by hand:").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary).padding(.top, 6)
+        }
+        .onAppear(perform: refresh)
+    }
+
+    private func refresh() { status = OpenCodeConfig().status() }
 }
 
 /// A port number with an Apply button (the router restarts on the new port; if it cannot, it stays put).

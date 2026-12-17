@@ -148,7 +148,7 @@ struct ModelsView: View {
         .contextMenu(forSelectionType: ModelRecord.ID.self) { ids in
             if let id = ids.first, let m = app.models.first(where: { $0.id == id }) {
                 ForEach(m.engines, id: \.self) { e in
-                    Button("Start on \(app.engineName(e))") { app.start(m, on: e) }.disabled(app.isBusy)
+                    Button("Start on \(app.engineName(e))") { app.requestStart(m, on: e) }.disabled(app.isBusy)
                 }
                 if !m.engines.isEmpty { Divider() }
                 Button("Show in Finder") { app.reveal(m.path) }
@@ -163,7 +163,7 @@ struct ModelsView: View {
             }
         } primaryAction: { ids in
             if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = m.engines.first, !app.isBusy {
-                app.start(m, on: e)
+                app.requestStart(m, on: e)
             }
         }
         .overlay {
@@ -307,7 +307,7 @@ struct ModelInspector: View {
                 Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
                 Button {
-                    app.start(model, on: engineID, options: launchOptions)
+                    app.requestStart(model, on: engineID, options: launchOptions)
                 } label: {
                     Label("Start on \(app.engineName(engineID))", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }

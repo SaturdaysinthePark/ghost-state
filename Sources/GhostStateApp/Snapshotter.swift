@@ -25,6 +25,13 @@ import SwiftUI
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                              to: "\(dir)/\(item.rawValue)-light.png", light: true)
             }
+            // The start preview: the biggest model with a benchmark, and the smallest model.
+            let measured = app.textModels.filter { m in app.benchmarks.contains { $0.modelID == m.id && $0.engineID == "llamacpp" } }
+            for (name, m) in [("start-preview", measured.max { $0.sizeBytes < $1.sizeBytes }), ("start-preview-small", app.textModels.min { $0.sizeBytes < $1.sizeBytes })] {
+                guard let m, let e = m.engines.contains("llamacpp") ? "llamacpp" : m.engines.first else { continue }
+                let p = AppModel.PendingStart(model: m, engineID: e, options: LaunchOptions(contextTokens: 32768))
+                await render(StartPreview(pending: p).environment(app).background(Spectral.surface), size: NSSize(width: 560, height: 760), to: "\(dir)/\(name).png")
+            }
             // The cards below the fold, which a window-sized render never reaches.
             for light in [false, true] {
                 await render(lowerCards(app).environment(app), size: NSSize(width: 980, height: 1700),

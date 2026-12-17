@@ -47,6 +47,53 @@ func makeWave4Checks() -> [Check] { [
 ] }
 
 func makeLinkChecks() -> [Check] { [
+    ("opencode: adds Ghost State as a provider, keeps the rest, updates, removes, leaves commented files alone", {
+        let home = tempDir()
+        let oc = OpenCodeConfig(home: home)
+        expectEqual(oc.status(), .absent)
+        try oc.add(models: ["A", "B"], port: 47821, contextTokens: 32768)
+        expectEqual(oc.status(), .added(models: ["A", "B"]))
+        // Someone else's settings are kept.
+        try Data(#"{"model":"anthropic/x","theme":"dark","provider":{"other":{"name":"Other"}}}"#.utf8).write(to: oc.url)
+        expectEqual(oc.status(), .notAdded)
+        try oc.add(models: ["A", "B", "C"], port: 47821, contextTokens: 16384)
+        let json = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: oc.url))
+        expectEqual(json["model"], "anthropic/x")
+        expectEqual(json["theme"], "dark")
+        expectEqual(json["provider"]?["other"]?["name"], "Other")
+        expectEqual(json["provider"]?["ghoststate"]?["options"]?["baseURL"], "http://127.0.0.1:47821/v1")
+        expectEqual(json["provider"]?["ghoststate"]?["models"]?["C"]?["limit"]?["context"], 16384)
+        expect(FileManager.default.fileExists(atPath: oc.url.path + ".ghoststate-backup"), "backup of the original")
+        try oc.remove()
+        let after = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: oc.url))
+        expectEqual(after["provider"]?["ghoststate"], nil)
+        expectEqual(after["provider"]?["other"]?["name"], "Other")
+        // A file with comments is not rewritten.
+        try Data("// mine\n{\"model\": \"x\"}".utf8).write(to: oc.url)
+        if case .unreadable = oc.status() {} else { expect(false, "comments not detected") }
+        do { try oc.add(models: ["A"], port: 47821, contextTokens: 32768); expect(false, "commented file rewritten") } catch {}
+        expectEqual(String(decoding: try Data(contentsOf: oc.url), as: UTF8.self), "// mine\n{\"model\": \"x\"}")
+    }),
+    ("start preview: speed measured, observed, or estimated from this Mac's other models", {
+        func model(_ id: String, _ params: String, _ gb: Double) -> ModelRecord {
+            ModelRecord(id: id, name: id, path: "/m/\(id).gguf", sizeBytes: Int64(gb * 1e9), format: .gguf, quant: "Q4_K_M",
+                        source: "", sourceKind: .local, engines: ["llamacpp"], notes: "", kind: .text, parameters: params)
+        }
+        let dense = model("dense8", "8B", 5), moe = model("moe30", "30B-A3B", 18), fresh = model("new", "4B", 2.5)
+        expectEqual(SpeedEstimate.activeBytes(moe), Int64(18e9 * 3 / 30))
+        let bench = [BenchmarkResult(engineID: "llamacpp", modelID: "dense8", tokensPerSecond: 40, tokens: 400, seconds: 10, date: Date()),
+                     BenchmarkResult(engineID: "splash", modelID: "moe30", tokensPerSecond: 999, tokens: 400, seconds: 1, date: Date())]
+        let measured = SpeedEstimate.estimate(model: dense, engineID: "llamacpp", models: [dense, moe, fresh], benchmarks: bench, requests: [])
+        expectEqual(measured?.source, .measured); expectEqual(measured?.low, 40)
+        // 40 tok/s × 5 GB = 200 GB/s here; a 2.5 GB model: about 80 tok/s. Splash's speculative figure is ignored.
+        let est = SpeedEstimate.estimate(model: fresh, engineID: "llamacpp", models: [dense, moe, fresh], benchmarks: bench, requests: [])
+        expectEqual(est?.source, .estimated)
+        expect((est?.low ?? 0) < 80 && (est?.high ?? 0) > 80, "\(String(describing: est))")
+        expectEqual(SpeedEstimate.estimate(model: fresh, engineID: "splash", models: [dense, fresh], benchmarks: bench, requests: []), nil)
+        let reqs = (0..<4).map { i in RequestRecord(time: Date(), model: "new", engine: "llamacpp", tool: "t", api: "openai", promptTokens: 1,
+                                                     completionTokens: 101, seconds: 2, timeToFirstToken: 1, status: 200) }
+        expectEqual(SpeedEstimate.estimate(model: fresh, engineID: "llamacpp", models: [fresh], benchmarks: [], requests: reqs)?.source, .observed)
+    }),
     ("app memory: grouped by app bundle, categorised, and what to suggest quitting", {
         expectEqual(AppMemory.outerBundle(of: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"),
                     "/Applications/Google Chrome.app")

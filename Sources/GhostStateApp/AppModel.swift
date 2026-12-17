@@ -18,6 +18,9 @@ final class AppModel {
     var linkScreen: SidebarItem?
     /// The ⌘K command palette is open.
     var showPalette = false
+    /// A start waiting on the "Start model?" preview.
+    var pendingStart: PendingStart?
+    struct PendingStart: Identifiable { let id = UUID(); var model: ModelRecord; var engineID: String; var options: LaunchOptions }
 
     // What other apps use (see AppModel+Apps.swift).
     var appUsage: [AppUsage] = []
@@ -240,6 +243,29 @@ final class AppModel {
             library = try await client.library()
             benchmarks = try await client.benchmarks()
         } catch { report(error) }
+        syncOpenCode()
+    }
+
+    // MARK: apps that use Ghost State
+
+    /// After "Add to OpenCode", keep OpenCode's list of Ghost State models current as models come and go.
+    func syncOpenCode() {
+        guard UserDefaults.standard.bool(forKey: "openCodeSync") else { return }
+        let names = textModels.map(\.name).sorted()
+        let oc = OpenCodeConfig()
+        guard !names.isEmpty, case .added(let listed) = oc.status(), listed != names else { return }
+        try? oc.add(models: names, port: routerPort, contextTokens: router.routerContextTokens ?? 32768)
+    }
+
+    func addToOpenCode() {
+        do {
+            try OpenCodeConfig().add(models: textModels.map(\.name), port: routerPort, contextTokens: router.routerContextTokens ?? 32768)
+            UserDefaults.standard.set(true, forKey: "openCodeSync")
+        } catch { report(error) }
+    }
+
+    func removeFromOpenCode() {
+        do { try OpenCodeConfig().remove(); UserDefaults.standard.set(false, forKey: "openCodeSync") } catch { report(error) }
     }
 
     func refreshLibrary() async {
@@ -376,6 +402,35 @@ final class AppModel {
     func refreshBenchmarks() async {
         guard let client, let b = try? await client.benchmarks() else { return }
         benchmarks = b
+    }
+
+    /// Starts from a button: shows what starting will do first (memory, speed, load time), unless the
+    /// person chose to skip that for models that fit easily. Returns true when the preview is shown.
+    @discardableResult
+    func requestStart(_ model: ModelRecord, on engineID: String, options: LaunchOptions = LaunchOptions()) -> Bool {
+        var opts = options
+        if opts.contextTokens == nil { opts.contextTokens = router.routerModelContext?[model.id] ?? router.routerContextTokens ?? 32768 }
+        let skip = UserDefaults.standard.bool(forKey: "skipStartPreview")
+        if skip, fit(model, context: opts.contextTokens ?? 32768, options: opts)?.verdict == .fits {
+            start(model, on: engineID, options: opts)
+            return false
+        }
+        pendingStart = PendingStart(model: model, engineID: engineID, options: opts)
+        return true
+    }
+
+    /// What starting `model` would do now.
+    func impact(_ model: ModelRecord, engineID: String, options: LaunchOptions) -> StartImpact? {
+        guard let fit = fit(model, context: options.contextTokens ?? 32768, options: options) else { return nil }
+        let other = runningEngine.flatMap { e -> (name: String, bytes: Int64)? in
+            guard let r = e.run, r.modelID != model.id else { return nil }
+            return (r.modelName, Int64(e.footprintBytes ?? 0))
+        }
+        let speed = SpeedEstimate.estimate(model: model, engineID: engineID, models: models, benchmarks: benchmarks, requests: requests)
+        // The last time this model started, how long it took.
+        let last = activity.filter { $0.kind == "start" && $0.status == .done && $0.label.hasPrefix("Start \(model.name) ") }
+            .max { $0.started < $1.started }.map { $0.elapsed() }
+        return StartImpact.make(fit: fit, model: model, stopping: other, speed: speed, lastStart: last)
     }
 
     func start(_ model: ModelRecord, on engineID: String, options: LaunchOptions = LaunchOptions()) {
