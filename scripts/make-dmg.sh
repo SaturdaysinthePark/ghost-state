@@ -17,7 +17,7 @@ DMG="dist/GhostState-$VERSION.dmg"
 
 if [ -n "${DEVELOPER_ID:-}" ]; then
   echo "Signing with $DEVELOPER_ID…"
-  for exe in ghoststated ghoststate "Ghost State"; do
+  for exe in ghoststated ghoststate ghoststate-apple "Ghost State"; do
     codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$APP/Contents/MacOS/$exe"
   done
   codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$APP"

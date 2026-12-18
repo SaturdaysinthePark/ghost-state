@@ -78,6 +78,9 @@ treats memory as the scarce resource it is on a Mac.
   Raycast or your own scripts at it: the Connect screen walks you through each (pick a tool, pick a
   model, paste, and it turns green when the first request arrives). OpenCode is one click: Ghost State
   adds itself to OpenCode's settings with every model, and keeps the list current.
+- **Apple's on-device model:** on macOS 26+ with Apple Intelligence on, the model built into macOS is
+  listed like any other (nothing to download) and answers through the same address. It holds a few
+  thousand tokens at once and doesn't call tools, so it suits quick jobs rather than coding agents.
 - **App recipes:** research models that come with their own web app run as engines too. Ghost State
   installs the app from its source, downloads the checkpoint, starts it on a free port and opens it.
   Apple's FLiTo (one photo to a 3D object) is built in; add more as JSON files in `~/.ghoststate/recipes/`.

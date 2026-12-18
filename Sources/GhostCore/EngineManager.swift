@@ -134,7 +134,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 

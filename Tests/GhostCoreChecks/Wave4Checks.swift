@@ -195,6 +195,24 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("apple on-device: chat requests become instructions and a prompt; errors are explained", {
+        let body: JSONValue = ["model": "apple-on-device", "temperature": 0.2, "max_tokens": 100, "stream": true, "stream_options": ["include_usage": true],
+                               "messages": [["role": "system", "content": "Be brief."], ["role": "developer", "content": "Use British spelling."],
+                                            ["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello!"],
+                                            ["role": "user", "content": [["type": "text", "text": "What colour is the sky?"]]]]]
+        guard let c = AppleOnDevice.conversation(from: body) else { expect(false, "not parsed"); return }
+        expectEqual(c.instructions, "Be brief.\n\nUse British spelling.")
+        expect(c.prompt.hasSuffix("User: What colour is the sky?") && c.prompt.contains("Assistant: Hello!"), c.prompt)
+        expectEqual(c.temperature, 0.2); expectEqual(c.maxTokens, 100); expectEqual(c.stream, true); expectEqual(c.includeUsage, true)
+        expectEqual(AppleOnDevice.conversation(from: ["messages": [["role": "user", "content": "Hi"]]])?.prompt, "Hi")
+        expectEqual(AppleOnDevice.conversation(from: ["messages": []]), nil)
+        struct E: Error, CustomStringConvertible { var description: String }
+        expectEqual(AppleOnDevice.explain(E(description: "exceededContextWindowSize"), contextTokens: 8192).status, 400)
+        expect(AppleOnDevice.explain(E(description: "Detected content likely to be unsafe"), contextTokens: 8192).message.contains("declined"), "unsafe → declined")
+        let a = AppleOnDeviceAdapter(executable: "/nonexistent")
+        if case .compatible = a.compatibility(with: AppleOnDevice.record(contextTokens: 8192)) {} else { expect(false, "runs its own model") }
+        expectEqual(a.detect().installed, false)   // no server program there
+    }),
     ("app recipe: installs from git, lists its checkpoint, starts its web app, stops", {
         let fm = FileManager.default
         // The "code": a git repository with a setup script.

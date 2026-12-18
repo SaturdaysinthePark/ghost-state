@@ -202,7 +202,7 @@ struct ModelInspector: View {
                 if !model.enginesAfterJoining.isEmpty { joinSection }
                 details
                 copies
-                file
+                if !model.path.hasPrefix("apple://") { file }   // Apple's model is part of macOS, not a file
             }
             .padding(16)
         }

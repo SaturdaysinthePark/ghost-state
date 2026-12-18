@@ -440,6 +440,10 @@ public actor GhostService {
                 }
                 return m
             }
+            // Apple's on-device model is part of macOS, not a file: listed when its engine can run it.
+            if adapters.contains(where: { $0.id == "apple" && $0.detect().installed }) {
+                models.append(AppleOnDevice.record(contextTokens: AppleOnDevice.status().contextTokens))
+            }
             modelsScannedAt = Date()
         }
         return models

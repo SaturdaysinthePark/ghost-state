@@ -111,6 +111,10 @@ struct InstallPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             if engine.install?.method == .recipe, let recipe = AppRecipes.all().first(where: { $0.engineID == engine.id }) {
                 RecipePanel(recipe: recipe)
+            } else if engine.id == "apple" {
+                Label("Apple's on-device model isn't available", systemImage: "apple.logo").font(.headline)
+                Text(AppleOnDevice.status().reason ?? "It needs macOS 26 and Apple Intelligence.").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
             Label("\(engine.name) is not installed", systemImage: "arrow.down.circle").font(.headline)
             if let recipe = engine.install {

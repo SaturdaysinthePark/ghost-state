@@ -16,12 +16,13 @@ echo "Building $CONFIG ($VERSION)…"
 swift build -c "$CONFIG" --product GhostStateApp
 swift build -c "$CONFIG" --product ghoststated
 swift build -c "$CONFIG" --product ghoststate
+swift build -c "$CONFIG" --product ghoststate-apple
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GhostStateApp" "$APP/Contents/MacOS/Ghost State"
-cp "$BIN/ghoststated" "$BIN/ghoststate" "$APP/Contents/MacOS/"
+cp "$BIN/ghoststated" "$BIN/ghoststate" "$BIN/ghoststate-apple" "$APP/Contents/MacOS/"
 
 # Icon: drawn by a script, so there is no binary art to keep in sync.
 ICONSET="$(mktemp -d)/AppIcon.iconset"
@@ -56,7 +57,7 @@ PLIST
 
 # Ad-hoc signature (inside out) so macOS keeps permissions such as notifications between launches.
 # Release builds for others are signed with a Developer ID and notarized instead.
-for exe in ghoststated ghoststate "Ghost State"; do
+for exe in ghoststated ghoststate ghoststate-apple "Ghost State"; do
   codesign --force --options runtime --sign - "$APP/Contents/MacOS/$exe"
 done
 codesign --force --options runtime --sign - "$APP"
