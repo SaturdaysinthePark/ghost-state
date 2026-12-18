@@ -143,7 +143,7 @@ final class AppModel {
             fitMemory = s.system
         }
         // The rest only when it changed: assigning `state` redraws every view that reads it.
-        if let old = state, old.version == s.version, old.engines == s.engines, old.jobs == s.jobs {
+        if let old = state, old.version == s.version, old.engines == s.engines, old.jobs == s.jobs, old.waiting == s.waiting {
         } else {
             state = s
         }

@@ -115,6 +115,9 @@ public actor EngineManager {
     private var routedInFlight: [String: Int] = [:]
     private var routedLast: [String: Date] = [:]
 
+    /// Router requests the engine is answering right now.
+    public func inFlight(_ engineID: String) -> Int { routedInFlight[engineID] ?? 0 }
+
     public func routedRequest(engineID: String, started: Bool, now: Date = Date()) {
         routedInFlight[engineID, default: 0] += started ? 1 : -1
         if routedInFlight[engineID]! < 0 { routedInFlight[engineID] = 0 }

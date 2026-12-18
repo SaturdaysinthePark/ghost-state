@@ -150,6 +150,19 @@ public struct ServiceState: Codable, Sendable {
     public var system: MemoryInfo
     public var engines: [EngineState]
     public var jobs: [JobRecord]
+    /// Requests waiting for another model's answers to finish before Ghost State switches models.
+    public var waiting: [WaitingRequest]?
+}
+
+/// A tool's request for a model that is not loaded, waiting while another model finishes answering.
+public struct WaitingRequest: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var model: String
+    public var tool: String
+    public var since: Date
+    /// The model in use, and how many answers it is still giving.
+    public var busyModel: String
+    public var busyRequests: Int
 }
 
 /// The helper's brain: owns the engines, jobs and model list, and answers the local API.
@@ -317,15 +330,23 @@ public actor GhostService {
         return config
     }
 
+    /// Requests waiting to switch models (see `ensureRunning`).
+    private var waiting: [String: WaitingRequest] = [:]
+    /// The longest a request waits for another model's answers before Ghost State switches anyway.
+    var switchPatience: TimeInterval = 120
+
     /// Makes sure `model` is being served, starting it (as a normal job, visible in Activity) if not.
-    /// Waits for another start or stop in progress rather than failing.
-    public func ensureRunning(_ model: ModelRecord) async throws -> EngineRun {
+    /// Waits for another start or stop in progress rather than failing. When another model is in the
+    /// middle of answering (a different tool's request), waits for those answers to finish (up to
+    /// `switchPatience`) instead of cutting them off, and shows the wait in the app.
+    public func ensureRunning(_ model: ModelRecord, tool: String = "Ghost State") async throws -> EngineRun {
         for _ in 0..<3 {
             if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
             let cfg = currentConfig()
             guard let engineID = EngineChoice.preferred(for: model, saved: cfg.routerEngines, benchmarks: benchmarks) else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
             }
+            if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
             let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
             let engines = self.engines
             let job: JobRecord
@@ -496,7 +517,8 @@ public actor GhostService {
 
     public func state() async -> ServiceState {
         ServiceState(version: ghostStateVersion, system: SystemStats.memory(),
-                     engines: await engines.states(), jobs: await jobs.snapshot())
+                     engines: await engines.states(), jobs: await jobs.snapshot(),
+                     waiting: waiting.isEmpty ? nil : waiting.values.sorted { $0.since < $1.since })
     }
 
     // MARK: - API
@@ -889,6 +911,25 @@ public actor GhostService {
             return .error(409, "Another \(what) is already in progress")
         } catch {
             return .error(500, error.localizedDescription)
+        }
+    }
+
+    /// Waits while another model (one that would be stopped) is answering requests.
+    private func waitForAnswers(model: ModelRecord, tool: String) async throws {
+        let id = String(UUID().uuidString.prefix(8)).lowercased()
+        let started = Date()
+        defer { waiting[id] = nil }
+        while Date().timeIntervalSince(started) < switchPatience {
+            var busy: (String, Int)?
+            for run in await engines.currentRuns() where run.modelID != model.id {
+                if await engines.adapter(run.engineID)?.runsAlongside == true { continue }
+                let n = await engines.inFlight(run.engineID)
+                if n > 0 { busy = (run.modelName, n) }
+            }
+            guard let (busyModel, n) = busy else { return }
+            waiting[id] = WaitingRequest(id: id, model: model.name, tool: tool, since: started, busyModel: busyModel, busyRequests: n)
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 300_000_000)
         }
     }
 

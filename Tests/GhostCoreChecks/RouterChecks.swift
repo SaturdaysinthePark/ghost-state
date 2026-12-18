@@ -7,8 +7,8 @@ struct RouterHarness {
     let router: HTTPServer
     let port: Int
 
-    static func make() async throws -> RouterHarness {
-        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
+    static func make(fakeArguments: [String] = []) async throws -> RouterHarness {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: fakeArguments),
                                                          FakeAdapter(id: "fb", displayName: "Fake B", defaultPort: freePort())])
         let r = ModelRouter(service: h.service)
         let server = HTTPServer(port: 0, bodyLimit: 64 << 20) { await r.handle($0) }
@@ -27,8 +27,8 @@ struct RouterHarness {
 
     /// Runs `body` with a fresh router and always stops everything before returning, even when
     /// `body` throws, so no fake engine outlives the check run.
-    static func with(_ body: (RouterHarness) async throws -> Void) async throws {
-        let r = try await make()
+    static func with(fakeArguments: [String] = [], _ body: (RouterHarness) async throws -> Void) async throws {
+        let r = try await make(fakeArguments: fakeArguments)
         do { try await body(r) } catch { await r.stop(); throw error }
         await r.stop()
     }
@@ -40,6 +40,26 @@ struct RouterHarness {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("router: a request for another model waits for the running model's answer, and shows as waiting", {
+        try await RouterHarness.with(fakeArguments: ["--gen-seconds", "2"]) { r in
+            let first = Task { try await r.stream("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "stream": true,
+                                                                            "messages": [["role": "user", "content": "long"]]]) }
+            // Wait until Tiny is answering.
+            for _ in 0..<100 where await r.h.service.engines.inFlight("fa") == 0 { try await Task.sleep(nanoseconds: 50_000_000) }
+            expectEqual(await r.h.service.engines.inFlight("fa"), 1)
+            let second = Task { try await r.post("/v1/chat/completions", ["model": "Other-Q8_0", "messages": [["role": "user", "content": "hi"]]],
+                                                 headers: ["Content-Type": "application/json", "User-Agent": "opencode/1.0"]) }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let waiting = try await r.h.client.state().waiting ?? []
+            expectEqual(waiting.map(\.model), ["Other-Q8_0"])
+            expectEqual(waiting.first?.busyModel, "Tiny-Q4_K_M")
+            let lines = try await first.value
+            expect(lines.contains { $0.contains("[DONE]") }, "the first answer was not cut off")
+            let other = try await second.value
+            expectEqual(other.json?["model"], "fake/Other-Q8_0")
+            expectEqual(try await r.h.client.state().waiting, nil)
+        }
+    }),
     ("anthropic → openai: system, text, images, tool calls and results", {
         let a: JSONValue = [
             "model": "claude-sonnet-x", "max_tokens": 100, "system": [["type": "text", "text": "Be brief."]],

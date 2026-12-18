@@ -102,7 +102,7 @@ public actor ModelRouter {
         guard let model = await resolve(requested, tool: tool) else {
             throw EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
         }
-        let run = try await service.ensureRunning(model)
+        let run = try await service.ensureRunning(model, tool: tool ?? "A tool")
         return (model, run)
     }
 

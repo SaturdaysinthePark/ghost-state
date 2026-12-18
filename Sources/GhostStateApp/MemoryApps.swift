@@ -214,3 +214,28 @@ struct PressureBanner: View {
         .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.danger.opacity(0.35)))
     }
 }
+
+/// Tools waiting for a different model while the one in memory finishes its answers.
+struct WaitingBanner: View {
+    let waiting: [WaitingRequest]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(waiting) { w in
+                HStack(spacing: 12) {
+                    Image(systemName: "hourglass").foregroundStyle(Spectral.amber).font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(w.tool) is waiting for \(w.model)").font(.callout.weight(.semibold))
+                        Text("\(w.busyModel) is finishing \(w.busyRequests == 1 ? "an answer" : "\(w.busyRequests) answers") first, so it isn't cut off. Ghost State switches models after that, or after 2 minutes at most.")
+                            .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Text(w.since, style: .timer).font(.callout.monospacedDigit()).foregroundStyle(Spectral.inkTertiary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
+        .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.amber.opacity(0.35)))
+    }
+}

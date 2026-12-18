@@ -18,6 +18,7 @@ struct OverviewView: View {
                 }
                 if let s = app.state {
                     if let n = app.idleNotice { IdleBanner(notice: n) }
+                    if let w = app.state?.waiting, !w.isEmpty { WaitingBanner(waiting: w) }
                     if let p = app.pressureNotice { PressureBanner(notice: p) }
                     OverviewHero()
                     ForEach(app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }) { e in
