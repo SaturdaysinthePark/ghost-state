@@ -46,6 +46,20 @@ struct DiscoverView: View {
         return true
     }
 
+    /// Every app recipe, as a row (its Hugging Face repository), so apps can be found without searching.
+    private var appModels: [HubModel] {
+        AppRecipes.all().map { r in trending.first { $0.id == r.huggingFace } ?? HubModel(id: r.huggingFace, pipelineTag: nil, tags: []) }
+    }
+
+    /// Recipes whose name, description or repository matches every word typed.
+    private func matchingApps(_ q: String) -> [HubModel] {
+        let words = q.lowercased().split(separator: " ")
+        return AppRecipes.all().filter { r in
+            let hay = (r.name + " " + r.summary + " " + r.huggingFace + " " + r.kind.label).lowercased()
+            return !words.isEmpty && words.allSatisfy { hay.contains($0) }
+        }.map { HubModel(id: $0.huggingFace) }
+    }
+
     private var shown: [HubModel] { (isBrowsing ? trending : results).filter(passes) }
     /// The publishers worth filtering by: the ten with the most downloads among these results, leaving
     /// out one-off uploaders (one model, few downloads). The chosen one stays listed.
@@ -74,7 +88,7 @@ struct DiscoverView: View {
             .frame(width: 400)
             Divider()
             Group {
-                if let repo = selected, let model = (results + others + trending).first(where: { $0.id == repo }) {
+                if let repo = selected, let model = (results + others + trending + appModels).first(where: { $0.id == repo }) {
                     ModelCard(model: model).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
@@ -141,6 +155,7 @@ struct DiscoverView: View {
         List(selection: $selected) {
             if isBrowsing {
                 let all = shown
+                section("Apps", ArraySlice(appModels))
                 section("Trending now", all.prefix(8))
                 section("For coding", all.filter { $0.facts.capabilities.contains(.coding) }.prefix(6))
                 section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
@@ -209,7 +224,10 @@ struct DiscoverView: View {
                 return
             }
         }
-        results = await app.hubSearch(q, sort: sort, limit: 50)
+        // Apps first: found by name or description here, without waiting for Hugging Face.
+        let apps = matchingApps(q)
+        if !apps.isEmpty { results = apps; selected = apps[0].id }
+        results = apps + (await app.hubSearch(q, sort: sort, limit: 50)).filter { m in !apps.contains { $0.id == m.id } }
         // Few runnable results: also show what exists in other formats, marked as such.
         if results.filter(passes).count < 5 {
             let ids = Set(results.map(\.id))

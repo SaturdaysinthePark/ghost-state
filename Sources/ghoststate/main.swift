@@ -184,7 +184,8 @@ case "engines":
         var line = "\(e.id.rightPad(10)) \(e.name.rightPad(10)) "
         if e.installed { line += e.executablePath ?? "installed" }
         else if let r = e.install {
-            line += "not installed · " + (r.command.map { "ghoststate install \(e.id)  (runs: \($0.joined(separator: " ")))" } ?? "download: \(r.url)")
+            line += "not installed · " + (r.method == .recipe ? "ghoststate install \(e.id)  (gets its code and runs its setup; see \(r.url))"
+                : r.command.map { "ghoststate install \(e.id)  (runs: \($0.joined(separator: " ")))" } ?? "download: \(r.url)")
         } else { line += "not installed" }
         print(line)
     }
