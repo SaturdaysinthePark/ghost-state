@@ -523,6 +523,10 @@ public actor GhostService {
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1", base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
+        case ("GET", ["hub", "files"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            do { return .json(["files": try await Hub.files(repo: repo, base: hubBase)]) }
+            catch { return .error(502, "Could not list \(repo): \(error.localizedDescription)") }
         case ("GET", ["hub", "model"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(try await Hub.model(repo: repo, base: hubBase)) }

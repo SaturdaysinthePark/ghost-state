@@ -235,6 +235,8 @@ func makeHubChecks() -> [Check] { [
         expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(memoryBytes: 36 << 30), false)
         let md = "---\nlicense: mit\n---\n# Title\n\n![badge](x.png)\n\nThis model is a **small** coder tuned from [Qwen](https://q) for fast local use on laptops.\n\n## Usage\n\n```\nrun it\n```\n"
         expectEqual(Hub.summary(of: md), "This model is a small coder tuned from Qwen for fast local use on laptops.")
+        let flito = "---\nlicense: x\n---\n\n# FLiTo\n\n[Paper](https://arxiv.org) <!-- TODO(release): arXiv URL --> ·\n[Project page](https://p) ·\n[Code](https://c)\n\nFLiTo is a fast one-step image-to-3D model that runs on a MacBook in seconds.\n"
+        expectEqual(Hub.summary(of: flito), "FLiTo is a fast one-step image-to-3D model that runs on a MacBook in seconds.")
         func choice(_ name: String, _ quant: String, _ gb: Int64, _ v: FitEstimate.Verdict) -> HubChoice {
             var fit = FitEstimate.estimate(model: ModelRecord(id: "h", name: name, path: "", sizeBytes: gb << 30, format: .gguf, quant: quant,
                                                               source: "", sourceKind: .local, engines: [], notes: "", kind: .text),

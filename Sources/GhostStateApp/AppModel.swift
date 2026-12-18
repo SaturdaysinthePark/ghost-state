@@ -343,6 +343,12 @@ final class AppModel {
         guard let client else { return [] }
         do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat) } catch { report(error); return [] }
     }
+    /// A repository's files with their sizes (quietly empty when Hugging Face can't be reached).
+    func hubFiles(_ repo: String) async -> [HubFile] {
+        guard let client else { return [] }
+        return (try? await client.hubFiles(repo: repo)) ?? []
+    }
+
     /// One repository's facts, for a pasted link; nil (and an alert) when Hugging Face has no such model.
     func hubModel(_ repo: String) async -> HubModel? {
         guard let client else { return nil }

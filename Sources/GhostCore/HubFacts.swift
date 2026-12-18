@@ -80,6 +80,9 @@ extension Hub {
         if text.hasPrefix("---"), let end = text.range(of: "\n---", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) {
             text = String(text[end.upperBound...])
         }
+        // HTML comments (often TODO notes) and tags never belong in a summary.
+        text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
         var paragraphs: [String] = []
         for block in text.components(separatedBy: "\n\n") {
             let lines = block.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -88,7 +91,11 @@ extension Hub {
             var p = lines.joined(separator: " ")
             p = p.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
             p = p.replacingOccurrences(of: #"[*_`]{1,3}"#, with: "", options: .regularExpression)
-            if p.count > 40 { paragraphs.append(p) }
+            p = p.trimmingCharacters(in: .whitespaces)
+            // Rows of links ("Paper · Project page · Code") are navigation, not a description: a
+            // paragraph needs a sentence of real words.
+            let words = p.split(whereSeparator: { $0 == " " || $0 == "·" || $0 == "|" }).filter { $0.count > 1 }
+            if p.count > 40, words.count >= 8 { paragraphs.append(p) }
             if paragraphs.joined(separator: " ").count > maxLength || paragraphs.count == 2 { break }
         }
         let joined = paragraphs.joined(separator: "\n\n")

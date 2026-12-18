@@ -114,6 +114,11 @@ public struct GhostClient: Sendable {
         let q = (query.isEmpty ? "*" : query).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
         return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")", timeout: 30, as: HubModels.self).models
     }
+    private struct HubFiles: Decodable { var files: [HubFile] }
+    /// Every file in a repository, with sizes.
+    public func hubFiles(repo: String) async throws -> [HubFile] {
+        try await call("/hub/files?repo=\(repo)", timeout: 30, as: HubFiles.self).files
+    }
     public func hubModel(repo: String) async throws -> HubModel {
         try await call("/hub/model?repo=\(repo)", timeout: 30, as: HubModel.self)
     }
