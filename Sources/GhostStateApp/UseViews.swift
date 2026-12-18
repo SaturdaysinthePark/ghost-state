@@ -338,7 +338,7 @@ private struct NetworkSharing: View {
         VStack(alignment: .leading, spacing: 10) {
             SettingRow(title: "Share with other devices on my network",
                        detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.") {
-                Toggle("", isOn: Binding(get: { on }, set: { v in var s = GhostSettings(); s.routerShareOnNetwork = v; app.updateRouter(s) }))
+                Toggle("Share with other devices on my network", isOn: Binding(get: { on }, set: { v in var s = GhostSettings(); s.routerShareOnNetwork = v; app.updateRouter(s) }))
                     .toggleStyle(.switch).labelsHidden()
             }
             if on {

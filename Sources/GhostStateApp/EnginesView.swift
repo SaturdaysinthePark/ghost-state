@@ -78,7 +78,7 @@ struct EngineDetail: View {
             HStack {
                 Text("Output").font(.headline)
                 Spacer()
-                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small)
+                Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small).accessibilityLabel("Follow the output")
             }
             ScrollViewReader { proxy in
                 ScrollView {

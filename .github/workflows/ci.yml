@@ -27,3 +27,13 @@ jobs:
           scripts/build-app.sh debug
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststated"
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststate-apple"
+      - name: Screens render, and every control has a VoiceOver label
+        timeout-minutes: 8
+        run: '"dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens"'
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore

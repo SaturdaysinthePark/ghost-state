@@ -76,6 +76,78 @@ import SwiftUI
         }
     }
 
+    /// `Ghost State --check DIR`: renders every screen in dark and light, and fails (exit 1) if one
+    /// comes out blank, or has a button or image VoiceOver can't name. Runs in CI with no models.
+    static func check(into dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let app = AppModel()
+        app.start()
+        Task { @MainActor in
+            for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
+            var failures: [String] = []
+            var screens: [(String, AnyView, NSSize)] = SidebarItem.allCases.map {
+                ($0.rawValue, AnyView(MainView(initial: $0).environment(app)), NSSize(width: 1180, height: 760))
+            }
+            screens += [("menubar", AnyView(MenuBarView().environment(app)), NSSize(width: 320, height: 420)),
+                        ("settings", AnyView(SettingsView().environment(app)), NSSize(width: 560, height: 680)),
+                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 560, height: 560))]
+            for (name, view, size) in screens {
+                for light in [false, true] {
+                    let path = "\(dir)/\(name)\(light ? "-light" : "").png"
+                    let result = await render(view, size: size, to: path, light: light, settle: 1.5)
+                    guard let r = result else { failures.append("\(name): did not render"); continue }
+                    if r.distinctColours < 8 { failures.append("\(name)\(light ? " (light)" : ""): blank (\(r.distinctColours) colours)") }
+                    for u in r.unlabelled where !failures.contains("\(name): \(u) has no label for VoiceOver") {
+                        failures.append("\(name): \(u) has no label for VoiceOver")
+                    }
+                    print(String(format: "%-10@ %@ colours %5d  controls %4d  unlabelled %d", name as NSString, light ? "light" : "dark ",
+                                 r.distinctColours, r.controls, r.unlabelled.count))
+                }
+            }
+            if failures.isEmpty { print("All screens render, and every control has a label.") }
+            else { print("\nProblems:"); for f in failures { print("  ✗ " + f) } }
+            exit(failures.isEmpty ? 0 : 1)
+        }
+    }
+
+    struct RenderCheck {
+        var distinctColours: Int
+        var controls: Int
+        var unlabelled: [String]
+    }
+
+    /// Buttons, links, sliders and the like with nothing for VoiceOver to read out.
+    static func audit(_ element: Any, depth: Int = 0, context: String = "", controls: inout Int, unlabelled: inout [String]) {
+        guard depth < 60, let e = element as? NSObject else { return }
+        func get(_ key: String) -> Any? { e.responds(to: NSSelectorFromString(key)) ? e.value(forKey: key) : nil }
+        let role = get("accessibilityRole") as? String ?? ""
+        let controlsRoles: Set<String> = [NSAccessibility.Role.button.rawValue, NSAccessibility.Role.link.rawValue,
+                                          NSAccessibility.Role.popUpButton.rawValue, NSAccessibility.Role.checkBox.rawValue,
+                                          NSAccessibility.Role.menuButton.rawValue, NSAccessibility.Role.slider.rawValue]
+        // The system's scroll bars name themselves to VoiceOver; their parts don't need labels.
+        if controlsRoles.contains(role), !"\(type(of: e))".contains("Scroller") {
+            controls += 1
+            let label = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue", "accessibilityHelp"]
+                .compactMap { get($0) as? String }.joined()
+            if label.trimmingCharacters(in: .whitespaces).isEmpty {
+                let frame = (get("accessibilityFrame") as? NSValue)?.rectValue ?? .zero
+                let id = get("accessibilityIdentifier") as? String ?? ""
+                let inner = (get("accessibilityChildren") as? [Any] ?? []).compactMap { ($0 as? NSObject).flatMap { c in
+                    c.responds(to: NSSelectorFromString("accessibilityRole")) ? (c.value(forKey: "accessibilityRole") as? String) : nil } }
+                unlabelled.append("\(role.replacingOccurrences(of: "AX", with: "")) at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))×\(Int(frame.height))"
+                                  + (id.isEmpty ? "" : " id=\(id)") + " near “\(context)” [\(type(of: e))] children=\(inner)")
+            }
+        }
+        let here = [get("accessibilityLabel") as? String, get("accessibilityTitle") as? String, get("accessibilityValue") as? String]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        var last = context
+        for child in get("accessibilityChildren") as? [Any] ?? [] {
+            audit(child, depth: depth + 1, context: here ?? last, controls: &controls, unlabelled: &unlabelled)
+            if let c = child as? NSObject, c.responds(to: NSSelectorFromString("accessibilityValue")),
+               let t = (c.value(forKey: "accessibilityLabel") as? String) ?? (c.value(forKey: "accessibilityValue") as? String), !t.isEmpty { last = String(t.prefix(40)) }
+        }
+    }
+
     private static func cpuSeconds() -> Double {
         var u = rusage()
         getrusage(RUSAGE_SELF, &u)
@@ -116,7 +188,8 @@ import SwiftUI
         .background(Spectral.canvas)
     }
 
-    private static func render<V: View>(_ view: V, size: NSSize, to path: String, light: Bool = false) async {
+    @discardableResult
+    private static func render<V: View>(_ view: V, size: NSSize, to path: String, light: Bool = false, settle: Double = 2.5) async -> RenderCheck? {
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
@@ -126,10 +199,23 @@ import SwiftUI
         window.orderFrontRegardless()
         // Let SwiftUI lay out and the tables load.
         // Sleep rather than spin the run loop, so the views' own tasks (.task loaders) get to run.
-        try? await Task.sleep(for: .seconds(2.5))
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        try? await Task.sleep(for: .seconds(settle))
+        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        // How many colours (sampled), to tell a drawn screen from a blank one.
+        var colours = Set<UInt32>()
+        let w = rep.pixelsWide, h = rep.pixelsHigh
+        for y in stride(from: 0, to: h, by: max(1, h / 60)) {
+            for x in stride(from: 0, to: w, by: max(1, w / 60)) {
+                if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                    colours.insert(UInt32(c.redComponent * 255) << 16 | UInt32(c.greenComponent * 255) << 8 | UInt32(c.blueComponent * 255))
+                }
+            }
+        }
+        var controls = 0, unlabelled: [String] = []
+        audit(host, controls: &controls, unlabelled: &unlabelled)
         window.orderOut(nil)
+        return RenderCheck(distinctColours: colours.count, controls: controls, unlabelled: unlabelled)
     }
 }

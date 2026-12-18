@@ -64,9 +64,9 @@ struct SettingsView: View {
                 }
                 Text("A reminder with a Stop button, once per idle stretch. When your Mac is short of memory it comes after 10 minutes. Not sent if Ghost State would stop the model sooner itself.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("When a download finishes", isOn: $notifyDownloads)
-                Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished)
-                Toggle("When memory is short while a model runs (at most once an hour)", isOn: $notifyMemory)
+                Toggle("When a download finishes", isOn: $notifyDownloads).accessibilityLabel("When a download finishes")
+                Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished).accessibilityLabel("When a start, benchmark or other task finishes")
+                Toggle("When memory is short while a model runs (at most once an hour)", isOn: $notifyMemory).accessibilityLabel("When memory is short while a model runs (at most once an hour)")
                 Text("Failures are always shown. Notifications appear only while Ghost State is in the background.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -76,8 +76,8 @@ struct SettingsView: View {
                     Text("Light").tag("light")
                     Text("Dark").tag("dark")
                 }
-                Toggle("Open at login", isOn: Binding(get: { loginItem }, set: { app.opensAtLogin = $0; loginItem = app.opensAtLogin }))
-                Toggle("Show in Dock", isOn: $showInDock)
+                Toggle("Open at login", isOn: Binding(get: { loginItem }, set: { app.opensAtLogin = $0; loginItem = app.opensAtLogin })).accessibilityLabel("Open at login")
+                Toggle("Show in Dock", isOn: $showInDock).accessibilityLabel("Show in Dock")
                     .onChange(of: showInDock) { applyDockPolicy(showInDock) }
                 Text("The menu bar icon is always there. Closing the window keeps models running.")
                     .font(.caption).foregroundStyle(.secondary)
