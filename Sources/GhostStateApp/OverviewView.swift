@@ -123,20 +123,24 @@ struct MemoryCard: View {
     }
 }
 
-/// Swap: memory macOS has moved to disk, as one line (no chart). It is what makes a Mac feel slow,
-/// so it turns amber, then red, and says what to do once there is a lot.
+/// Swap: memory macOS has moved to disk, with its own bar. It is what makes a Mac feel slow, so it
+/// turns amber, then red, and says what to do once there is a lot.
 struct SwapLine: View {
     let memory: MemoryInfo
     var body: some View {
         let gb = memory.swapUsedGB
-        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ink
+        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
                 Text("Swap").font(.callout.weight(.semibold))
                 Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 Spacer()
-                Text(memory.swapTotalBytes == 0 ? "None" : Fmt.gb(gb)).font(.callout).monospacedDigit().foregroundStyle(color)
+                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.gb(gb)) of \(Fmt.gb(memory.swapTotalGB))")
+                    .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
+            }
+            if memory.swapTotalBytes > 0 {
+                HalftoneBar(segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)], height: 10)
             }
             if gb >= 2 {
                 Text(gb >= 8
