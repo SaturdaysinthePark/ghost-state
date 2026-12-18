@@ -16,6 +16,10 @@ struct EnginesView: View {
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                     Spacer()
+                    if e.installed, app.version(e.id)?.updateAvailable == true {
+                        Text("Update").font(.caption.weight(.semibold)).foregroundStyle(Spectral.cobalt)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Spectral.cobalt.opacity(0.12)))
+                    }
                     if e.installed { StatusPill(text: e.status.label, color: e.status.color) }
                 }
                 .padding(.vertical, 4)
@@ -35,6 +39,7 @@ struct EnginesView: View {
         }
         .navigationTitle("Engines")
         .onAppear { if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id } }
+        .task { await app.refreshVersions() }
     }
 }
 
@@ -58,7 +63,7 @@ struct EngineDetail: View {
                     IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger) { app.stop(engine.id) }
                 }
             }
-            if !engine.installed { InstallPanel(engine: engine) }
+            if !engine.installed { InstallPanel(engine: engine) } else { VersionRow(engine: engine) }
             if let web = engine.webURL, let url = URL(string: web) {
                 Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }
                     .buttonStyle(.borderedProminent)
@@ -149,6 +154,54 @@ struct InstallPanel: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Ghost State will run:\n\(engine.install?.command?.joined(separator: " ") ?? "")\n\nThis downloads the engine from its official source and can take a few minutes.")
+        }
+    }
+}
+
+/// The engine's version, whether a newer one is out, and Update (with the command it runs).
+struct VersionRow: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    @State private var confirm = false
+
+    var body: some View {
+        let v = app.version(engine.id)
+        let updating = app.runningJobs.contains { $0.kind == "update" && $0.label.hasSuffix(engine.name) }
+        HStack(spacing: 10) {
+            Image(systemName: v?.updateAvailable == true ? "arrow.up.circle.fill" : "checkmark.seal").foregroundStyle(v?.updateAvailable == true ? Spectral.cobalt : Spectral.inkTertiary)
+            VStack(alignment: .leading, spacing: 2) {
+                if let installed = v?.installed {
+                    Text(v?.updateAvailable == true ? "Version \(installed) · \(v?.latest ?? "") is available" : "Version \(installed) · up to date")
+                        .font(.callout.weight(.medium))
+                } else {
+                    Text(v == nil ? "Checking the version…" : "Version unknown").font(.callout.weight(.medium))
+                }
+                if let note = v?.note {
+                    Text(note).font(.caption).foregroundStyle(Spectral.inkTertiary)
+                } else if v?.updateAvailable == true, engine.run != nil {
+                    Text("Stop it to update; models start again on the next request.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                } else if let checked = v?.checked {
+                    Text("Checked \(checked.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            Spacer()
+            if updating {
+                ProgressView().controlSize(.small); Text("Updating…").font(.callout).foregroundStyle(Spectral.inkSecondary)
+            } else if v?.updateAvailable == true {
+                Button("Update…") { confirm = true }.buttonStyle(.borderedProminent).disabled(engine.run != nil || app.isBusy)
+            }
+            if v?.method != "self" {
+                Button { Task { await app.refreshVersions(force: true) } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("Check for a newer version now").disabled(app.checkingVersions)
+            }
+        }
+        .padding(12)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        .alert("Update \(engine.name) to \(v?.latest ?? "the latest version")?", isPresented: $confirm) {
+            Button("Update") { app.updateEngine(engine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ghost State will run:\n\(app.engineUpdateCommand(engine.id))\n\nIt downloads the new version from the same place it came from. Your models are not touched.")
         }
     }
 }

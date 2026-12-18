@@ -136,6 +136,14 @@ public struct GhostClient: Sendable {
         try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "files": .array(files.map { .string($0) }),
                                                               "start_when_done": .bool(startWhenDone)], timeout: 60, as: JobRecord.self)
     }
+    private struct Versions: Decodable { var versions: [EngineVersion] }
+    /// Engines' installed and latest versions (checked at most every 6 hours unless `refresh`).
+    public func engineVersions(refresh: Bool = false) async throws -> [EngineVersion] {
+        try await call("/engines/versions\(refresh ? "?refresh=1" : "")", timeout: 120, as: Versions.self).versions
+    }
+    public func updateEngine(_ id: String) async throws -> JobRecord {
+        try await call("/engines/\(id)/update", method: "POST", as: JobRecord.self)
+    }
     public func pauseDownload(_ id: String) async throws {
         _ = try await call("/downloads/\(id)/pause", method: "POST", as: JSONValue.self)
     }

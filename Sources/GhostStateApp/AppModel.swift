@@ -109,6 +109,7 @@ final class AppModel {
                 await refreshActivity()
                 if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
                 Task { await checkForUpdates() }
+                Task { await refreshVersions() }
                 for try await s in c.events() {
                     apply(s)
                     connection = .connected
@@ -155,6 +156,7 @@ final class AppModel {
             let before = previousJobs[job.id]
             guard before == .running, job.status != .running else { continue }
             if job.kind == "benchmark" { Task { await refreshBenchmarks() } }
+            if job.kind == "update" || job.kind == "install" { Task { await refreshVersions(force: job.kind == "update") } }
             if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary(); await refreshDuplicates() } }
             if job.kind == "stop" || job.kind == "idle-stop", let client { Task { if let m = try? await client.measurements() { measurements = m } } }
             Task { await refreshActivity() }
@@ -467,6 +469,30 @@ final class AppModel {
     func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
     func model(id: String) -> ModelRecord? { models.first { $0.id == id } }
     func install(_ engineID: String) { perform { try await $0.install(engineID: engineID) } }
+
+    // MARK: engine versions
+
+    /// Each engine's installed and latest version (checked at most every 6 hours unless asked).
+    var versions: [EngineVersion] = []
+    var checkingVersions = false
+    func refreshVersions(force: Bool = false) async {
+        guard let client else { return }
+        checkingVersions = true
+        defer { checkingVersions = false }
+        if let v = try? await client.engineVersions(refresh: force) { versions = v }
+    }
+    func version(_ engineID: String) -> EngineVersion? { versions.first { $0.engineID == engineID } }
+    var updatesAvailable: Int {
+        versions.filter { v in v.updateAvailable && engines.first(where: { $0.id == v.engineID })?.installed == true }.count
+    }
+    /// The command an update runs, to show before running it.
+    func engineUpdateCommand(_ engineID: String) -> String {
+        guard let a = adapter(engineID) else { return "" }
+        return EngineUpdates.command(for: a)?.joined(separator: " ") ?? ""
+    }
+    func updateEngine(_ engineID: String) {
+        perform { try await $0.updateEngine(engineID) }
+    }
     func benchmark(_ engineID: String) { perform { try await $0.benchmark(engineID: engineID) } }
 
     func stopAll() async {

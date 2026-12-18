@@ -201,6 +201,17 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("engine updates: versions compared by number; each engine's own update command", {
+        expect(EngineUpdates.isNewer("1.2.0", than: "1.1.1"), "1.2.0 > 1.1.1")
+        expect(EngineUpdates.isNewer("0.32.10", than: "0.32.2"), "numbers, not text")
+        expect(!EngineUpdates.isNewer("v1.8.2", than: "1.8.2_1"), "v prefix and Homebrew revision ignored")
+        expect(!EngineUpdates.isNewer("1.1.1", than: "1.2.0"), "older is not newer")
+        expectEqual(EngineUpdates.command(for: LlamaCppAdapter()), ["brew", "upgrade", "llama.cpp"])
+        expectEqual(EngineUpdates.command(for: MLXAdapter()), ["uv", "tool", "upgrade", "mlx-lm"])
+        expectEqual(EngineUpdates.command(for: AppleOnDeviceAdapter()), nil)   // updates with macOS
+        let lms = await EngineUpdates.check(AppleOnDeviceAdapter(executable: "/nonexistent"))
+        expectEqual(lms.method, "self"); expectEqual(lms.updateAvailable, false)
+    }),
     ("apple on-device: chat requests become instructions and a prompt; errors are explained", {
         let body: JSONValue = ["model": "apple-on-device", "temperature": 0.2, "max_tokens": 100, "stream": true, "stream_options": ["include_usage": true],
                                "messages": [["role": "system", "content": "Be brief."], ["role": "developer", "content": "Use British spelling."],

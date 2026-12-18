@@ -149,6 +149,7 @@ struct MainView: View {
         switch s {
         case .models: return app.models.count
         case .activity: return app.runningJobs.count
+        case .engines: return app.updatesAvailable
         default: return 0
         }
     }

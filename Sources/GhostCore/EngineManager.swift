@@ -457,6 +457,13 @@ public actor EngineManager {
 
     /// Installs a missing engine with its recipe's command (Homebrew or uv). Downloads are opened
     /// by the app instead. Output goes to the engine's install log.
+    /// Updates an engine that is not running, with the tool that installed it.
+    public func update(engineID: String) async throws {
+        guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
+        if runs[engineID] != nil { throw EngineError.requestFailed("Stop \(a.displayName) first: it is running.") }
+        try await EngineUpdates.update(a, log: supervisor.logURL(Self.key("update-" + engineID)))
+    }
+
     public func install(engineID: String) async throws -> String {
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
         if let app = a as? AppRecipeAdapter {

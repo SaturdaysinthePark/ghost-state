@@ -524,6 +524,8 @@ public actor GhostService {
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
                                                                     library: req.query["format"] == "mlx" ? "mlx" : "gguf", base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
+        case ("GET", ["engines", "versions"]):
+            return .json(["versions": await engineVersions(refresh: req.query["refresh"] == "1")])
         case ("GET", ["hub", "files"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(["files": try await Hub.files(repo: repo, base: hubBase)]) }
@@ -837,6 +839,15 @@ public actor GhostService {
                     await self?.record(result)
                     return try JSONValue.from(result, ok: true)
                 }
+            case "update":
+                guard EngineUpdates.command(for: adapter) != nil else { return .error(409, "\(adapter.displayName) updates itself.") }
+                job = try await jobs.submit(kind: "update", label: "Update \(adapter.displayName)", group: "install") { [weak self] in
+                    try await engines.update(engineID: engineID)
+                    let v = await EngineUpdates.check(adapter)
+                    await self?.rememberVersion(v)
+                    _ = await self?.modelList(refresh: true)
+                    return ["ok": true, "version": .string(v.installed ?? "")]
+                }
             case "install":
                 guard adapter.install?.command != nil || adapter.install?.method == .recipe else {
                     return .error(409, "\(adapter.displayName) is installed from its website: \(adapter.install?.url ?? "")")
@@ -856,6 +867,22 @@ public actor GhostService {
         } catch {
             return .error(500, error.localizedDescription)
         }
+    }
+
+    // MARK: engine versions
+
+    private var versions: [String: EngineVersion] = [:]
+    func rememberVersion(_ v: EngineVersion) { versions[v.engineID] = v }
+
+    /// Every engine's version, checked again when older than 6 hours (or with `refresh`).
+    public func engineVersions(refresh: Bool = false) async -> [EngineVersion] {
+        let adapters = engines.adapters
+        let stale = adapters.filter { a in refresh || versions[a.id].map { Date().timeIntervalSince($0.checked) > 6 * 3600 } ?? true }
+        await withTaskGroup(of: EngineVersion.self) { group in
+            for a in stale { group.addTask { await EngineUpdates.check(a) } }
+            for await v in group { versions[v.engineID] = v }
+        }
+        return adapters.compactMap { versions[$0.id] }
     }
 
     private func record(_ result: BenchmarkResult) {
