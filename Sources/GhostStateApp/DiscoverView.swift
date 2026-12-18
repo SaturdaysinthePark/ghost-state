@@ -106,6 +106,15 @@ struct DiscoverView: View {
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
         .task(id: app.discoverRequest?.repo ?? app.discoverRequest?.query) { await followLink() }
+        // Search as you type: after a short pause, so each keystroke doesn't send a request.
+        // A new keystroke cancels the wait; Enter searches at once.
+        .task(id: query) {
+            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !q.isEmpty else { results = []; others = []; return }
+            try? await Task.sleep(for: .milliseconds(q.count < 3 ? 700 : 350))
+            guard !Task.isCancelled else { return }
+            await search()
+        }
         .onChange(of: sort) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
         .onChange(of: format) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
     }
@@ -251,6 +260,7 @@ struct DiscoverView: View {
         // A pasted link (or owner/name): open that repository, whatever its format.
         if let repo = HubModel.repo(fromInput: q) {
             if let m = await app.hubModel(repo) {
+                guard isCurrent(q) else { return }
                 if !isUnrunnable(m) || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
                 selected = m.id
                 return
@@ -259,11 +269,14 @@ struct DiscoverView: View {
         // Apps first: found by name or description here, without waiting for Hugging Face.
         let apps = matchingApps(q)
         if !apps.isEmpty { results = apps; selected = apps[0].id }
-        results = apps + (await both(q, limit: 50)).filter { m in !apps.contains { $0.id == m.id } }
+        let found = await both(q, limit: 50)
+        guard isCurrent(q) else { return }   // typing moved on while this was out
+        results = apps + found.filter { m in !apps.contains { $0.id == m.id } }
         // Few runnable results: also show what exists in other formats, marked as such.
         if results.filter(passes).count < 5 {
             let ids = Set(results.map(\.id))
             let more = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { isUnrunnable($0) && !ids.contains($0.id) }
+            guard isCurrent(q) else { return }
             // Repositories an app recipe runs join the main results; the rest are listed apart.
             results += more.filter { AppRecipes.forRepo($0.id) != nil }
             others = more.filter { AppRecipes.forRepo($0.id) == nil }
@@ -272,6 +285,9 @@ struct DiscoverView: View {
         }
         selected = shown.first?.id ?? results.first?.id ?? others.first?.id
     }
+
+    /// Whether a search for `q` is still the one being typed (a slower, older one must not land on top).
+    private func isCurrent(_ q: String) -> Bool { q == query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     static func count(_ n: Int) -> String {
         n >= 1_000_000 ? String(format: "%.1fM", Double(n) / 1e6) : n >= 1000 ? "\(n / 1000)K" : "\(n)"
