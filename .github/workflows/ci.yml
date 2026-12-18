@@ -27,7 +27,7 @@ jobs:
           scripts/build-app.sh debug
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststated"
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststate-apple"
-      - name: Screens render, and every control has a VoiceOver label
+      - name: Screens render (and controls have VoiceOver labels, where macOS builds the tree)
         timeout-minutes: 8
         run: '"dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens"'
       - name: Crash report, if the app crashed

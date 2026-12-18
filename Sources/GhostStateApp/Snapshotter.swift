@@ -85,6 +85,7 @@ import SwiftUI
         Task { @MainActor in
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
             var failures: [String] = []
+            var controlsSeen = 0
             var screens: [(String, AnyView, NSSize)] = SidebarItem.allCases.map {
                 ($0.rawValue, AnyView(MainView(initial: $0).environment(app)), NSSize(width: 1180, height: 760))
             }
@@ -97,6 +98,7 @@ import SwiftUI
                     let result = await render(view, size: size, to: path, light: light, settle: 1.5)
                     guard let r = result else { failures.append("\(name): did not render"); continue }
                     if r.distinctColours < 8 { failures.append("\(name)\(light ? " (light)" : ""): blank (\(r.distinctColours) colours)") }
+                    controlsSeen += r.controls
                     for u in r.unlabelled where !failures.contains("\(name): \(u) has no label for VoiceOver") {
                         failures.append("\(name): \(u) has no label for VoiceOver")
                     }
@@ -104,7 +106,10 @@ import SwiftUI
                                  r.distinctColours, r.controls, r.unlabelled.count))
                 }
             }
-            if failures.isEmpty { print("All screens render, and every control has a label.") }
+            if controlsSeen == 0 {
+                print("Note: macOS built no accessibility tree here (nothing on this machine asked for one), so labels were not checked; only rendering was.")
+            }
+            if failures.isEmpty { print(controlsSeen == 0 ? "All screens render." : "All screens render, and every control has a label.") }
             else { print("\nProblems:"); for f in failures { print("  ✗ " + f) } }
             exit(failures.isEmpty ? 0 : 1)
         }
