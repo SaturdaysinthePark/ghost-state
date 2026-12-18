@@ -95,7 +95,7 @@ struct DiscoverView: View {
             Divider()
             Group {
                 if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
-                    ModelCard(model: model).id(repo)
+                    ModelCard(model: model, onOpen: { id in query = id; Task { await search() } }).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
@@ -358,6 +358,33 @@ struct ResultRow: View {
 struct ModelCard: View {
     @Environment(AppModel.self) private var app
     let model: HubModel
+    /// Opens another repository in Discover (a runnable version of this one).
+    var onOpen: (String) -> Void = { _ in }
+    @State private var copies: [HubModel] = []
+    @State private var lookingForCopies = false
+
+    /// GGUF and MLX versions of a model this Mac can't run as published: same base name, the
+    /// publisher's own first, then the most downloaded.
+    private func findCopies() async {
+        guard case .no = model.runnable else { return }
+        lookingForCopies = true
+        defer { lookingForCopies = false }
+        let base = model.baseName
+        async let gguf = app.hubSearch(base, limit: 12)
+        async let mlx = app.hubSearch(base, limit: 8, mlx: true)
+        let owner = model.id.split(separator: "/").first.map(String.init)
+        let found = (await gguf + mlx).filter { c in
+            c.id != model.id && (c.runnable == .gguf || c.runnable == .mlx)
+                && (c.id.split(separator: "/").last.map(String.init) ?? "").lowercased().hasPrefix(base.lowercased())
+        }
+        var seen = Set<String>()
+        copies = found.filter { seen.insert($0.id).inserted }
+            .sorted { a, b in
+                let ao = a.id.hasPrefix((owner ?? "") + "/"), bo = b.id.hasPrefix((owner ?? "") + "/")
+                return ao != bo ? ao : (a.downloads ?? 0) > (b.downloads ?? 0)
+            }
+            .prefix(6).map { $0 }
+    }
     @State private var choices: [HubChoice] = []
     @State private var loading = true
     @State private var summary = ""
@@ -430,20 +457,40 @@ struct ModelCard: View {
         return VStack(alignment: .leading, spacing: 10) {
             switch model.runnable {
             case .mlx:
-                Label("Runs on the MLX engine, but Ghost State downloads only GGUF so far", systemImage: "info.circle")
+                Label("No MLX model folder found in this repository", systemImage: "info.circle")
                     .font(.callout.weight(.semibold))
-                Text("Download it with LM Studio or `hf download \(model.id)`; Ghost State then finds it and runs it on MLX. Or look for a GGUF version.")
+                Text("It is tagged MLX, but has no config.json with safetensors weights for Ghost State to download. Look for another version below, or download it with `hf download \(model.id)`.")
                     .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             case .no(let why):
                 Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
                 Text(why).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(HubModel.whatRuns).font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
             case .gguf:
                 EmptyView()
+            }
+            if !copies.isEmpty {
+                Divider().overlay(Spectral.hairline).padding(.vertical, 2)
+                Text("Versions Ghost State can run").font(.callout.weight(.semibold))
+                ForEach(copies) { c in
+                    HStack(spacing: 10) {
+                        Tag(text: c.runnable == .mlx ? "MLX" : "GGUF", color: c.runnable == .mlx ? Spectral.cobalt : Spectral.mint)
+                        Text(c.id).font(.callout).lineLimit(1).truncationMode(.middle)
+                        if c.id.split(separator: "/").first == model.id.split(separator: "/").first {
+                            Text("same publisher").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                        }
+                        Spacer()
+                        if let d = c.downloads, d > 0 { Text(DiscoverView.count(d) + " downloads").font(.caption).foregroundStyle(Spectral.inkTertiary) }
+                        Button("Open") { onOpen(c.id) }
+                    }
+                }
+            } else if lookingForCopies {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for GGUF and MLX versions…").font(.caption).foregroundStyle(Spectral.inkTertiary) }
             }
             if let url = URL(string: "https://huggingface.co/\(model.id)") {
                 Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square") }.font(.callout)
             }
         }
+        .task(id: model.id) { await findCopies() }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))

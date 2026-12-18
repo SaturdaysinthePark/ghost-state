@@ -52,6 +52,22 @@ final class FakeHub: @unchecked Sendable {
 }
 
 func makeHubChecks() -> [Check] { [
+    ("hub: an original Transformers release says so, and its base name finds its GGUF and MLX versions", {
+        var orig = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B", pipelineTag: "image-text-to-text", tags: ["transformers", "safetensors"])
+        orig.libraryName = "transformers"
+        guard case .no(let why) = orig.runnable else { expect(false, "should not run"); return }
+        expect(why.contains("original full-precision release") && !why.contains("ComfyUI"), "reason, with what Ghost State runs kept apart")
+        expectEqual(orig.baseName, "Muse-Glimmer-1.5-30B")
+        expectEqual(HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-GGUF").baseName, "Muse-Glimmer-1.5-30B")
+        expectEqual(HubModel(id: "x/Qwen3-8B-MLX-4bit").baseName, "Qwen3-8B")
+        // A bundled DFlash drafter comes along with the model; it is not a quality choice.
+        let files = [HubFile(path: "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", size: 15_690_000_000),
+                     HubFile(path: "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", size: 1_880_000_000),
+                     HubFile(path: "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf", size: 1_660_000_000)]
+        let v = Hub.variants(from: files)
+        expectEqual(v.map(\.name), ["Muse-Glimmer-1.5-30B-INT4-Q4_K"])
+        expectEqual(v.first?.files.count, 3)
+    }),
     ("hub: search, files and download choices", {
         let hub = try FakeHub(files: [
             "o/Tiny-GGUF/Tiny-Q4_K_M.gguf": randomBytes(3000, seed: 1),

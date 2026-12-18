@@ -36,11 +36,31 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         let audioTasks = ["text-to-speech", "automatic-speech-recognition"]
         if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == nil && t.contains("mlx")))
             && (textTasks.contains(task) || audioTasks.contains(task) || task.isEmpty) { return .mlx }
+        // A model's original release, in the format GPU servers load (Transformers safetensors).
+        if (libraryName == "transformers" || t.contains("transformers")) && t.contains("safetensors")
+            && (textTasks.contains(task) || task.isEmpty) {
+            return .no("This is the original full-precision release, in the Transformers format GPU servers use. Macs run GGUF or MLX versions of it, usually published as separate repositories.")
+        }
         let what = Self.taskName(task)
         let lib = libraryName.map { " for the \($0) library" } ?? ""
-        let engines = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through ComfyUI."
-        if task.isEmpty { return .no("This repository has no GGUF or MLX language model\(lib). \(engines)") }
-        return .no("This is \(what)\(lib). \(engines)")
+        if task.isEmpty { return .no("This repository has no GGUF or MLX model\(lib).") }
+        return .no("This is \(what)\(lib).")
+    }
+
+    /// What Ghost State runs, shown under any "can't run" reason.
+    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through ComfyUI."
+
+    /// The repository's model name without its format or size suffix, to find other versions of it:
+    /// "Muse-Glimmer-1.5-30B-GGUF" and "…-30B-INT4" → "Muse-Glimmer-1.5-30B".
+    public var baseName: String {
+        var n = String(id.split(separator: "/").last ?? Substring(id))
+        let suffixes = ["-gguf", "-mlx", "-int4", "-int8", "-nvfp4", "-fp8", "-bf16", "-fp16", "-awq", "-gptq", "-4bit", "-8bit", "-6bit", "-5bit", "-3bit", "-instruct-gguf"]
+        var changed = true
+        while changed {
+            changed = false
+            for s in suffixes where n.lowercased().hasSuffix(s) { n = String(n.dropLast(s.count)); changed = true }
+        }
+        return n
     }
 
     /// "image-to-3d" → "an image-to-3D model".
@@ -227,16 +247,26 @@ public enum Hub {
         }
         let mmproj = ggufs.filter { ($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
             .min { $0.size < $1.size }   // the smallest projector (usually F16 over F32)
+        // A draft model bundled for speculative decoding (DFlash, EAGLE) speeds the model up; it is
+        // not a choice of its own, so it comes along with every choice (the smallest, if several).
+        let draft = ggufs.filter { isDraft($0.path) }.min { $0.size < $1.size }
         var groups: [String: [HubFile]] = [:]
-        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") && !isAdapter(f.path) {
+        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") && !isAdapter(f.path) && !isDraft(f.path) {
             let key = Shards.parse(f.path).map { ($0.name as NSString).lastPathComponent }
                 ?? Registry.stripExtension((f.path as NSString).lastPathComponent)
             groups[key, default: []].append(f)
         }
         return groups.map { name, files in
-            HubVariant(name: name, quant: Quant.guess(name), files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []))
+            HubVariant(name: name, quant: Quant.guess(name),
+                       files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []) + (draft.map { [$0] } ?? []))
         }
         .sorted { $0.totalBytes < $1.totalBytes }
+    }
+
+    /// A draft model for speculative decoding, by its file name.
+    static func isDraft(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return name.contains("dflash") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
     }
 
     /// LoRA adapters and control vectors are not models on their own: they are left out of the choices.

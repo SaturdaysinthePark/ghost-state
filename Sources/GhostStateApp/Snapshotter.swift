@@ -32,6 +32,11 @@ import SwiftUI
                 let p = AppModel.PendingStart(model: m, engineID: e, options: LaunchOptions(contextTokens: 32768))
                 await render(StartPreview(pending: p).environment(app).background(Spectral.surface), size: NSSize(width: 560, height: 760), to: "\(dir)/\(name).png")
             }
+            // GHOSTSTATE_SNAPSHOT_REPO=owner/name: Discover's card for that repository.
+            if let repo = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_REPO"], let m = await app.hubModel(repo) {
+                await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 760, height: 900),
+                             to: "\(dir)/discover-card.png", settle: 6)
+            }
             // The cards below the fold, which a window-sized render never reaches.
             for light in [false, true] {
                 await render(lowerCards(app).environment(app), size: NSSize(width: 980, height: 1700),
