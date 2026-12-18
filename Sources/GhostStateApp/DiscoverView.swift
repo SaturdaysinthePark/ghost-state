@@ -15,6 +15,8 @@ struct DiscoverView: View {
     @State private var searching = false
     @State private var selected: String?
     @AppStorage("discoverFitsOnly") private var fitsOnly = true
+    /// Which formats to look for: "both" (default), "gguf" or "mlx". MLX is usually fastest on Apple silicon.
+    @AppStorage("discoverFormat") private var format = "both"
     @State private var size: SizeFilter = .any
     @State private var capabilities: Set<HubFacts.Capability> = []
     @State private var publisher = ""
@@ -45,6 +47,8 @@ struct DiscoverView: View {
         if !publisher.isEmpty, f.publisher != publisher { return false }
         return true
     }
+
+    private func isUnrunnable(_ m: HubModel) -> Bool { if case .no = m.runnable { return true }; return false }
 
     /// Every app recipe, as a row (its Hugging Face repository), so apps can be found without searching.
     private var appModels: [HubModel] {
@@ -101,6 +105,7 @@ struct DiscoverView: View {
         .task { if trending.isEmpty { await loadTrending() } }
         .task(id: app.discoverRequest?.repo ?? app.discoverRequest?.query) { await followLink() }
         .onChange(of: sort) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
+        .onChange(of: format) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
     }
 
     // MARK: search and filters
@@ -138,6 +143,8 @@ struct DiscoverView: View {
         FlowRow(spacing: 6) {
             Chip(title: "Fits my Mac", systemImage: "checkmark.seal", on: fitsOnly) { fitsOnly.toggle() }
                 .help("Hide models whose usual download would not fit in this Mac's memory")
+            Dropdown([("both", "GGUF and MLX"), ("gguf", "GGUF only"), ("mlx", "MLX only")], selection: $format, compact: true)
+                .help("GGUF runs on llama.cpp, Splash, LM Studio and Ollama. MLX is Apple's own format: usually fastest on Apple silicon, and runs on the MLX engine.")
             Dropdown(SizeFilter.allCases.map { ($0, $0.rawValue) }, selection: $size, compact: true)
             ForEach([HubFacts.Capability.coding, .vision, .reasoning], id: \.self) { c in
                 Chip(title: c.title, systemImage: c.symbol, on: capabilities.contains(c)) {
@@ -157,6 +164,7 @@ struct DiscoverView: View {
                 let all = shown
                 section("Apps", ArraySlice(appModels))
                 section("Trending now", all.prefix(8))
+                if format == "both" { section("Made for Mac (MLX)", all.filter { $0.runnable == .mlx }.prefix(6)) }
                 section("For coding", all.filter { $0.facts.capabilities.contains(.coding) }.prefix(6))
                 section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
                 section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
@@ -204,9 +212,25 @@ struct DiscoverView: View {
         }
     }
 
+    /// GGUF and/or MLX results for the same query, together, most downloaded (or by the chosen sort) first.
+    private func both(_ q: String, limit: Int) async -> [HubModel] {
+        let s = q.isEmpty && sort == .downloads ? .trending : sort
+        async let gguf = format == "mlx" ? [] : app.hubSearch(q, sort: s, limit: limit)
+        async let mlx = format == "gguf" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
+        let a = await gguf, b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
+        let ids = Set(a.map(\.id))
+        let merged = a + b.filter { !ids.contains($0.id) }
+        switch s {
+        case .downloads: return merged.sorted { ($0.downloads ?? 0) > ($1.downloads ?? 0) }
+        case .likes: return merged.sorted { ($0.likes ?? 0) > ($1.likes ?? 0) }
+        case .trending: return merged.sorted { ($0.trendingScore ?? 0) > ($1.trendingScore ?? 0) }
+        case .updated: return merged.sorted { ($0.lastModified ?? .distantPast) > ($1.lastModified ?? .distantPast) }
+        }
+    }
+
     private func loadTrending() async {
         searching = true
-        trending = await app.hubSearch("", sort: sort == .downloads ? .trending : sort, limit: 100)
+        trending = await both("", limit: 100)
         searching = false
         if selected == nil { selected = shown.first?.id }
     }
@@ -219,7 +243,7 @@ struct DiscoverView: View {
         // A pasted link (or owner/name): open that repository, whatever its format.
         if let repo = HubModel.repo(fromInput: q) {
             if let m = await app.hubModel(repo) {
-                if m.runnable == .gguf || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
+                if !isUnrunnable(m) || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
                 selected = m.id
                 return
             }
@@ -227,11 +251,11 @@ struct DiscoverView: View {
         // Apps first: found by name or description here, without waiting for Hugging Face.
         let apps = matchingApps(q)
         if !apps.isEmpty { results = apps; selected = apps[0].id }
-        results = apps + (await app.hubSearch(q, sort: sort, limit: 50)).filter { m in !apps.contains { $0.id == m.id } }
+        results = apps + (await both(q, limit: 50)).filter { m in !apps.contains { $0.id == m.id } }
         // Few runnable results: also show what exists in other formats, marked as such.
         if results.filter(passes).count < 5 {
             let ids = Set(results.map(\.id))
-            let more = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { $0.runnable != .gguf && !ids.contains($0.id) }
+            let more = await app.hubSearch(q, sort: sort, limit: 15, anyFormat: true).filter { isUnrunnable($0) && !ids.contains($0.id) }
             // Repositories an app recipe runs join the main results; the rest are listed apart.
             results += more.filter { AppRecipes.forRepo($0.id) != nil }
             others = more.filter { AppRecipes.forRepo($0.id) == nil }
@@ -299,8 +323,12 @@ struct ResultRow: View {
                 if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
                 if AppRecipes.forRepo(model.id) != nil {
                     Label("Runs as an app", systemImage: "cube.transparent").labelStyle(.titleAndIcon).foregroundStyle(Spectral.mint)
+                } else if model.runnable == .mlx {
+                    Text("MLX").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
+                        .help("Apple's own format: usually fastest on Apple silicon. Runs on the MLX engine.")
+                    if f.likelyFits(memoryBytes: memoryBytes) == false { Text("Too big").foregroundStyle(Spectral.danger) }
                 } else if model.runnable != .gguf {
-                    Text(model.runnable == .mlx ? "MLX" : "Can't run here").foregroundStyle(Spectral.inkTertiary)
+                    Text("Can't run here").foregroundStyle(Spectral.inkTertiary)
                 } else if f.likelyFits(memoryBytes: memoryBytes) == false {
                     Text("Too big").foregroundStyle(Spectral.danger)
                 }
@@ -338,14 +366,32 @@ struct ModelCard: View {
                     Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if model.runnable == .mlx, app.engines.first(where: { $0.id == "mlx" })?.installed != true {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "info.circle").foregroundStyle(Spectral.cobalt)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Runs on the MLX engine, which isn't installed yet.").font(.callout.weight(.medium))
+                            Text("Ghost State installs Apple's mlx-lm with uv (uv tool install mlx-lm). You can download the model first.")
+                                .font(.caption).foregroundStyle(Spectral.inkSecondary)
+                        }
+                        Spacer()
+                        if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix("MLX") }) {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("Install MLX") { app.install("mlx") }
+                        }
+                    }
+                    .padding(12)
+                    .background(Spectral.cobalt.opacity(0.07), in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                }
                 if let recipe = AppRecipes.forRepo(model.id) {
                     RecipePanel(recipe: recipe).spectralCard(padding: 16, radius: Spectral.Radius.inner)
-                } else if model.runnable != .gguf {
+                } else if isUnrunnable(model) {
                     cannotRun
                 } else if loading && choices.isEmpty {
                     HStack { ProgressView().controlSize(.small); Text("Listing downloads…").foregroundStyle(.secondary) }
                 } else if choices.isEmpty {
-                    Text("No GGUF files in this repository.").foregroundStyle(.secondary)
+                    Text(model.runnable == .mlx ? "This repository has no MLX model files." : "No GGUF files in this repository.").foregroundStyle(.secondary)
                 } else {
                     picker
                     allChoices
@@ -357,7 +403,7 @@ struct ModelCard: View {
         }
         .task {
             async let s = app.hubReadme(model.id)
-            if model.runnable == .gguf { choices = await app.hubChoices(model.id) }
+            if !isUnrunnable(model) { choices = await app.hubChoices(model.id) }
             loading = false
             index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0
             summary = await s
@@ -366,6 +412,8 @@ struct ModelCard: View {
     }
 
     /// For a repository in a format nothing here runs: why, and what to do instead.
+    private func isUnrunnable(_ m: HubModel) -> Bool { if case .no = m.runnable { return true }; return false }
+
     private var cannotRun: some View {
         let name = model.id.split(separator: "/").last.map(String.init) ?? model.id
         return VStack(alignment: .leading, spacing: 10) {

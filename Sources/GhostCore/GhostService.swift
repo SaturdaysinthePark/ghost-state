@@ -521,7 +521,8 @@ public actor GhostService {
             guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
-            do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1", base: hubBase)]) }
+            do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
+                                                                    library: req.query["format"] == "mlx" ? "mlx" : "gguf", base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
         case ("GET", ["hub", "files"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
@@ -657,8 +658,8 @@ public actor GhostService {
         let mem = SystemStats.memory()
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let dest = Hub.destination(repo: repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
-        return Hub.variants(from: files).map { v in
-            let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: .gguf, quant: v.quant,
+        return Hub.variants(from: files, repo: repo).map { v in
+            let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
                                     source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
             let fit = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mem, freedByStopping: freed)
             let have = v.files.allSatisfy { Files.size(atPath: dest + "/" + ($0.path as NSString).lastPathComponent) == $0.size }

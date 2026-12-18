@@ -211,6 +211,24 @@ public enum Registry {
             }
         }
 
+        // a2) The same folders: MLX models, each a folder with a config.json and safetensors weights
+        //     (Discover downloads them to <root>/<owner>/<repo>).
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            var configs = Set<String>(), weights = Set<String>()
+            for file in Files.walkFiles(dir) {
+                let folder = (file as NSString).deletingLastPathComponent
+                let base = (file as NSString).lastPathComponent
+                if base == "config.json" { configs.insert(folder) }
+                if base.hasSuffix(".safetensors") { weights.insert(folder) }
+            }
+            for folder in configs.intersection(weights).sorted() {
+                let rel = folder.hasPrefix(dir + "/") ? String(folder.dropFirst(dir.count + 1)) : (folder as NSString).lastPathComponent
+                let size = Files.walkFiles(folder).filter { $0.hasSuffix(".safetensors") }.reduce(Int64(0)) { $0 + Files.size(atPath: $1) }
+                accept(path: folder, name: rel, format: .safetensors, quant: Quant.guess(rel), source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "",
+                       kind: .local, size: size)
+            }
+        }
+
         // b) LM Studio: <root>/<publisher>/<repo>/<file>.gguf
         if let lms = roots.lmStudioModels, Files.isDirectory(atPath: lms) {
             for publisher in Files.sortedEntries(lms) {

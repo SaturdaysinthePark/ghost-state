@@ -339,9 +339,9 @@ final class AppModel {
 
     // MARK: Hugging Face
 
-    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false) async -> [HubModel] {
+    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false) async -> [HubModel] {
         guard let client else { return [] }
-        do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat) } catch { report(error); return [] }
+        do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat, mlx: mlx) } catch { report(error); return [] }
     }
     /// A repository's files with their sizes (quietly empty when Hugging Face can't be reached).
     func hubFiles(_ repo: String) async -> [HubFile] {

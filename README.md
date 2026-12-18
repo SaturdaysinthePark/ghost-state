@@ -47,7 +47,7 @@ treats memory as the scarce resource it is on a Mac.
   quantizations are grouped.
 - **Duplicates**: the same model file kept by several apps (the Hugging Face cache, LM Studio, a
   downloads folder) is found byte for byte, with how much removing the extra copies frees.
-- **Discover** opens on what is trending and fits this Mac, with sort and filters (size, coding,
+- **Discover** finds GGUF and MLX models (MLX is Apple's own format, usually fastest on Apple silicon). It opens on what is trending and fits this Mac, with sort and filters (size, coding,
   vision, reasoning, publisher). Each model's card has a Faster ↔ Smarter slider over its
   quantizations with the right one for this Mac preselected.
 - Downloads queue (drag to reorder, pause, resume), pick up after interruptions, are checked

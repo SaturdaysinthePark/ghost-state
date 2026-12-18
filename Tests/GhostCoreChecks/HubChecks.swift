@@ -222,6 +222,38 @@ func makeHubChecks() -> [Check] { [
         expectEqual(try await client.job(e.id, wait: true).status, .done)
         expect(FileManager.default.fileExists(atPath: own + "/o/E-GGUF/E-Q4_K_M.gguf"), "finished after resume")
     }),
+    ("hub: an MLX repository is one download, and lands as a model folder MLX runs", {
+        let files: [String: Data] = ["o/Tiny-MLX-4bit/config.json": Data(#"{"model_type":"qwen3","num_hidden_layers":2}"#.utf8),
+                                     "o/Tiny-MLX-4bit/model.safetensors": randomBytes(4000, seed: 11),
+                                     "o/Tiny-MLX-4bit/tokenizer.json": Data("{}".utf8),
+                                     "o/Tiny-MLX-4bit/.gitattributes": Data("x".utf8),
+                                     "o/Tiny-MLX-4bit/sample.png": randomBytes(50, seed: 12)]
+        let hub = try FakeHub(files: files)
+        defer { hub.server.stop() }
+        let listed = try await Hub.files(repo: "o/Tiny-MLX-4bit", base: hub.base)
+        let v = Hub.variants(from: listed, repo: "o/Tiny-MLX-4bit")
+        expectEqual(v.count, 1)
+        expectEqual(v.first?.format, "mlx")
+        expectEqual(v.first?.name, "Tiny-MLX-4bit")
+        expectEqual(v.first?.quant, "4-bit")
+        expectEqual(v.first?.files.map(\.path), ["config.json", "model.safetensors", "tokenizer.json"])   // no images, no .gitattributes
+        let own = tempDir()
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [MLXAdapter()],
+                                       roots: ScanRoots(ghostStateModels: own), healthInterval: 0.1, hubBase: hub.base)
+        let server = HTTPServer(port: 0) { await service.handle($0) }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        let client = GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: await service.authToken())
+        let choices = try await client.hubVariants(repo: "o/Tiny-MLX-4bit")
+        expectEqual(choices.first?.variant.format, "mlx")
+        let job = try await client.hubDownload(repo: "o/Tiny-MLX-4bit", variant: "Tiny-MLX-4bit")
+        expectEqual(try await client.job(job.id, wait: true).status, .done)
+        let model = try await client.models().first { $0.name == "o/Tiny-MLX-4bit" }
+        expectEqual(model?.format, .safetensors)
+        expectEqual(model?.path, own + "/o/Tiny-MLX-4bit")
+        if let m = model, case .compatible = MLXAdapter().compatibility(with: m) {} else { expect(false, "MLX can run the folder") }
+        expectEqual(try await client.hubVariants(repo: "o/Tiny-MLX-4bit").first?.downloaded, true)
+    }),
     ("hub: facts from names, README summaries, recommended quantization", {
         let f = HubModel(id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", tags: ["gguf"]).facts
         expectEqual(f.billions, 30); expectEqual(f.activeBillions, 3); expectEqual(f.publisher, "unsloth")

@@ -31,7 +31,9 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         if t.contains("gguf") || libraryName == "gguf" { return .gguf }
         let task = pipelineTag ?? ""
         let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
-        if (libraryName == "mlx" || t.contains("mlx")) && (textTasks.contains(task) || task.isEmpty) { return .mlx }
+        // MLX only when the repository is for MLX itself: other tools also tag their files "mlx"
+        // (trellis, rapid-mlx, mlx-serve…) in formats the MLX engine cannot load.
+        if (libraryName == "mlx" || (libraryName == nil && t.contains("mlx"))) && (textTasks.contains(task) || task.isEmpty) { return .mlx }
         let what = Self.taskName(task)
         let lib = libraryName.map { " for the \($0) library" } ?? ""
         let engines = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, and image models through ComfyUI."
@@ -108,8 +110,12 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
     public var name: String
     public var quant: String
     public var files: [HubFile]
+    /// "mlx" for an MLX model folder (the whole repository is one download); nil for GGUF.
+    public var format: String?
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
-    public init(name: String, quant: String, files: [HubFile]) { self.name = name; self.quant = quant; self.files = files }
+    public init(name: String, quant: String, files: [HubFile], format: String? = nil) {
+        self.name = name; self.quant = quant; self.files = files; self.format = format
+    }
 }
 
 public enum HubError: Error, LocalizedError, Equatable {
@@ -156,12 +162,15 @@ public enum Hub {
 
     /// GGUF model repositories matching `query`, most downloaded first.
     /// An empty query lists all GGUF repositories in that order (used for Discover's starting rows).
-    /// With `anyFormat`, every repository (to show what exists even when nothing here can run it).
+    /// `library`: "gguf" (default) or "mlx"; with `anyFormat`, every repository (to show what exists
+    /// even when nothing here can run it).
     public static func search(_ query: String, sort: HubSort = .downloads, limit: Int = 25, anyFormat: Bool = false,
-                              base: URL = defaultBase) async throws -> [HubModel] {
+                              library: String = "gguf", base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
-        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: "gguf"), at: 0) }
+        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : "gguf"), at: 0) }
+        // MLX's tag also covers image, speech and other models: keep to ones that write text.
+        if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: "text-generation")) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
         for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name"] {
             c.queryItems!.append(.init(name: "expand[]", value: field))
@@ -195,8 +204,19 @@ public enum Hub {
 
     /// GGUF choices in a file list: one per quantization (shards together), each with the
     /// repository's vision projector when there is one. Smallest first.
-    public static func variants(from files: [HubFile]) -> [HubVariant] {
+    public static func variants(from files: [HubFile], repo: String? = nil) -> [HubVariant] {
         let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
+        // An MLX model is a folder: config, tokenizer and safetensors weights, downloaded together.
+        if ggufs.isEmpty, files.contains(where: { $0.path == "config.json" }), files.contains(where: { $0.path.hasSuffix(".safetensors") }) {
+            let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "MLX"
+            let keep = files.filter { f in
+                let lower = f.path.lowercased()
+                return !f.path.contains("/") && lower != ".gitattributes"
+                    && ![".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4"].contains(where: lower.hasSuffix)
+            }
+            let quant = Quant.guess(name)
+            return [HubVariant(name: name, quant: quant.isEmpty ? "MLX" : quant, files: keep.sorted { $0.path < $1.path }, format: "mlx")]
+        }
         let mmproj = ggufs.filter { ($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
             .min { $0.size < $1.size }   // the smallest projector (usually F16 over F32)
         var groups: [String: [HubFile]] = [:]

@@ -60,6 +60,8 @@ func makeLinkChecks() -> [Check] { [
         expect(why.hasPrefix("This is an image to 3D model for the ml-flito library."), why)
         var mlx = HubModel(id: "mlx-community/Qwen3-8B-4bit", pipelineTag: "text-generation", tags: ["mlx"]); mlx.libraryName = "mlx"
         expectEqual(mlx.runnable, .mlx)
+        var trellis = HubModel(id: "x/Qwen-LookAtMyQuant", pipelineTag: "text-generation", tags: ["mlx"]); trellis.libraryName = "trellis"
+        if case .no = trellis.runnable {} else { expect(false, "another tool's MLX-tagged files are not runnable") }
         expectEqual(HubModel(id: "x/y-GGUF", tags: ["gguf"]).runnable, .gguf)
     }),
     ("engine choice: saved, else fastest measured, else Splash, else the first", {
