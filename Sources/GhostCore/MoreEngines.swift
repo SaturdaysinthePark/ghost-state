@@ -303,7 +303,13 @@ public struct MLXAudioAdapter: EngineAdapter {
     public let healthPath = "/v1/models"
     public let install: InstallRecipe? = InstallRecipe(method: .uvTool, package: "mlx-audio[server,tts,stt]",
                                                         url: "https://github.com/Blaizzy/mlx-audio",
-                                                        arguments: ["--with", "misaki[en]", "--prerelease=allow"])
+                                                        arguments: ["--with", "misaki", "--with", "espeakng-loader", "--with", "num2words",
+                                                                    "--with", "phonemizer-fork", "--with", "spacy", "--with", Self.englishModel,
+                                                                    "--prerelease=if-necessary-or-explicit"])
+    /// spaCy's small English model, which Kokoro's English pronunciation needs. misaki would fetch it
+    /// with pip at first use, which a uv tool can't do. (misaki's own "en" extra also pulls a
+    /// transformer plugin that breaks against the PyTorch mlx-audio installs, so its parts are listed.)
+    static let englishModel = "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
     public var api: EngineAPI { .audio }
     public var runsAlongside: Bool { true }
     public var servesAnyModel: Bool { true }
@@ -325,7 +331,22 @@ public struct MLXAudioAdapter: EngineAdapter {
         return .compatible
     }
 
-    public func servedModelName(for model: ModelRecord) -> String { model.path }
+    public func servedModelName(for model: ModelRecord) -> String { Self.served(model) }
+
+    /// The path mlx-audio is given for a model: a link named "stt-…" or "tts-…" to its folder.
+    /// mlx-audio works out whether a model speaks or listens from words in its folder name, and a
+    /// word like "base" (whisper-base) can send a speech model to its text-to-speech loader; a name
+    /// that starts with the kind settles it first.
+    public static func served(_ model: ModelRecord, linksIn dir: String = GhostPaths.defaultStateDirectory.appendingPathComponent("audio-links").path) -> String {
+        let kind = model.kind == .voice ? "tts" : "stt"
+        let link = dir + "/" + kind + "-" + (model.path as NSString).lastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: link)) != model.path {
+            try? FileManager.default.removeItem(atPath: link)
+            guard (try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: model.path)) != nil else { return model.path }
+        }
+        return link
+    }
 
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
         let logs = NSTemporaryDirectory() + "ghoststate-mlx-audio-logs"

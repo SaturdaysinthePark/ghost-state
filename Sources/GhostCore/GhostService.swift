@@ -714,7 +714,7 @@ public actor GhostService {
             let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
                                     source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
             let fit = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mem, freedByStopping: freed)
-            let have = v.files.allSatisfy { Files.size(atPath: dest + "/" + ($0.path as NSString).lastPathComponent) == $0.size }
+            let have = v.files.allSatisfy { Files.size(atPath: dest + "/" + Hub.localPath($0.path)) == $0.size }
             return HubChoice(variant: v, fit: fit, downloaded: have)
         }
     }

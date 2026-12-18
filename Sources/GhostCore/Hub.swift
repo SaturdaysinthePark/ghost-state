@@ -260,6 +260,15 @@ public enum Hub {
         root + "/" + repo.split(separator: "/").map(String.init).joined(separator: "/")
     }
 
+    /// Where a repository file goes inside the model's folder. GGUF files go flat (a quantization's
+    /// folder means nothing once downloaded); other models keep their folders (Kokoro's voices/).
+    /// Never outside the folder.
+    public static func localPath(_ repoPath: String) -> String {
+        let parts = repoPath.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        guard let last = parts.last else { return "file" }
+        return repoPath.lowercased().hasSuffix(".gguf") ? last : parts.joined(separator: "/")
+    }
+
     /// Downloads `files` from `repo` into `directory`, resuming partial downloads and checking each
     /// large file against its published SHA-256. `progress` gets bytes done and total.
     public static func download(repo: String, files: [HubFile], to directory: String, base: URL = defaultBase,
@@ -268,7 +277,7 @@ public enum Hub {
                                 isCancelled: @escaping @Sendable () -> Bool = { false }) async throws -> [String] {
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
         let total = files.reduce(0) { $0 + $1.size }
-        let partialBytes = files.reduce(Int64(0)) { $0 + Files.size(atPath: directory + "/" + ($1.path as NSString).lastPathComponent + ".partial") }
+        let partialBytes = files.reduce(Int64(0)) { $0 + Files.size(atPath: directory + "/" + localPath($1.path) + ".partial") }
         if let free = try? URL(fileURLWithPath: directory).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, free < total - partialBytes + (1 << 30) {
             throw HubError.notEnoughSpace(needed: total - partialBytes + (1 << 30), free: free)
@@ -276,7 +285,8 @@ public enum Hub {
         var done: Int64 = 0
         var paths: [String] = []
         for file in files {
-            let dest = directory + "/" + (file.path as NSString).lastPathComponent
+            let dest = directory + "/" + localPath(file.path)
+            try FileManager.default.createDirectory(atPath: (dest as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             if Files.isFile(atPath: dest), Files.size(atPath: dest) == file.size {
                 done += file.size; progress(done, total); paths.append(dest); continue   // already here
             }

@@ -103,7 +103,7 @@ public enum EngineUpdates {
         guard let r = adapter.install else { return nil }
         switch r.method {
         case .homebrew: return ["brew", "upgrade", r.package]
-        case .uvTool: return ["uv", "tool", "upgrade", r.toolName] + ((r.arguments ?? []).contains("--prerelease=allow") ? ["--prerelease=allow"] : [])
+        case .uvTool: return ["uv", "tool", "upgrade", r.toolName] + (r.arguments ?? []).filter { $0.hasPrefix("--prerelease") }
         default: return nil
         }
     }

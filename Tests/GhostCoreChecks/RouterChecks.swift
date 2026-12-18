@@ -138,6 +138,17 @@ func makeRouterChecks() -> [Check] { [
             .map { HubFile(path: $0, size: 10) }
         let v = Hub.variants(from: files, repo: "mlx-community/Kokoro-82M-bf16")
         expectEqual(v.first?.files.map(\.path), ["README.md", "config.json", "kokoro-v1_0.safetensors", "voices/af_heart.safetensors"])
+        // MLX Audio is handed each model through a link named with its kind ("base" in whisper-base fooled it).
+        let links = tempDir()
+        var whisper = fakeModel("whisper-base-asr-fp16", format: .safetensors); whisper.kind = .speech; whisper.path = root + "/whisper-large-v3-turbo"
+        let link = MLXAudioAdapter.served(whisper, linksIn: links)
+        expectEqual((link as NSString).lastPathComponent, "stt-whisper-large-v3-turbo")
+        expectEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), whisper.path)
+        var kokoro = whisper; kokoro.kind = .voice; kokoro.path = root + "/Kokoro-82M-bf16"
+        expectEqual((MLXAudioAdapter.served(kokoro, linksIn: links) as NSString).lastPathComponent, "tts-Kokoro-82M-bf16")
+        expectEqual(Hub.localPath("voices/af_heart.safetensors"), "voices/af_heart.safetensors")   // kept in its folder
+        expectEqual(Hub.localPath("Q4_K_M/model-00001-of-00002.gguf"), "model-00001-of-00002.gguf") // GGUF goes flat
+        expectEqual(Hub.localPath("../../etc/x"), "etc/x")                                          // never outside
         var tts = HubModel(id: "mlx-community/Kokoro-82M-bf16", pipelineTag: "text-to-speech"); tts.libraryName = "mlx"
         expect(tts.runnable == .mlx, "voice models download as MLX")
     }),

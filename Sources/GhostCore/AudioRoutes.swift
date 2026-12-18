@@ -13,7 +13,7 @@ enum AudioRoutes {
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: json["model"]?.stringValue ?? "", tool: tool, kinds: [.voice]) }
         catch { return router.openAIError(503, noModel(error, kind: "text-to-speech (voice)")) }
-        json["model"] = .string(target.run.servedModelName(for: target.model))
+        json["model"] = .string(await router.servedName(target.model, on: target.run))
         // OpenAI's voices ("alloy"…) mean nothing to most local models: leave the model's default.
         if let v = json["voice"]?.stringValue, openAIVoices.contains(v) { json["voice"] = nil }
         let format = json["response_format"]?.stringValue ?? "mp3"
@@ -30,7 +30,7 @@ enum AudioRoutes {
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: requested, tool: tool, kinds: [.speech]) }
         catch { return router.openAIError(503, noModel(error, kind: "speech-to-text")) }
-        Multipart.set(&form, "model", target.run.servedModelName(for: target.model))
+        Multipart.set(&form, "model", await router.servedName(target.model, on: target.run))
         // OpenAI answers JSON by default; mlx-audio's own default is a stream of lines.
         if !form.contains(where: { $0.name == "response_format" }) { Multipart.set(&form, "response_format", "json") }
         return await forward(path: "/audio/transcriptions", body: Multipart.encode(form, boundary: boundary),
@@ -59,14 +59,18 @@ enum AudioRoutes {
             return HTTPResponse(status: r.status, headers: ["Content-Type": type], body: .data(r.body))
         } catch {
             meter.finish(status: 0)
-            return router.openAIError(502, "MLX Audio did not answer: \(error.localizedDescription)")
+            return router.openAIError(502, "MLX Audio stopped before answering (\(error.localizedDescription)). Its output in Ghost State's Engines screen says why.")
         }
     }
 }
 
-extension EngineRun {
-    /// The name to send the engine for `model`: a server for many models wants each one's own path.
-    func servedModelName(for model: ModelRecord) -> String { modelID == model.id ? servedModelName : model.path }
+extension ModelRouter {
+    /// The name to send the engine for `model`: a server for many models (MLX Audio) is given each
+    /// model by its adapter's own name for it, not just the one it started with.
+    func servedName(_ model: ModelRecord, on run: EngineRun) async -> String {
+        if run.modelID == model.id { return run.servedModelName }
+        return await service.engines.adapter(run.engineID)?.servedModelName(for: model) ?? model.path
+    }
 }
 
 /// Just enough multipart/form-data to change a form's text fields and pass its file through.
