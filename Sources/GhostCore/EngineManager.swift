@@ -362,7 +362,8 @@ public actor EngineManager {
                     prompt = usage["prompt_tokens"]?.numberValue ?? prompt
                 }
                 if case .array(let choices)? = event["choices"], let delta = choices.first?["delta"],
-                   !(delta["content"]?.stringValue ?? "").isEmpty || !(delta["reasoning_content"]?.stringValue ?? "").isEmpty {
+                   !(delta["content"]?.stringValue ?? "").isEmpty || !(delta["reasoning_content"]?.stringValue ?? "").isEmpty
+                    || !(delta["reasoning"]?.stringValue ?? "").isEmpty {   // mlx_lm.server names thinking "reasoning"
                     chunks += 1
                     if firstToken == nil { firstToken = Date() }
                 }

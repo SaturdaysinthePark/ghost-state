@@ -86,6 +86,8 @@ public enum EngineChoice {
         if let s = saved?[model.id], model.engines.contains(s) { return s }
         if let best = benchmarks.filter({ $0.modelID == model.id && model.engines.contains($0.engineID) })
             .max(by: { $0.tokensPerSecond < $1.tokensPerSecond }) { return best.engineID }
+        // MLX folders go to the MLX engine, made for them; Splash is the default for GGUF.
+        if model.format == .safetensors, model.engines.contains("mlx") { return "mlx" }
         if model.engines.contains("splash") { return "splash" }
         return model.engines.first
     }

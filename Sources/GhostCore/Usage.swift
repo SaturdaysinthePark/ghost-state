@@ -138,7 +138,7 @@ public final class RequestMeter: @unchecked Sendable {
         }
         if case .array(let choices)? = json["choices"], let c = choices.first {
             let d = c["delta"] ?? c["message"]
-            let text = d?["content"]?.stringValue ?? d?["reasoning_content"]?.stringValue ?? ""
+            let text = d?["content"]?.stringValue ?? d?["reasoning_content"]?.stringValue ?? d?["reasoning"]?.stringValue ?? ""
             let calls: Bool = { if case .array(let a)? = d?["tool_calls"] { return !a.isEmpty }; return false }()
             if !text.isEmpty || calls {
                 if firstToken == nil { firstToken = Date() }

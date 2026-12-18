@@ -172,7 +172,7 @@ public enum ResponsesBridge {
         let choice: JSONValue? = { if case .array(let c)? = o["choices"] { return c.first }; return nil }()
         let message = choice?["message"]
         var output: [JSONValue] = []
-        if let r = message?["reasoning_content"]?.stringValue, !r.isEmpty {
+        if let r = message?["reasoning_content"]?.stringValue ?? message?["reasoning"]?.stringValue, !r.isEmpty {
             output.append(["type": "reasoning", "id": .string("rs_" + shortID()), "summary": [],
                            "content": [["type": "reasoning_text", "text": .string(r)]]])
         }
@@ -282,7 +282,7 @@ public enum ResponsesBridge {
             }
             guard case .array(let choices)? = chunk["choices"], let choice = choices.first else { return out }
             let delta = choice["delta"]
-            if let r = delta?["reasoning_content"]?.stringValue, !r.isEmpty, calls.isEmpty {
+            if let r = delta?["reasoning_content"]?.stringValue ?? delta?["reasoning"]?.stringValue, !r.isEmpty, calls.isEmpty {
                 out += openText(.reasoning)
                 text += r
                 out += event("response.reasoning_text.delta", ["item_id": .string(itemID), "output_index": .number(Double(output.count)),

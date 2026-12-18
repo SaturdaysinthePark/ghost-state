@@ -73,6 +73,10 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: b), "llamacpp")          // measured faster wins
         expectEqual(EngineChoice.preferred(for: m, saved: ["m": "splash"], benchmarks: b), "splash")  // the person's choice wins
         expectEqual(EngineChoice.preferred(for: m, saved: ["m": "mlx"], benchmarks: []), "splash")     // a choice that cannot run it is ignored
+        var mlxFolder = m; mlxFolder.format = .safetensors; mlxFolder.engines = ["splash", "mlx"]
+        expectEqual(EngineChoice.preferred(for: mlxFolder, saved: nil, benchmarks: []), "mlx")
+        var named = m; named.name = "mlx-community/Qwen3-0.6B-4bit"
+        expectEqual(SplashAdapter().servedModelName(for: named), "local/mlx-community-qwen3-0.6b-4bit")
         var plain = m; plain.engines = ["llamacpp", "lmstudio"]
         expectEqual(EngineChoice.preferred(for: plain, saved: nil, benchmarks: []), "llamacpp")
     }),

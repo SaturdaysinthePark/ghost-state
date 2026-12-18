@@ -351,11 +351,20 @@ public struct SplashAdapter: EngineAdapter {
         if !model.parts.isEmpty {
             return .incompatible("This model is split into \(model.parts.count + 1) files, which Splash cannot load. Make a Splash copy (one joined file) first.")
         }
+        // Splash runs a few families as MLX folders (Qwen3.5 and later, Qwen4, Flint, Inkling), whose
+        // config nests a "text_config"; other MLX folders are the MLX engine's.
+        if model.format == .safetensors, Files.isDirectory(atPath: model.path),
+           let data = FileManager.default.contents(atPath: model.path + "/config.json"),
+           let config = try? JSONDecoder().decode(JSONValue.self, from: data), config["text_config"] == nil {
+            return .incompatible("Splash runs only the Qwen3.5 family and later, Qwen4, Flint and Inkling as MLX folders; use the MLX engine for this one.")
+        }
         return .compatible
     }
 
     public func servedModelName(for model: ModelRecord) -> String {
-        "local/" + model.name.lowercased().replacingOccurrences(of: " ", with: "-")
+        // Splash wants a valid Hugging Face id, "owner/name": a name with its own slash
+        // (mlx-community/Qwen3-0.6B-4bit) is folded in with "-" (ids may not contain "--").
+        "local/" + model.name.lowercased().replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "/", with: "-")
     }
 
     /// Splash takes DFlash2 drafts as a local folder of BF16 weights.
