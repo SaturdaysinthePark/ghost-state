@@ -364,17 +364,18 @@ struct LegendItem: View {
 
 // MARK: dropdowns
 
-/// A pop-up choice that opens wherever it is clicked: one plain button (so its whole surface takes
-/// the click) showing the current choice, opening a list in a popover. The system pop-up, and a
-/// SwiftUI Menu with a custom label, only respond on their text and arrow in some layouts.
+/// A pop-up choice: one plain button showing the current choice (so its whole surface takes the
+/// click), opening the Mac's own pop-up menu right over it, with the current choice ticked. The
+/// system pop-up and a SwiftUI Menu with a custom label only answer on their text and arrow in
+/// some layouts, and a SwiftUI popover can attach to the wrong row in a grid.
 struct Dropdown<T: Hashable>: View {
     struct Option { var value: T; var title: String; var dividerAfter = false }
     let options: [Option]
     @Binding var selection: T
     var placeholder = "Choose…"
     var compact = false
-    @State private var open = false
     @State private var hovering = false
+    @State private var anchor = MenuAnchor()
 
     init(_ options: [Option], selection: Binding<T>, placeholder: String = "Choose…", compact: Bool = false) {
         self.options = options; _selection = selection; self.placeholder = placeholder; self.compact = compact
@@ -386,7 +387,7 @@ struct Dropdown<T: Hashable>: View {
 
     var body: some View {
         let current = options.first { $0.value == selection }?.title
-        Button { open.toggle() } label: {
+        Button { showMenu() } label: {
             HStack(spacing: 8) {
                 Text(current ?? placeholder).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(current == nil ? Spectral.inkTertiary : Spectral.ink)
@@ -399,49 +400,54 @@ struct Dropdown<T: Hashable>: View {
                 .fill(hovering ? Spectral.hairline : Spectral.inset))
             .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).strokeBorder(Spectral.hairline))
             .contentShape(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+            .background(MenuAnchorView(anchor: anchor))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .fixedSize(horizontal: compact, vertical: true)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { _, o in
-                        DropdownRow(title: o.title, chosen: o.value == selection) { selection = o.value; open = false }
-                        if o.dividerAfter { Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.vertical, 3) }
-                    }
-                }
-                .padding(6)
-            }
-            .frame(minWidth: 220, maxWidth: 460, maxHeight: 360)
-            .fixedSize(horizontal: false, vertical: options.count < 12)
-        }
         .accessibilityValue(current ?? placeholder)
         .accessibilityAddTraits(.isButton)
     }
+
+    private func showMenu() {
+        guard let view = anchor.view else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let handler = MenuHandler()
+        var chosen: NSMenuItem?
+        for (i, o) in options.enumerated() {
+            let item = NSMenuItem(title: o.title, action: #selector(MenuHandler.pick(_:)), keyEquivalent: "")
+            item.target = handler
+            item.tag = i
+            item.state = o.value == selection ? .on : .off
+            if o.value == selection { chosen = item }
+            menu.addItem(item)
+            if o.dividerAfter { menu.addItem(.separator()) }
+        }
+        menu.minimumWidth = view.bounds.width
+        // Like the system pop-up: the current choice sits over the button.
+        menu.popUp(positioning: chosen, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height - 3 : 3), in: view)
+        if let i = handler.picked, options.indices.contains(i) { selection = options[i].value }
+    }
 }
 
-private struct DropdownRow: View {
-    let title: String
-    let chosen: Bool
-    let action: () -> Void
-    @State private var hovering = false
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark").font(.caption.weight(.bold)).opacity(chosen ? 1 : 0).frame(width: 14)
-                Text(title).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(hovering ? Color.white : Spectral.ink)
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Spectral.cobalt : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
+/// Where a dropdown's menu opens: the button's own AppKit view.
+final class MenuAnchor { weak var view: NSView? }
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
+    func makeNSView(context: Context) -> NSView { let v = PassThroughView(); anchor.view = v; return v }
+    func updateNSView(_ nsView: NSView, context: Context) { anchor.view = nsView }
+}
+
+/// Takes no clicks: they go to the button above it.
+private final class PassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class MenuHandler: NSObject {
+    var picked: Int?
+    @objc func pick(_ sender: NSMenuItem) { picked = sender.tag }
 }
 
 /// A dropdown with its label on the left, as in a form.
@@ -459,5 +465,32 @@ struct LabeledDropdown<T: Hashable>: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
+    }
+}
+
+// MARK: search field
+
+/// The page's own search box (Models, Activity), styled like Discover's: inside the page rather
+/// than the window's toolbar, where the sidebar's edge ran through it.
+struct SearchField: View {
+    @Binding var text: String
+    var prompt = "Search"
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Spectral.inkTertiary)
+            TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(Spectral.inkTertiary).help("Clear the search")
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous)
+            .strokeBorder(focused ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+        .onExitCommand { text = ""; focused = false }
     }
 }

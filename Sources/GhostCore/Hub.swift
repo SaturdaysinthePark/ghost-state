@@ -10,11 +10,13 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var tags: [String]?
     public var gated: Bool?
     public var lastModified: Date?
+    /// When the repository was first published.
+    public var createdAt: Date?
     public var trendingScore: Double?
     /// The library the repository is for ("transformers", "mlx", "ml-flito"…).
     public var libraryName: String?
 
-    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name" }
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt }
 
     /// What Ghost State can do with this repository.
     public enum Runnable: Equatable, Sendable {
@@ -103,12 +105,15 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         likes = try c.decodeIfPresent(Int.self, forKey: .likes)
         pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag)
         tags = try c.decodeIfPresent([String].self, forKey: .tags)
-        if let s = try? c.decodeIfPresent(String.self, forKey: .lastModified) {
-            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            lastModified = f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
-        } else {
-            lastModified = try? c.decodeIfPresent(Date.self, forKey: .lastModified)
+        func date(_ key: CodingKeys) -> Date? {
+            if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+                let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                return f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+            }
+            return try? c.decodeIfPresent(Date.self, forKey: key)
         }
+        lastModified = date(.lastModified)
+        createdAt = date(.createdAt)
         trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
         libraryName = try? c.decodeIfPresent(String.self, forKey: .libraryName)
         // "gated" is false, or a string such as "auto" / "manual".
@@ -195,7 +200,7 @@ public enum Hub {
         // `task` picks another kind (text-to-speech, automatic-speech-recognition).
         if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
-        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name"] {
+        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name", "createdAt"] {
             c.queryItems!.append(.init(name: "expand[]", value: field))
         }
         return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))

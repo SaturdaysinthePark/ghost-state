@@ -61,9 +61,14 @@ public struct HubFacts: Codable, Sendable, Hashable {
 
 /// How Discover sorts search results.
 public enum HubSort: String, Codable, Sendable, CaseIterable {
-    case downloads, trending, likes, updated
+    case downloads, trending, likes, updated, created
     var apiValue: String {
-        switch self { case .downloads: "downloads"; case .trending: "trendingScore"; case .likes: "likes"; case .updated: "lastModified" }
+        switch self { case .downloads: "downloads"; case .trending: "trendingScore"; case .likes: "likes"; case .updated: "lastModified"; case .created: "createdAt" }
+    }
+    /// How Discover names it.
+    public var title: String {
+        switch self { case .downloads: "Most downloaded"; case .trending: "Trending"; case .likes: "Most liked"
+        case .updated: "Recently updated"; case .created: "Newest" }
     }
 }
 

@@ -132,18 +132,6 @@ struct DiscoverView: View {
                 Button { query = ""; results = []; others = [] } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear the search")
             }
-            Menu {
-                Picker("Sort by", selection: $sort) {
-                    Text("Most downloaded").tag(HubSort.downloads)
-                    Text("Trending").tag(HubSort.trending)
-                    Text("Most liked").tag(HubSort.likes)
-                    Text("Recently updated").tag(HubSort.updated)
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Image(systemName: "arrow.up.arrow.down")
-            }
-            .menuStyle(.borderlessButton).fixedSize().help("Sort results")
         }
         .padding(10)
         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
@@ -152,6 +140,8 @@ struct DiscoverView: View {
 
     private var filters: some View {
         FlowRow(spacing: 6) {
+            Dropdown(HubSort.allCases.map { ($0, "Sort: " + $0.title) }, selection: $sort, compact: true)
+                .help("How results are ordered")
             Chip(title: "Fits my Mac", systemImage: "checkmark.seal", on: fitsOnly) { fitsOnly.toggle() }
                 .help("Hide models whose usual download would not fit in this Mac's memory")
             Dropdown([("both", "GGUF and MLX"), ("gguf", "GGUF only"), ("mlx", "MLX only")], selection: $format, compact: true)
@@ -181,10 +171,10 @@ struct DiscoverView: View {
                 section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
                 section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
             } else {
-                ForEach(shown) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+                ForEach(shown) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
                 if !others.isEmpty {
                     Section("Other formats · Ghost State can't run these") {
-                        ForEach(others) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+                        ForEach(others) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
                     }
                 }
             }
@@ -204,7 +194,7 @@ struct DiscoverView: View {
     @ViewBuilder private func section(_ title: String, _ items: ArraySlice<HubModel>) -> some View {
         if !items.isEmpty {
             Section(title) {
-                ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes).tag(m.id) }
+                ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
             }
         }
     }
@@ -237,6 +227,7 @@ struct DiscoverView: View {
         case .likes: return merged.sorted { ($0.likes ?? 0) > ($1.likes ?? 0) }
         case .trending: return merged.sorted { ($0.trendingScore ?? 0) > ($1.trendingScore ?? 0) }
         case .updated: return merged.sorted { ($0.lastModified ?? .distantPast) > ($1.lastModified ?? .distantPast) }
+        case .created: return merged.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
         }
     }
 
@@ -286,6 +277,15 @@ struct DiscoverView: View {
         selected = shown.first?.id ?? results.first?.id ?? others.first?.id
     }
 
+    /// The date a row shows when results are ordered by one.
+    private func rowDate(_ m: HubModel) -> (label: String, date: Date)? {
+        switch sort {
+        case .updated: m.lastModified.map { ("Updated", $0) }
+        case .created: (m.createdAt ?? m.lastModified).map { ("Published", $0) }
+        default: nil
+        }
+    }
+
     /// Whether a search for `q` is still the one being typed (a slower, older one must not land on top).
     private func isCurrent(_ q: String) -> Bool { q == query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -333,6 +333,7 @@ struct Chip: View {
 struct ResultRow: View {
     let model: HubModel
     let memoryBytes: UInt64
+    var date: (label: String, date: Date)? = nil
     var body: some View {
         let f = model.facts
         VStack(alignment: .leading, spacing: 4) {
@@ -345,6 +346,7 @@ struct ResultRow: View {
                 if let b = f.billions { Text(Self.params(b, active: f.activeBillions)) }
                 ForEach(f.capabilities.filter { $0 != .tools }, id: \.self) { Image(systemName: $0.symbol).help($0.title) }
                 if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
+                if let d = date { Text("\(d.label) \(d.date.formatted(.relative(presentation: .named)))") }
                 if AppRecipes.forRepo(model.id) != nil {
                     Label("Runs as an app", systemImage: "cube.transparent").labelStyle(.titleAndIcon).foregroundStyle(Spectral.mint)
                 } else if model.runnable == .mlx {

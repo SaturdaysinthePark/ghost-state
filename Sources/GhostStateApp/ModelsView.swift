@@ -65,7 +65,6 @@ struct ModelsView: View {
                 .overlay(alignment: .top) { Rectangle().fill(Spectral.hairline).frame(height: 1) }
             }
         }
-        .searchable(text: $search, placement: .toolbar, prompt: "Search models")
         .toolbar {
             ToolbarItemGroup {
                 Button { Task { await app.refreshModels(force: true) } } label: {
@@ -101,27 +100,33 @@ struct ModelsView: View {
 
     private var kindFilter: some View {
         let counts = Dictionary(grouping: app.models, by: \.kind).mapValues(\.count)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                chip("All", count: app.models.count, selected: kind == nil) { kind = nil }
-                ForEach(ModelKind.allCases.filter { counts[$0] != nil }, id: \.self) { k in
-                    chip(k.label, symbol: k.symbol, count: counts[k] ?? 0, selected: kind == k) { kind = k }
+        return HStack(spacing: 10) {
+            SearchField(text: $search, prompt: "Search models").frame(width: 220)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    chip("All", count: app.models.count, selected: kind == nil) { kind = nil }
+                    ForEach(ModelKind.allCases.filter { counts[$0] != nil }, id: \.self) { k in
+                        chip(k.label, symbol: k.symbol, count: counts[k] ?? 0, selected: kind == k) { kind = k }
+                    }
                 }
-                Spacer()
-                if app.loadingModels { ProgressView().controlSize(.small) }
             }
+            if app.loadingModels { ProgressView().controlSize(.small) }
         }
     }
 
     private func chip(_ title: String, symbol: String? = nil, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let symbol { Image(systemName: symbol) }
+                if let symbol { Image(systemName: symbol).imageScale(.small) }
                 Text(title)
                 Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
             }
+            .font(.callout)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(selected ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.quaternary.opacity(0.5)), in: Capsule())
+            .background(Capsule().fill(selected ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
+            .overlay(Capsule().strokeBorder(selected ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+            .foregroundStyle(selected ? Spectral.ink : Spectral.inkSecondary)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -132,10 +137,10 @@ struct ModelsView: View {
                 HStack(spacing: 8) {
                     Image(systemName: m.kind.symbol).foregroundStyle(m.kind.tint).frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(m.name).lineLimit(1).truncationMode(.middle)
-                        if !m.architecture.isEmpty {
-                            Text(m.architecture).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
+                        Text(m.shortName).lineLimit(1).truncationMode(.middle)
+                        // Always a second line, so every row is the same height: who made it, and what it is.
+                        Text([m.owner, m.architecture.isEmpty ? m.formatLabel : m.architecture].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if app.isRunning(m) { StatusPill(text: "Running", color: .green) }
                 }
@@ -148,12 +153,15 @@ struct ModelsView: View {
                 .width(min: 60, ideal: 80)
             TableColumn("Quant", value: \.quant) { m in Text(m.quant).monospaced() }
                 .width(min: 60, ideal: 80)
-            TableColumn("Size", value: \.sizeBytes) { m in Text(Fmt.bytes(m.sizeBytes)).monospacedDigit() }
+            TableColumn("Size", value: \.sizeBytes) { m in
+                Text(m.sizeLabel).monospacedDigit().foregroundStyle(m.sizeBytes == 0 ? .secondary : .primary)
+            }
                 .width(min: 60, ideal: 80)
             TableColumn("Runs on") { m in
-                Text(m.engines.isEmpty ? "—" : m.engines.map(app.engineName).joined(separator: ", "))
+                Text(m.engines.isEmpty ? m.notRunReason : m.engines.map(app.engineName).joined(separator: ", "))
                     .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
                     .lineLimit(1)
+                    .help(m.engines.isEmpty ? m.notRunReason : m.engines.map(app.engineName).joined(separator: ", "))
             }
             .width(min: 80, ideal: 120)
         }
@@ -228,9 +236,10 @@ struct ModelInspector: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             KindBadge(kind: model.kind)
-            Text(model.name).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(model.shortName).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let owner = model.owner { Text("by \(owner)").font(.callout).foregroundStyle(Spectral.inkSecondary) }
             FlowRow(spacing: 6) {
-                ForEach([model.parameters, model.quant, Fmt.bytes(model.sizeBytes)].filter { !$0.isEmpty }, id: \.self) { t in
+                ForEach([model.parameters, model.quant, model.sizeLabel].filter { !$0.isEmpty }, id: \.self) { t in
                     Text(t).font(.caption.weight(.medium).monospaced()).foregroundStyle(Spectral.inkSecondary)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Capsule().fill(Spectral.inset))
@@ -248,7 +257,7 @@ struct ModelInspector: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Details")
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 7) {
-                row("Format", model.format.rawValue.uppercased())
+                row("Format", model.formatLabel)
                 if !model.architecture.isEmpty { row("Architecture", model.architecture) }
                 if let c = model.contextLength { row("Longest context", "\(Fmt.tokens(c)) tokens") }
                 row("Found in", model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
@@ -353,9 +362,11 @@ struct ModelInspector: View {
         VStack(alignment: .leading, spacing: 14) {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 settingRow("Engine") { Dropdown(model.engines.map { ($0, app.engineName($0)) }, selection: $engineID) }
-                settingRow("Context") {
-                    Dropdown([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
-                        .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
+                if model.kind != .speech && model.kind != .voice {   // audio models have no context to choose
+                    settingRow("Context") {
+                        Dropdown([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
+                            .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
+                    }
                 }
                 let drafts = usableDrafts
                 if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
@@ -619,13 +630,14 @@ struct FitMeter: View {
                     .foregroundStyle(color)
                 Text(verdict).font(.callout.weight(.semibold)).foregroundStyle(color)
                 Spacer()
-                Text("\(gib(fit.totalBytes)) of \(gib(fit.budgetBytes)) free").font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
+                Text("needs \(gib(fit.totalBytes)) · \(gib(fit.budgetBytes)) free").font(.caption).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
             }
             // Free memory as the floor; what the model needs drawn over it.
             HalftoneBar(segments: [.init(fraction: Double(min(fit.totalBytes, fit.budgetBytes)) / Double(max(totalBytes, 1)), color: color),
                                    .init(fraction: Double(max(0, fit.totalBytes - fit.budgetBytes)) / Double(max(totalBytes, 1)), color: Spectral.danger)],
                         height: 8)
-            Text("Model \(gib(fit.weightsBytes)) · context \(gib(fit.contextBytes)) · working \(gib(fit.overheadBytes))")
+            Text(["Model \(gib(fit.weightsBytes))", fit.contextBytes > 0 ? "context \(gib(fit.contextBytes))" : nil, "working \(gib(fit.overheadBytes))"]
+                    .compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(Spectral.inkTertiary)
         }
         .help(fit.message)
@@ -674,6 +686,31 @@ struct CompactQuitSuggestion: View {
             }
             .padding(10)
             .background(Spectral.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+        }
+    }
+}
+
+extension ModelRecord {
+    /// The name without its publisher ("mlx-community/Kokoro-82M-bf16" → "Kokoro-82M-bf16").
+    var shortName: String { name.contains("/") ? String(name.split(separator: "/").last ?? Substring(name)) : name }
+    /// The publisher, when the name carries one.
+    var owner: String? { name.contains("/") ? String(name.split(separator: "/").first ?? "") : nil }
+    var formatLabel: String {
+        if path.hasPrefix("apple://") { return "Built into macOS" }
+        switch format {
+        case .gguf: return "GGUF"
+        case .safetensors: return Files.isFile(atPath: path + "/config.json") || Files.isDirectory(atPath: path) ? "MLX folder (safetensors)" : "Safetensors"
+        case .other: return path.hasSuffix(".bin") || Files.isFile(atPath: path + "/model.bin") ? "CTranslate2" : "Other"
+        }
+    }
+    var sizeLabel: String { path.hasPrefix("apple://") ? "Built in" : Fmt.bytes(sizeBytes) }
+    /// Why nothing runs it, in a word or two.
+    var notRunReason: String {
+        switch kind {
+        case .draft: return "Speeds up others"
+        case .component: return "Part of another"
+        case .speech, .voice: return format == .safetensors ? "Needs MLX Audio" : "Format not supported"
+        default: return "No engine"
         }
     }
 }

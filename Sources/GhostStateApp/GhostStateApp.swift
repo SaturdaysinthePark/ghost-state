@@ -99,6 +99,7 @@ struct MainView: View {
                             Label(s.title, systemImage: s.symbol).badge(badge(for: s)).tag(s)
                         }
                     }
+                    .collapsible(false)   // a short list: no arrows to fold its groups away
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)

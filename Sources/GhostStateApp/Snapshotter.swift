@@ -32,6 +32,13 @@ import SwiftUI
                 let p = AppModel.PendingStart(model: m, engineID: e, options: LaunchOptions(contextTokens: 32768))
                 await render(StartPreview(pending: p).environment(app).background(Spectral.surface), size: NSSize(width: 560, height: 760), to: "\(dir)/\(name).png")
             }
+            // The model panel, for the biggest text model with an engine, and for Apple's model.
+            for (name, m) in [("models-panel", app.textModels.filter { !$0.engines.isEmpty }.max { $0.sizeBytes < $1.sizeBytes }),
+                              ("models-panel-audio", app.models.first { $0.kind == .voice })] {
+                guard let m else { continue }
+                await render(ModelInspector(model: m, onTrash: {}).environment(app).background(Spectral.surface),
+                             size: NSSize(width: 340, height: 1300), to: "\(dir)/\(name).png")
+            }
             // GHOSTSTATE_SNAPSHOT_REPO=owner/name: Discover's card for that repository.
             if let repo = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_REPO"], let m = await app.hubModel(repo) {
                 await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 760, height: 900),

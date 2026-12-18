@@ -60,6 +60,7 @@ struct ActivityView: View {
                 HStack {
                     SegmentChips(options: Filter.allCases.map { ($0, $0.rawValue) }, selection: $filter)
                     Spacer()
+                    SearchField(text: $search, prompt: "Search activity").frame(width: 220)
                     Text("Kept for 30 days").font(.caption).foregroundStyle(.secondary)
                 }
                 if days.isEmpty {
@@ -82,7 +83,6 @@ struct ActivityView: View {
             }
             .padding(20)
         }
-        .searchable(text: $search, prompt: "Search activity")
         .navigationTitle("Activity")
         .task { await app.refreshActivity() }
     }

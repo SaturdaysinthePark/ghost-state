@@ -6,6 +6,7 @@ import SwiftUI
 enum Fmt {
     static func bytes(_ b: Int64) -> String {
         let gb = Double(b) / 1e9
+        if gb >= 1000 { return String(format: "%.2f TB", gb / 1000) }
         if gb >= 100 { return String(format: "%.0f GB", gb) }
         if gb >= 1 { return String(format: "%.1f GB", gb) }
         return String(format: "%.0f MB", Double(b) / 1e6)

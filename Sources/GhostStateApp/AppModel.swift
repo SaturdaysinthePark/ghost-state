@@ -426,6 +426,8 @@ final class AppModel {
         guard let s = state else { return nil }
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
+        // Audio models keep no conversation in memory: no context to count.
+        let context = model.kind == .speech || model.kind == .voice ? 0 : context
         return FitEstimate.estimate(model: model, contextTokens: context, options: options, draft: draft,
                                     memory: fitMemory ?? s.system, freedByStopping: freed, measured: measurements)
     }
