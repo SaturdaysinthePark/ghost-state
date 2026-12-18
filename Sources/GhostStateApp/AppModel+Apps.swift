@@ -113,7 +113,7 @@ extension AppModel {
         let content = UNMutableNotificationContent()
         content.title = "Memory is short while \(notice.model) runs"
         content.body = "Quitting \(Self.names(notice.apps)) would free about \(Fmt.gibibytes(notice.freesBytes)). Open Ghost State to choose."
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "memory-pressure", content: content, trigger: nil))
+        if !AppModel.isTooling { UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "memory-pressure", content: content, trigger: nil)) }
     }
 
     /// "Teams", "Teams and Slack", "Chrome, Teams and Slack".

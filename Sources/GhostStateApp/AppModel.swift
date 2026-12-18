@@ -80,12 +80,14 @@ final class AppModel {
     nonisolated static var helperPath: String {
         Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("ghoststated").path
     }
+    /// Running to render or check screens (--snapshot, --perf, --check): no permission prompts.
+    nonisolated static var isTooling: Bool { CommandLine.arguments.contains { ["--snapshot", "--perf", "--check"].contains($0) } }
     nonisolated static var isBundled: Bool { Bundle.main.bundleIdentifier != nil && Bundle.main.bundlePath.hasSuffix(".app") }
 
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in await self?.run() }
-        if Self.isBundled {
+        if Self.isBundled, !Self.isTooling {
             let center = UNUserNotificationCenter.current()
             center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
             let stop = UNNotificationAction(identifier: "stop", title: "Stop Model")
@@ -209,7 +211,7 @@ final class AppModel {
                               n.gigabytes, n.pressure ? " while your Mac is short of memory" : "")
         content.categoryIdentifier = "idle"
         content.userInfo = ["engine": n.engineID]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "idle-" + n.engineID, content: content, trigger: nil))
+        if !AppModel.isTooling { UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "idle-" + n.engineID, content: content, trigger: nil)) }
     }
 
     // MARK: derived
@@ -602,7 +604,7 @@ final class AppModel {
         } else {
             content.body = String(format: "Done in %.1f s", job.elapsed())
         }
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: job.id, content: content, trigger: nil))
+        if !AppModel.isTooling { UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: job.id, content: content, trigger: nil)) }
     }
 }
 

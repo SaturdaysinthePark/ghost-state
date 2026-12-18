@@ -30,6 +30,9 @@ jobs:
       - name: Screens render, and every control has a VoiceOver label
         timeout-minutes: 8
         run: '"dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens"'
+      - name: Crash report, if the app crashed
+        if: failure()
+        run: ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1 | xargs -I{} head -c 6000 {} || true
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4
