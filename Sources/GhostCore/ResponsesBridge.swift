@@ -377,7 +377,7 @@ public enum ResponsesBridge {
         let url = URL(string: target.run.baseURL + "/chat/completions")!
         let engines = router.service.engines
         let engineID = target.run.engineID
-        let meter = await router.meter(model: target.model, run: target.run, tool: tool, api: "responses")
+        let meter = router.meter(model: target.model, run: target.run, tool: tool, api: "responses")
         let custom = translated.customTools
         await engines.routedRequest(engineID: engineID, started: true)
 

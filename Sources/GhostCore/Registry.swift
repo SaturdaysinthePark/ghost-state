@@ -327,7 +327,8 @@ public enum Registry {
         switch kind {
         case .image: return ["comfyui"]
         case .text, .unknown: break
-        case .speech, .embedding, .draft, .component, .threeD: return []
+        case .speech, .voice: return format == .safetensors ? ["mlx-audio"] : []
+        case .embedding, .draft, .component, .threeD: return []
         }
         switch format {
         case .gguf: return ["llama.cpp", "splash"]

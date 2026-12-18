@@ -1,0 +1,126 @@
+import Foundation
+
+/// OpenAI's audio API on the router: `/v1/audio/speech` (read text aloud) and
+/// `/v1/audio/transcriptions` (speech to text), answered by MLX Audio. Requests name a model
+/// Ghost State has, or OpenAI's own names ("tts-1", "whisper-1"), which get the first voice or
+/// speech model.
+enum AudioRoutes {
+    static func speak(body: Data, router: ModelRouter, tool: String) async -> HTTPResponse {
+        guard case .object(var json)? = try? JSONDecoder().decode(JSONValue.self, from: body) else {
+            return router.openAIError(400, "The request body is not a JSON object")
+        }
+        guard json["input"]?.stringValue?.isEmpty == false else { return router.openAIError(400, "Send the text to read as \"input\"") }
+        let target: (model: ModelRecord, run: EngineRun)
+        do { target = try await router.target(for: json["model"]?.stringValue ?? "", tool: tool, kinds: [.voice]) }
+        catch { return router.openAIError(503, noModel(error, kind: "text-to-speech (voice)")) }
+        json["model"] = .string(target.run.servedModelName(for: target.model))
+        // OpenAI's voices ("alloy"…) mean nothing to most local models: leave the model's default.
+        if let v = json["voice"]?.stringValue, openAIVoices.contains(v) { json["voice"] = nil }
+        let format = json["response_format"]?.stringValue ?? "mp3"
+        let data = (try? JSONEncoder().encode(JSONValue.object(json))) ?? body
+        return await forward(path: "/audio/speech", body: data, contentType: "application/json", target: target, router: router,
+                             tool: tool, fallbackType: "audio/\(format == "mp3" ? "mpeg" : format)")
+    }
+
+    static func transcribe(path: String, body: Data, contentType: String, router: ModelRouter, tool: String) async -> HTTPResponse {
+        guard let boundary = Multipart.boundary(contentType) else { return router.openAIError(400, "The form has no boundary") }
+        var form = Multipart.parse(body, boundary: boundary)
+        guard form.contains(where: { $0.name == "file" }) else { return router.openAIError(400, "Send the audio as the \"file\" field") }
+        let requested = form.first { $0.name == "model" }.map { String(decoding: $0.data, as: UTF8.self) } ?? ""
+        let target: (model: ModelRecord, run: EngineRun)
+        do { target = try await router.target(for: requested, tool: tool, kinds: [.speech]) }
+        catch { return router.openAIError(503, noModel(error, kind: "speech-to-text")) }
+        Multipart.set(&form, "model", target.run.servedModelName(for: target.model))
+        // OpenAI answers JSON by default; mlx-audio's own default is a stream of lines.
+        if !form.contains(where: { $0.name == "response_format" }) { Multipart.set(&form, "response_format", "json") }
+        return await forward(path: "/audio/transcriptions", body: Multipart.encode(form, boundary: boundary),
+                             contentType: "multipart/form-data; boundary=\(boundary)", target: target, router: router,
+                             tool: tool, fallbackType: "application/json")
+    }
+
+    static let openAIVoices: Set<String> = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
+
+    static func noModel(_ error: Error, kind: String) -> String {
+        if case EngineError.unknownModel = error { return "Ghost State has no \(kind) model. Download one in Discover (MLX), such as mlx-community/Kokoro-82M-bf16 or mlx-community/whisper-large-v3-turbo-asr-fp16." }
+        return error.localizedDescription
+    }
+
+    static func forward(path: String, body: Data, contentType: String, target: (model: ModelRecord, run: EngineRun),
+                        router: ModelRouter, tool: String, fallbackType: String) async -> HTTPResponse {
+        let engines = router.service.engines
+        let engineID = target.run.engineID
+        await engines.routedRequest(engineID: engineID, started: true)
+        defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
+        let meter = router.meter(model: target.model, run: target.run, tool: tool, api: "audio")
+        do {
+            let r = try await HTTPClient.post(URL(string: target.run.baseURL + path)!, body: body, contentType: contentType, timeout: 1800)
+            meter.finish(status: r.status)
+            let type = r.contentType.hasPrefix("application/octet-stream") ? fallbackType : r.contentType
+            return HTTPResponse(status: r.status, headers: ["Content-Type": type], body: .data(r.body))
+        } catch {
+            meter.finish(status: 0)
+            return router.openAIError(502, "MLX Audio did not answer: \(error.localizedDescription)")
+        }
+    }
+}
+
+extension EngineRun {
+    /// The name to send the engine for `model`: a server for many models wants each one's own path.
+    func servedModelName(for model: ModelRecord) -> String { modelID == model.id ? servedModelName : model.path }
+}
+
+/// Just enough multipart/form-data to change a form's text fields and pass its file through.
+public enum Multipart {
+    public struct Part: Equatable, Sendable {
+        public var name: String
+        public var headers: String      // the part's header lines, as sent
+        public var data: Data
+    }
+
+    public static func boundary(_ contentType: String) -> String? {
+        guard let r = contentType.range(of: "boundary=") else { return nil }
+        var b = String(contentType[r.upperBound...])
+        if let semi = b.firstIndex(of: ";") { b = String(b[..<semi]) }
+        b = b.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+        return b.isEmpty ? nil : b
+    }
+
+    public static func parse(_ body: Data, boundary: String) -> [Part] {
+        let delimiter = Data("--\(boundary)".utf8)
+        let headerEnd = Data("\r\n\r\n".utf8)
+        var parts: [Part] = []
+        var cursor = body.startIndex
+        guard let first = body.range(of: delimiter, in: cursor..<body.endIndex) else { return [] }
+        cursor = first.upperBound
+        while cursor < body.endIndex {
+            // "--" after a delimiter ends the form.
+            if body[cursor...].starts(with: Data("--".utf8)) { break }
+            if body[cursor...].starts(with: Data("\r\n".utf8)) { cursor += 2 }
+            guard let hEnd = body.range(of: headerEnd, in: cursor..<body.endIndex),
+                  let next = body.range(of: Data("\r\n".utf8) + delimiter, in: hEnd.upperBound..<body.endIndex) else { break }
+            let headers = String(decoding: body[cursor..<hEnd.lowerBound], as: UTF8.self)
+            let name = headers.range(of: #"name="([^"]*)""#, options: .regularExpression).map {
+                String(headers[$0].dropFirst(6).dropLast())
+            } ?? ""
+            parts.append(Part(name: name, headers: headers, data: Data(body[hEnd.upperBound..<next.lowerBound])))
+            cursor = next.upperBound
+        }
+        return parts
+    }
+
+    public static func set(_ parts: inout [Part], _ name: String, _ value: String) {
+        if let i = parts.firstIndex(where: { $0.name == name }) { parts[i].data = Data(value.utf8); return }
+        parts.append(Part(name: name, headers: "Content-Disposition: form-data; name=\"\(name)\"", data: Data(value.utf8)))
+    }
+
+    public static func encode(_ parts: [Part], boundary: String) -> Data {
+        var out = Data()
+        for p in parts {
+            out += Data("--\(boundary)\r\n\(p.headers)\r\n\r\n".utf8)
+            out += p.data
+            out += Data("\r\n".utf8)
+        }
+        out += Data("--\(boundary)--\r\n".utf8)
+        return out
+    }
+}

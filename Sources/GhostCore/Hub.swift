@@ -33,10 +33,12 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
         // MLX only when the repository is for MLX itself: other tools also tag their files "mlx"
         // (trellis, rapid-mlx, mlx-serve…) in formats the MLX engine cannot load.
-        if (libraryName == "mlx" || (libraryName == nil && t.contains("mlx"))) && (textTasks.contains(task) || task.isEmpty) { return .mlx }
+        let audioTasks = ["text-to-speech", "automatic-speech-recognition"]
+        if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == nil && t.contains("mlx")))
+            && (textTasks.contains(task) || audioTasks.contains(task) || task.isEmpty) { return .mlx }
         let what = Self.taskName(task)
         let lib = libraryName.map { " for the \($0) library" } ?? ""
-        let engines = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, and image models through ComfyUI."
+        let engines = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through ComfyUI."
         if task.isEmpty { return .no("This repository has no GGUF or MLX language model\(lib). \(engines)") }
         return .no("This is \(what)\(lib). \(engines)")
     }
@@ -165,12 +167,13 @@ public enum Hub {
     /// `library`: "gguf" (default) or "mlx"; with `anyFormat`, every repository (to show what exists
     /// even when nothing here can run it).
     public static func search(_ query: String, sort: HubSort = .downloads, limit: Int = 25, anyFormat: Bool = false,
-                              library: String = "gguf", base: URL = defaultBase) async throws -> [HubModel] {
+                              library: String = "gguf", task: String? = nil, base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
         if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : "gguf"), at: 0) }
         // MLX's tag also covers image, speech and other models: keep to ones that write text.
-        if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: "text-generation")) }
+        // `task` picks another kind (text-to-speech, automatic-speech-recognition).
+        if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
         for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name"] {
             c.queryItems!.append(.init(name: "expand[]", value: field))
@@ -209,10 +212,15 @@ public enum Hub {
         // An MLX model is a folder: config, tokenizer and safetensors weights, downloaded together.
         if ggufs.isEmpty, files.contains(where: { $0.path == "config.json" }), files.contains(where: { $0.path.hasSuffix(".safetensors") }) {
             let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "MLX"
+            let names = Set(files.map(\.path))
             let keep = files.filter { f in
                 let lower = f.path.lowercased()
-                return !f.path.contains("/") && lower != ".gitattributes"
-                    && ![".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4"].contains(where: lower.hasSuffix)
+                // Top-level files, plus folders a model needs (Kokoro's voices/), not samples or pictures.
+                if f.path.contains("/"), lower.hasPrefix("samples/") || lower.hasPrefix("assets/") || lower.hasPrefix("images/") { return false }
+                // A PyTorch copy of a file that is also there as safetensors.
+                if lower.hasSuffix(".pt"), names.contains(String(f.path.dropLast(3)) + ".safetensors") { return false }
+                return lower != ".gitattributes"
+                    && ![".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".wav", ".mp3", ".flac"].contains(where: lower.hasSuffix)
             }
             let quant = Quant.guess(name)
             return [HubVariant(name: name, quant: quant.isEmpty ? "MLX" : quant, files: keep.sorted { $0.path < $1.path }, format: "mlx")]

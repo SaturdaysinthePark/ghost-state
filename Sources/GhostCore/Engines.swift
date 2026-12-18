@@ -68,15 +68,21 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
     /// Project or download page.
     public var url: String
 
-    public init(method: Method, package: String = "", url: String) {
-        self.method = method; self.package = package; self.url = url
+    /// More arguments for the install command (uv: `--with misaki`).
+    public var arguments: [String]?
+
+    public init(method: Method, package: String = "", url: String, arguments: [String]? = nil) {
+        self.method = method; self.package = package; self.url = url; self.arguments = arguments
     }
+
+    /// The tool's own name, without extras: "mlx-audio[server]" → "mlx-audio".
+    public var toolName: String { String(package.split(separator: "[").first ?? Substring(package)) }
 
     /// The command Ghost State would run, shown to the user before running it. Nil for downloads.
     public var command: [String]? {
         switch method {
         case .homebrew: return ["brew", "install", package]
-        case .uvTool: return ["uv", "tool", "install", package]
+        case .uvTool: return ["uv", "tool", "install", package] + (arguments ?? [])
         case .download, .recipe: return nil
         }
     }
@@ -111,6 +117,8 @@ public enum EngineAPI: String, Codable, Sendable {
     case openAI
     /// A web app and its own API (ComfyUI): opened in the browser, not benchmarked.
     case webApp
+    /// OpenAI's audio API (/v1/audio/speech and /v1/audio/transcriptions): reached through the router.
+    case audio
 }
 
 /// Everything Ghost State needs to know to run one kind of engine.
@@ -142,6 +150,9 @@ public protocol EngineAdapter: Sendable {
     /// True when it uses none of the memory models compete for (Apple's model runs in macOS),
     /// so it runs alongside other engines instead of stopping them.
     var runsAlongside: Bool { get }
+    /// True when one running server answers for any of its models, named in each request (mlx-audio),
+    /// so asking for another of its models does not restart it.
+    var servesAnyModel: Bool { get }
 }
 
 public extension EngineAdapter {
@@ -152,6 +163,7 @@ public extension EngineAdapter {
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
     func liveCounters(port: Int) async -> LiveCounters? { nil }
     var runsAlongside: Bool { false }
+    var servesAnyModel: Bool { false }
 }
 
 /// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),
@@ -231,7 +243,8 @@ extension Compatibility {
         switch model.kind {
         case .text, .unknown: return nil
         case .image: return .incompatible("This is an image model; \(engine) runs language models. Use ComfyUI.")
-        case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models.")
+        case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
+        case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")
         case .embedding: return .incompatible("This is an embedding model; \(engine) chat serving is not set up for it yet.")
         case .draft: return .incompatible("This is a draft model that speeds up a bigger model; it is not a model on its own.")
         case .component: return .incompatible("This file is used alongside a model (engram table or vision projector), not a model on its own.")

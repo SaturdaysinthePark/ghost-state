@@ -115,6 +115,7 @@ extension ModelKind {
         case .text: return "text.bubble"
         case .image: return "photo"
         case .speech: return "waveform"
+        case .voice: return "speaker.wave.2"
         case .embedding: return "point.3.connected.trianglepath.dotted"
         case .draft: return "hare"
         case .component: return "puzzlepiece"
@@ -126,7 +127,7 @@ extension ModelKind {
         switch self {
         case .text: return Spectral.cobalt
         case .image: return Spectral.rose
-        case .speech: return Spectral.cyan
+        case .speech, .voice: return Spectral.cyan
         case .embedding: return Spectral.lilac
         case .draft: return Spectral.amber
         case .component: return Spectral.inkSecondary

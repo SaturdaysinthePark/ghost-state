@@ -12,6 +12,8 @@ struct DiscoverView: View {
     /// Repositories in other formats, shown apart (Ghost State cannot run them) so a search never just comes up empty.
     @State private var others: [HubModel] = []
     @State private var trending: [HubModel] = []
+    /// Read-aloud and transcription models (MLX), for the starting rows.
+    @State private var audio: [HubModel] = []
     @State private var searching = false
     @State private var selected: String?
     @AppStorage("discoverFitsOnly") private var fitsOnly = true
@@ -92,7 +94,7 @@ struct DiscoverView: View {
             .frame(width: 400)
             Divider()
             Group {
-                if let repo = selected, let model = (results + others + trending + appModels).first(where: { $0.id == repo }) {
+                if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
                     ModelCard(model: model).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
@@ -165,6 +167,7 @@ struct DiscoverView: View {
                 section("Apps", ArraySlice(appModels))
                 section("Trending now", all.prefix(8))
                 if format == "both" { section("Made for Mac (MLX)", all.filter { $0.runnable == .mlx }.prefix(6)) }
+                if format != "gguf" { section("Speech and voice (MLX Audio)", audio.prefix(8)) }
                 section("For coding", all.filter { $0.facts.capabilities.contains(.coding) }.prefix(6))
                 section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
                 section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
@@ -232,6 +235,11 @@ struct DiscoverView: View {
         searching = true
         trending = await both("", limit: 100)
         searching = false
+        if format != "gguf" {
+            async let voice = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "text-to-speech")
+            async let speech = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "automatic-speech-recognition")
+            audio = await voice + speech
+        }
         if selected == nil { selected = shown.first?.id }
     }
 
@@ -366,19 +374,22 @@ struct ModelCard: View {
                     Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if model.runnable == .mlx, app.engines.first(where: { $0.id == "mlx" })?.installed != true {
+                let isAudio = ["text-to-speech", "automatic-speech-recognition"].contains(model.pipelineTag ?? "")
+                    || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
+                let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio") : (id: "mlx", name: "MLX", tool: "Apple's mlx-lm")
+                if model.runnable == .mlx, app.engines.first(where: { $0.id == engine.id })?.installed != true {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Image(systemName: "info.circle").foregroundStyle(Spectral.cobalt)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Runs on the MLX engine, which isn't installed yet.").font(.callout.weight(.medium))
-                            Text("Ghost State installs Apple's mlx-lm with uv (uv tool install mlx-lm). You can download the model first.")
+                            Text("Runs on the \(engine.name) engine, which isn't installed yet.").font(.callout.weight(.medium))
+                            Text("Ghost State installs \(engine.tool) with uv. You can download the model first.")
                                 .font(.caption).foregroundStyle(Spectral.inkSecondary)
                         }
                         Spacer()
-                        if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix("MLX") }) {
+                        if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(engine.name) }) {
                             ProgressView().controlSize(.small)
                         } else {
-                            Button("Install MLX") { app.install("mlx") }
+                            Button("Install \(engine.name)") { app.install(engine.id) }
                         }
                     }
                     .padding(12)

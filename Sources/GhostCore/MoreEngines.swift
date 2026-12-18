@@ -288,3 +288,49 @@ public struct LMStudioAdapter: ServiceEngineAdapter {
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(15).joined(separator: "\n")
     }
 }
+
+// MARK: - MLX Audio
+
+/// mlx-audio's server: read aloud (text-to-speech: Kokoro, Qwen3-TTS…) and transcription
+/// (speech-to-text: Whisper, Parakeet…) on Apple silicon, behind OpenAI's audio API. One server
+/// answers for every audio model, named in each request, so it starts once and stays up for any of
+/// them. Audio models are small, so it runs alongside the language model in memory.
+public struct MLXAudioAdapter: EngineAdapter {
+    public let id = "mlx-audio"
+    public let displayName = "MLX Audio"
+    public let defaultPort = 8094
+    public let startupTimeout: Double = 120
+    public let healthPath = "/v1/models"
+    public let install: InstallRecipe? = InstallRecipe(method: .uvTool, package: "mlx-audio[server,tts,stt]",
+                                                        url: "https://github.com/Blaizzy/mlx-audio",
+                                                        arguments: ["--with", "misaki[en]", "--prerelease=allow"])
+    public var api: EngineAPI { .audio }
+    public var runsAlongside: Bool { true }
+    public var servesAnyModel: Bool { true }
+    let executable: String?
+    public init(executable: String? = nil) { self.executable = executable }
+
+    public func detect() -> EngineInstall {
+        let path = executable ?? Supervisor.resolve("mlx_audio.server", path: (ProcessInfo.processInfo.environment["PATH"] ?? "") + ":" + NSHomeDirectory() + "/.local/bin")
+        return EngineInstall(installed: path.map { Files.isFile(atPath: $0) } ?? false, executablePath: path)
+    }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        guard model.kind == .speech || model.kind == .voice else {
+            return .incompatible("MLX Audio runs speech-to-text and text-to-speech models.")
+        }
+        guard model.format == .safetensors, Files.isDirectory(atPath: model.path), Files.isFile(atPath: model.path + "/config.json") else {
+            return .incompatible("MLX Audio runs MLX model folders (a config.json and safetensors weights).")
+        }
+        return .compatible
+    }
+
+    public func servedModelName(for model: ModelRecord) -> String { model.path }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        let logs = NSTemporaryDirectory() + "ghoststate-mlx-audio-logs"
+        try? FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
+        return LaunchSpec(executable: detect().executablePath ?? "mlx_audio.server",
+                          arguments: ["--host", "127.0.0.1", "--port", String(port), "--log-dir", logs] + options.extraArguments)
+    }
+}

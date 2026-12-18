@@ -6,8 +6,10 @@ public enum ModelKind: String, Codable, Sendable, CaseIterable {
     case text
     /// An image generation pipeline (diffusers / ComfyUI style).
     case image
-    /// Speech-to-text, such as Whisper.
+    /// Speech-to-text, such as Whisper or Parakeet.
     case speech
+    /// Text-to-speech (reading aloud), such as Kokoro.
+    case voice
     /// Text embeddings for search.
     case embedding
     /// A small draft model used to speed up a bigger one (speculative decoding).
@@ -23,6 +25,7 @@ public enum ModelKind: String, Codable, Sendable, CaseIterable {
         case .text: return "Text"
         case .image: return "Image"
         case .speech: return "Speech"
+        case .voice: return "Voice"
         case .embedding: return "Embedding"
         case .draft: return "Draft"
         case .component: return "Component"
@@ -107,7 +110,10 @@ public enum ModelInspector {
             meta.contextMemory = ContextMemory.fromConfig(config["text_config"] as? [String: Any] ?? config)
 
             let all = (archs + [modelType]).joined(separator: " ").lowercased()
-            if config["alignment_heads"] != nil || all.contains("whisper") {
+            let folder = (dir as NSString).lastPathComponent.lowercased()
+            if AudioKinds.isVoice(all) || (all.isEmpty && AudioKinds.isVoice(folder)) {
+                meta.kind = .voice
+            } else if config["alignment_heads"] != nil || AudioKinds.isSpeech(all) || (all.isEmpty && AudioKinds.isSpeech(folder)) {
                 meta.kind = .speech
             } else if config["draft_vocab_size"] != nil || all.contains("eagle") || all.contains("dflash") {
                 meta.kind = .draft
@@ -327,5 +333,23 @@ public enum GGUFHeader {
                 return nil
             }
         }
+    }
+}
+
+/// Telling audio models apart by their architecture (or folder) name.
+public enum AudioKinds {
+    /// Text-to-speech families mlx-audio runs ("tts" covers most: qwen3_tts, pocket_tts, spark-tts…).
+    static let voice = ["kokoro", "tts", "vits", "melo", "voxcpm", "csm", "sesame", "chatterbox", "orpheus",
+                        "bark", "marvis", "soprano", "phonon", "omnivoice", "audiodit"]
+    /// Speech-to-text families.
+    static let speech = ["whisper", "parakeet", "asr", "transcribe", "moonshine", "canary", "sensevoice", "funasr", "voxtral"]
+
+    public static func isVoice(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return voice.contains { n.contains($0) }
+    }
+    public static func isSpeech(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return speech.contains { n.contains($0) }
     }
 }

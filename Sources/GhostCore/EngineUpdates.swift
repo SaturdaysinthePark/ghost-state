@@ -82,10 +82,10 @@ public enum EngineUpdates {
         case .uvTool:
             guard adapter.detect().installed, let uv = tool("uv") else { return v(nil, nil, "uv") }
             let list = try? await Exec.run(uv, ["tool", "list"], timeout: 30, environment: env)
-            let line = list?.output.split(separator: "\n").first { $0.hasPrefix(recipe.package + " ") }
+            let line = list?.output.split(separator: "\n").first { $0.hasPrefix(recipe.toolName + " ") }
             let iv = line.flatMap { $0.split(separator: " ").dropFirst().first.map(String.init) }
             var latest: String?
-            if let url = URL(string: "https://pypi.org/pypi/\(recipe.package)/json"), let data = try? await Hub.get(url),
+            if let url = URL(string: "https://pypi.org/pypi/\(recipe.toolName)/json"), let data = try? await Hub.get(url),
                let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
                 latest = json["info"]?["version"]?.stringValue
             }
@@ -103,7 +103,7 @@ public enum EngineUpdates {
         guard let r = adapter.install else { return nil }
         switch r.method {
         case .homebrew: return ["brew", "upgrade", r.package]
-        case .uvTool: return ["uv", "tool", "upgrade", r.package]
+        case .uvTool: return ["uv", "tool", "upgrade", r.toolName] + ((r.arguments ?? []).contains("--prerelease=allow") ? ["--prerelease=allow"] : [])
         default: return nil
         }
     }

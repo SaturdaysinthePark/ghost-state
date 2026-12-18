@@ -346,6 +346,9 @@ public actor GhostService {
             guard let engineID = EngineChoice.preferred(for: model, saved: cfg.routerEngines, benchmarks: benchmarks) else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
             }
+            // A server that answers for any of its models (mlx-audio) is used as it is.
+            if await engines.adapter(engineID)?.servesAnyModel == true,
+               let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
             if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
             let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
             let engines = self.engines
@@ -567,7 +570,9 @@ public actor GhostService {
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
-                                                                    library: req.query["format"] == "mlx" ? "mlx" : "gguf", base: hubBase)]) }
+                                                                    library: req.query["format"] == "mlx" ? "mlx" : "gguf",
+                                                                    task: req.query["task"].flatMap { ["text-to-speech", "automatic-speech-recognition"].contains($0) ? $0 : nil },
+                                                                    base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
         case ("GET", ["engines", "versions"]):
             return .json(["versions": await engineVersions(refresh: req.query["refresh"] == "1")])

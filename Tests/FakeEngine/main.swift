@@ -35,6 +35,15 @@ let server = HTTPServer(port: port) { req in
     case ("GET", "/health"):
         return Date().timeIntervalSince(started) >= readyAfter
             ? .json(["status": "ok"]) : .error(503, "loading model")
+    case ("POST", "/v1/audio/speech"):
+        // Echo what was asked, as "audio".
+        let j = try? JSONDecoder().decode(JSONValue.self, from: req.body)
+        let text = "RIFF|\(j?["model"]?.stringValue ?? "")|\(j?["input"]?.stringValue ?? "")|voice=\(j?["voice"]?.stringValue ?? "-")"
+        return HTTPResponse(status: 200, headers: ["Content-Type": "audio/wav"], body: .data(Data(text.utf8)))
+    case ("POST", "/v1/audio/transcriptions"):
+        // The form as text, so the check can see which fields arrived.
+        let body = String(decoding: req.body, as: UTF8.self)
+        return .json(["text": .string("heard"), "form": .string(body)] as JSONValue)
     case ("POST", "/v1/chat/completions") where String(decoding: req.body, as: UTF8.self).contains("\"stream\":true"):
         // Stream: first token after half the time, then the rest, then usage, then [DONE].
         let stream = AsyncStream<String> { c in

@@ -33,11 +33,17 @@ public actor ModelRouter {
         if let origin = req.headers["origin"], !origin.isEmpty, origin != "null" {
             return openAIError(403, "Browser requests are not accepted")
         }
-        if req.method == "POST", !(req.headers["content-type"] ?? "").contains("application/json") {
-            return openAIError(415, "Send JSON with Content-Type: application/json")
-        }
         let tool = RequestRecord.tool(userAgent: req.headers["user-agent"], client: req.headers["x-ghoststate-client"])
         let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
+        let contentType = req.headers["content-type"] ?? ""
+        // Transcription uploads a file as a form; everything else is JSON.
+        if req.method == "POST", path == "/audio/transcriptions" {
+            guard contentType.contains("multipart/form-data") else { return openAIError(415, "Send the audio as multipart/form-data") }
+            return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool)
+        }
+        if req.method == "POST", !contentType.contains("application/json") {
+            return openAIError(415, "Send JSON with Content-Type: application/json")
+        }
         switch (req.method, path) {
         case ("GET", "/health"), ("GET", "/"):
             return .json(["ok": true, "router": true] as JSONValue)
@@ -49,6 +55,8 @@ public actor ModelRouter {
             return await AnthropicBridge.handle(body: req.body, router: self, tool: tool)
         case ("POST", "/responses"):
             return await ResponsesBridge.handle(body: req.body, router: self, tool: tool)
+        case ("POST", "/audio/speech"):
+            return await AudioRoutes.speak(body: req.body, router: self, tool: tool)
         case ("POST", "/messages/count_tokens"):
             return AnthropicBridge.countTokens(body: req.body)
         default:
@@ -80,8 +88,8 @@ public actor ModelRouter {
     /// Finds the model a request names: alias, id, exact name, name ignoring case, or the name an
     /// engine serves it under. Names no model matches (a tool's own default, such as
     /// "claude-sonnet-…") go to the running model, else the default model.
-    public func resolve(_ requested: String, tool: String? = nil) async -> ModelRecord? {
-        let models = await service.modelList().filter { $0.kind == .text && !$0.engines.isEmpty }
+    public func resolve(_ requested: String, tool: String? = nil, kinds: Set<ModelKind> = [.text]) async -> ModelRecord? {
+        let models = await service.modelList().filter { kinds.contains($0.kind) && !$0.engines.isEmpty }
         let cfg = await service.currentConfig()
         let runs = await service.engines.currentRuns()
         var name = requested
@@ -94,12 +102,14 @@ public actor ModelRouter {
         // "The running model": the one in memory, not Apple's (which runs alongside).
         if let r = runs.first(where: { $0.engineID != "apple" }) ?? runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
+        // Audio: tools ask for "whisper-1" or "tts-1"; any model of that kind will do.
+        if !kinds.contains(.text) { return models.first }
         return nil
     }
 
     /// The running engine for the request's model, starting it when needed.
-    func target(for requested: String, tool: String? = nil) async throws -> (model: ModelRecord, run: EngineRun) {
-        guard let model = await resolve(requested, tool: tool) else {
+    func target(for requested: String, tool: String? = nil, kinds: Set<ModelKind> = [.text]) async throws -> (model: ModelRecord, run: EngineRun) {
+        guard let model = await resolve(requested, tool: tool, kinds: kinds) else {
             throw EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
         }
         let run = try await service.ensureRunning(model, tool: tool ?? "A tool")
@@ -109,7 +119,7 @@ public actor ModelRouter {
     // MARK: OpenAI pass-through
 
     /// A meter that stores the request in the history when it ends.
-    func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
+    nonisolated func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
         let service = self.service
         return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api) { record in
             Task { await service.recordRequest(record) }
@@ -180,7 +190,7 @@ public actor ModelRouter {
         }
     }
 
-    func openAIError(_ status: Int, _ message: String) -> HTTPResponse {
+    nonisolated func openAIError(_ status: Int, _ message: String) -> HTTPResponse {
         .json(["error": ["message": .string(message), "type": "ghoststate_error"]] as JSONValue, status: status)
     }
 }

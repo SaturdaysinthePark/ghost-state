@@ -27,6 +27,23 @@ public enum HTTPClient {
         return Response(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, body: data)
     }
 
+    /// POSTs a body as is (audio, a multipart form) and returns the answer with its content type.
+    public static func post(_ url: URL, body: Data, contentType: String, timeout: Double) async throws -> (status: Int, body: Data, contentType: String) {
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        let http = resp as? HTTPURLResponse
+        return (http?.statusCode ?? 0, data, http?.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream")
+    }
+
     /// POSTs JSON and yields the response's lines as they arrive (server-sent events).
     /// The first value is the HTTP status as "status: N".
     public static func streamLines(_ url: URL, json body: JSONValue, timeout: Double, headers: [String: String] = [:]) -> AsyncThrowingStream<String, Error> {

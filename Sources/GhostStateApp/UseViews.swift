@@ -54,6 +54,7 @@ struct ConnectView: View {
                 Spacer()
                 CompatBadge(text: "OpenAI API")
                 CompatBadge(text: "Anthropic API")
+                if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) { CompatBadge(text: "Audio API") }
             }
             HStack(spacing: 12) {
                 Text(address).font(Spectral.number(26)).textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.6)
@@ -62,6 +63,10 @@ struct ConnectView: View {
             }
             Text("Use this one address in any tool, with any model's name. Ghost State starts the model you ask for on the right engine, and makes room first if memory is short. Your prompts stay on this Mac.")
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) {
+                Text("Voice: tools that read aloud or transcribe (Open WebUI, for one) use the same address. Text-to-speech and speech-to-text go to your voice and speech models on MLX Audio, which runs beside the language model.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .spectralCard(padding: 22)
     }

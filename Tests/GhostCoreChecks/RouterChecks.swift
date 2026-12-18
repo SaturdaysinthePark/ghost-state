@@ -39,7 +39,108 @@ struct RouterHarness {
     }
 }
 
+/// A fake MLX Audio: one server for every audio model, running alongside the language model.
+struct FakeAudioAdapter: EngineAdapter {
+    let id = "mlx-audio"
+    let displayName = "Fake Audio"
+    let defaultPort: Int
+    let startupTimeout: Double = 15
+    let healthPath = "/health"
+    var api: EngineAPI { .audio }
+    var runsAlongside: Bool { true }
+    var servesAnyModel: Bool { true }
+    func detect() -> EngineInstall { EngineInstall(installed: true, executablePath: FakeAdapter.binary) }
+    func compatibility(with model: ModelRecord) -> Compatibility {
+        model.kind == .speech || model.kind == .voice ? .compatible : .incompatible("audio only")
+    }
+    func servedModelName(for model: ModelRecord) -> String { model.path }
+    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        LaunchSpec(executable: FakeAdapter.binary, arguments: ["--port", String(port)])
+    }
+}
+
 func makeRouterChecks() -> [Check] { [
+    ("router: audio API reads aloud and transcribes on MLX Audio, alongside the language model", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
+                                                         FakeAudioAdapter(defaultPort: freePort())])
+        for (folder, config) in [("Kokoro-82M-bf16", #"{"model_type":"kokoro"}"#), ("whisper-small-mlx", #"{"model_type":"whisper"}"#)] {
+            writeFile(h.modelsDir + "/\(folder)/model.safetensors", bytes: 10)
+            try Data(config.utf8).write(to: URL(fileURLWithPath: h.modelsDir + "/\(folder)/config.json"))
+        }
+        _ = await h.service.modelList(refresh: true)
+        let router = ModelRouter(service: h.service)
+        let server = HTTPServer(port: 0, bodyLimit: 64 << 20) { await router.handle($0) }
+        let port = Int(try server.start())
+        defer { server.stop(); h.server.stop() }
+        let base = "http://127.0.0.1:\(port)/v1"
+        // The language model is running; audio must not stop it.
+        _ = try await HTTPClient.request(URL(string: base + "/chat/completions")!, method: "POST",
+                                         json: ["model": "Tiny-Q4_K_M", "messages": [["role": "user", "content": "hi"]]])
+        // Read aloud, with OpenAI's names: the voice model, its own default voice.
+        let speech = try await HTTPClient.request(URL(string: base + "/audio/speech")!, method: "POST",
+                                                  json: ["model": "tts-1", "input": "Hello there", "voice": "alloy"], timeout: 30)
+        expectEqual(speech.status, 200)
+        let said = String(decoding: speech.body, as: UTF8.self)
+        expect(said.hasPrefix("RIFF|") && said.contains("Kokoro-82M-bf16|Hello there|voice=-"), "spoken by Kokoro: \(said)")
+        // Transcribe: a form with a file; the model is swapped for whisper's folder, and JSON asked for.
+        let file = Data([82, 73, 70, 70, 0, 1, 2, 3])
+        var form = Data("--b0und\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n".utf8)
+        form += Data("--b0und\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8) + file
+        form += Data("\r\n--b0und--\r\n".utf8)
+        let heard = try await HTTPClient.post(URL(string: base + "/audio/transcriptions")!, body: form,
+                                              contentType: "multipart/form-data; boundary=b0und", timeout: 30)
+        expectEqual(heard.status, 200)
+        let j = try GhostJSON.decoder().decode(JSONValue.self, from: heard.body)
+        expectEqual(j["text"]?.stringValue, "heard")
+        let sent = j["form"]?.stringValue ?? ""
+        expect(sent.contains("whisper-small-mlx") && !sent.contains("whisper-1"), "model swapped for the folder")
+        expect(sent.contains("name=\"response_format\"\r\n\r\njson"), "JSON asked for, as OpenAI answers")
+        // One audio server for both models; the language model still running beside it.
+        let runs = await h.service.engines.currentRuns()
+        expectEqual(Set(runs.map(\.engineID)), ["fa", "mlx-audio"])
+        expectEqual(runs.filter { $0.engineID == "mlx-audio" }.count, 1)
+        let rec = try await h.client.requests()
+        expect(rec.contains { $0.api == "audio" && $0.model == "Kokoro-82M-bf16" }, "read-aloud recorded")
+        for e in runs { _ = try? await h.service.engines.stop(engineID: e.engineID) }
+    }),
+    ("multipart: fields read, changed and written back; the file passes through untouched", {
+        let file = Data([0, 1, 2, 255, 13, 10, 45, 45]) + Data("not a boundary".utf8)
+        var body = Data("--XyZ\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n".utf8)
+        body += Data("--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8) + file
+        body += Data("\r\n--XyZ--\r\n".utf8)
+        expectEqual(Multipart.boundary("multipart/form-data; boundary=XyZ"), "XyZ")
+        var parts = Multipart.parse(body, boundary: "XyZ")
+        expectEqual(parts.map(\.name), ["model", "file"])
+        expectEqual(parts[1].data, file)
+        Multipart.set(&parts, "model", "/models/whisper")
+        Multipart.set(&parts, "response_format", "json")
+        let again = Multipart.parse(Multipart.encode(parts, boundary: "XyZ"), boundary: "XyZ")
+        expectEqual(again.map(\.name), ["model", "file", "response_format"])
+        expectEqual(String(decoding: again[0].data, as: UTF8.self), "/models/whisper")
+        expectEqual(again[1].data, file)
+        expect(again[1].headers.contains("filename=\"a.wav\""), "file headers kept")
+    }),
+    ("audio models: told apart by architecture or folder, run by MLX Audio, downloaded with their voices", {
+        let root = tempDir()
+        for (folder, config) in [("Kokoro-82M-bf16", #"{"model_type":"kokoro"}"#), ("whisper-large-v3-turbo", #"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#),
+                                 ("parakeet-tdt-0.6b-v3", #"{"encoder":{}}"#), ("Qwen3-TTS-0.6B", #"{"model_type":"qwen3_tts"}"#), ("Qwen3-0.6B", #"{"architectures":["Qwen3ForCausalLM"],"model_type":"qwen3"}"#)] {
+            try FileManager.default.createDirectory(atPath: root + "/" + folder, withIntermediateDirectories: true)
+            try Data(config.utf8).write(to: URL(fileURLWithPath: root + "/\(folder)/config.json"))
+        }
+        func kind(_ f: String) -> ModelKind { ModelInspector.inspect(path: root + "/" + f, name: f, format: .safetensors).kind }
+        expectEqual(kind("Kokoro-82M-bf16"), .voice)
+        expectEqual(kind("Qwen3-TTS-0.6B"), .voice)
+        expectEqual(kind("whisper-large-v3-turbo"), .speech)
+        expectEqual(kind("parakeet-tdt-0.6b-v3"), .speech)
+        expectEqual(kind("Qwen3-0.6B"), .text)
+        expectEqual(Registry.engines(for: .safetensors, kind: .voice), ["mlx-audio"])
+        let files = ["config.json", "kokoro-v1_0.safetensors", "README.md", "samples/af_heart_0.wav", "voices/af_heart.pt", "voices/af_heart.safetensors", ".gitattributes"]
+            .map { HubFile(path: $0, size: 10) }
+        let v = Hub.variants(from: files, repo: "mlx-community/Kokoro-82M-bf16")
+        expectEqual(v.first?.files.map(\.path), ["README.md", "config.json", "kokoro-v1_0.safetensors", "voices/af_heart.safetensors"])
+        var tts = HubModel(id: "mlx-community/Kokoro-82M-bf16", pipelineTag: "text-to-speech"); tts.libraryName = "mlx"
+        expect(tts.runnable == .mlx, "voice models download as MLX")
+    }),
     ("router: a request for another model waits for the running model's answer, and shows as waiting", {
         try await RouterHarness.with(fakeArguments: ["--gen-seconds", "2"]) { r in
             let first = Task { try await r.stream("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "stream": true,

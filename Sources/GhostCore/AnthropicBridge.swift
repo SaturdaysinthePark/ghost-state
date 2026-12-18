@@ -236,7 +236,7 @@ public enum AnthropicBridge {
         let url = URL(string: target.run.baseURL + "/chat/completions")!
         let engines = router.service.engines
         let engineID = target.run.engineID
-        let meter = await router.meter(model: target.model, run: target.run, tool: tool, api: "anthropic")
+        let meter = router.meter(model: target.model, run: target.run, tool: tool, api: "anthropic")
         await engines.routedRequest(engineID: engineID, started: true)
 
         if request["stream"]?.boolValue != true {
