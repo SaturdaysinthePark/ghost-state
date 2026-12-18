@@ -62,7 +62,6 @@ final class AppModel {
     /// The latest problem to show the user; cleared when they dismiss it.
     var alert: String?
     /// Available memory over the last few minutes, for the sparkline.
-    private(set) var memoryHistory: [Double] = []
     /// Stored history from the helper, for the chart.
     var history: [HistorySample] = []
     var historyHours: Double = 1 { didSet { Task { await refreshHistory() } } }
@@ -150,10 +149,8 @@ final class AppModel {
             state = s
         }
         if totalMemoryGB != s.system.totalGB.rounded() { totalMemoryGB = s.system.totalGB.rounded() }
-        memoryHistory.append(s.system.availableGB)
         // Keep the chart moving: refetch stored history every half minute.
         if Date().timeIntervalSince(lastHistoryFetch) > 30 { lastHistoryFetch = Date(); Task { await refreshHistory() } }
-        if memoryHistory.count > 120 { memoryHistory.removeFirst(memoryHistory.count - 120) }
 
         // Tell the user about operations that finished while they were looking elsewhere.
         for job in s.jobs {

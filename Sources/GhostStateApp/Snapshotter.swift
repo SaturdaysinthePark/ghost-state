@@ -184,7 +184,7 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 16) {
             if let s = app.state {
                 HStack(alignment: .top, spacing: 16) {
-                    MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
+                    MemoryCard(memory: app.memory ?? s.system)
                     LibraryCard()
                 }
                 .fixedSize(horizontal: false, vertical: true)

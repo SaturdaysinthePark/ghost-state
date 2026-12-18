@@ -29,7 +29,7 @@ struct OverviewView: View {
                     AppsMemoryCard()
                     // Side by side at the same height.
                     HStack(alignment: .top, spacing: 16) {
-                        MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory, modelRunning: app.runningEngine != nil)
+                        MemoryCard(memory: app.memory ?? s.system, modelRunning: app.runningEngine != nil)
                         LibraryCard()
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -86,7 +86,6 @@ struct ConnectionCard: View {
 
 struct MemoryCard: View {
     let memory: MemoryInfo
-    let history: [Double]
     var modelRunning = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -96,25 +95,25 @@ struct MemoryCard: View {
                 StatusPill(text: memory.pressure.label, color: memory.pressure.color)
                     .help("Memory pressure, as macOS reports it")
             }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
-                Text("GB free of \(Int(memory.totalGB.rounded()))").foregroundStyle(Spectral.inkSecondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
+                    Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary)
+                }
+                Text("Free is what nothing is using: room for a model or more apps.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
             }
+            // One bar for all of it, in the legend's order; the empty dots are the free part.
             MemoryBar(memory: memory)
             FlowRow(spacing: 14) {
                 // A running model's weights are held by the GPU, which macOS counts as wired.
-                LegendItem(name: modelRunning ? "Wired (incl. the model)" : "Wired", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
+                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
                 LegendItem(name: "Compressed", value: Fmt.bytes(memory.compressedBytes), color: Spectral.amber)
                 LegendItem(name: "Apps", value: Fmt.gb(appsGB), color: Spectral.cobalt)
+                LegendItem(name: "Free", value: Fmt.gb(memory.availableGB), color: Spectral.hairline)
             }
-            SwapGauge(memory: memory)
             Spacer(minLength: 0)
-            if history.count >= 3 {
-                VStack(alignment: .leading, spacing: 4) {
-                    HalftoneSpark(values: history, maxValue: memory.totalGB, color: memory.pressure.color).frame(height: 56)
-                    Text("Free memory, last few minutes").font(.caption2).foregroundStyle(Spectral.inkTertiary)
-                }
-            }
+            SwapLine(memory: memory)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .spectralCard(padding: 20)
@@ -124,24 +123,20 @@ struct MemoryCard: View {
     }
 }
 
-/// Swap: memory macOS has moved to disk. Its own bar, because it is what makes a Mac feel slow:
-/// a little is normal, a lot means apps and the model wait on the disk.
-struct SwapGauge: View {
+/// Swap: memory macOS has moved to disk, as one line (no chart). It is what makes a Mac feel slow,
+/// so it turns amber, then red, and says what to do once there is a lot.
+struct SwapLine: View {
     let memory: MemoryInfo
     var body: some View {
-        let used = Double(memory.swapUsedBytes), total = Double(max(memory.swapTotalBytes, 1))
-        let gb = used / 1_073_741_824
-        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+        let gb = memory.swapUsedGB
+        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ink
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
                 Text("Swap").font(.callout.weight(.semibold))
                 Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 Spacer()
-                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.gb(memory.swapUsedGB)) of \(Fmt.gb(memory.swapTotalGB))")
-                    .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
-            }
-            if memory.swapTotalBytes > 0 {
-                HalftoneBar(segments: [.init(fraction: used / total, color: color)], height: 10)
+                Text(memory.swapTotalBytes == 0 ? "None" : Fmt.gb(gb)).font(.callout).monospacedDigit().foregroundStyle(color)
             }
             if gb >= 2 {
                 Text(gb >= 8
