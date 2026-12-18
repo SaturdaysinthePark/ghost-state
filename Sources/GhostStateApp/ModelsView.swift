@@ -638,12 +638,25 @@ struct FitMeter: View {
         let color: Color = fit.verdict == .fits ? Spectral.ok : fit.verdict == .tight ? Spectral.amber : Spectral.danger
         let gib = { (b: Int64) in Fmt.gibibytes(UInt64(max(0, b))) }
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: fit.verdict == .fits ? "checkmark.circle.fill" : fit.verdict == .tight ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
-                    .foregroundStyle(color)
-                Text(verdict).font(.callout.weight(.semibold)).foregroundStyle(color)
-                Spacer()
-                Text("needs \(gib(fit.totalBytes)) · \(gib(fit.budgetBytes)) free").font(.caption).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+            let icon = Image(systemName: fit.verdict == .fits ? "checkmark.circle.fill" : fit.verdict == .tight ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
+            let title = Text(verdict).font(.callout.weight(.semibold)).foregroundStyle(color)
+            let needs = Text("needs \(gib(fit.totalBytes)) · \(gib(fit.budgetBytes)) free").font(.caption).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+            // One line when the panel is wide enough; otherwise the figures go under the verdict
+            // instead of wrapping mid-phrase.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    icon.foregroundStyle(color)
+                    title.lineLimit(1)
+                    Spacer(minLength: 8)
+                    needs.lineLimit(1)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    icon.foregroundStyle(color)
+                    VStack(alignment: .leading, spacing: 2) {
+                        title.fixedSize(horizontal: false, vertical: true)
+                        needs.lineLimit(1)
+                    }
+                }
             }
             // Free memory as the floor; what the model needs drawn over it.
             HalftoneBar(segments: [.init(fraction: Double(min(fit.totalBytes, fit.budgetBytes)) / Double(max(totalBytes, 1)), color: color),
