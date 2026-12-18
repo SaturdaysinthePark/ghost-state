@@ -27,10 +27,12 @@ struct OverviewView: View {
                     if app.runningEngine == nil { QuickStartCard() }
                     MemoryFlow()
                     AppsMemoryCard()
+                    // Side by side at the same height.
                     HStack(alignment: .top, spacing: 16) {
                         MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory, modelRunning: app.runningEngine != nil)
                         LibraryCard()
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     HistoryChart()
                     RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
                 } else {
@@ -106,6 +108,7 @@ struct MemoryCard: View {
                 LegendItem(name: "Apps", value: Fmt.gb(appsGB), color: Spectral.cobalt)
             }
             SwapGauge(memory: memory)
+            Spacer(minLength: 0)
             if history.count >= 3 {
                 VStack(alignment: .leading, spacing: 4) {
                     HalftoneSpark(values: history, maxValue: memory.totalGB, color: memory.pressure.color).frame(height: 56)
@@ -113,6 +116,7 @@ struct MemoryCard: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .spectralCard(padding: 20)
     }
     private var appsGB: Double {
@@ -164,14 +168,18 @@ struct LibraryCard: View {
                     Text("· \(Fmt.bytes(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
                 }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
+                Spacer(minLength: 0)
+                // Each drive in its own inset box, like Swap beside it.
                 ForEach(lib.volumes, id: \.path) { v in
-                    Divider().overlay(Spectral.hairline)
                     DriveCapacity(volume: v)
+                        .padding(12)
+                        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
                 }
             } else {
                 ProgressView().controlSize(.small)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .spectralCard(padding: 20)
     }
 }

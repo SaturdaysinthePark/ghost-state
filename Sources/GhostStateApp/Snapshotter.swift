@@ -187,6 +187,7 @@ import SwiftUI
                     MemoryCard(memory: app.memory ?? s.system, history: app.memoryHistory)
                     LibraryCard()
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 AppsMemoryCard()
                 // A model that does not fit right now, to show the quit suggestion.
                 if let m = app.textModels.filter({ app.shortfall(app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768))!) != nil })

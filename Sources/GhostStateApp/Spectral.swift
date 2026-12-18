@@ -494,3 +494,88 @@ struct SearchField: View {
         .onExitCommand { text = ""; focused = false }
     }
 }
+
+// MARK: menu button
+
+/// One line of a `MenuButton`'s menu.
+enum MenuEntry {
+    case header(String)
+    case item(String, checked: Bool = false, action: () -> Void)
+    case submenu(String, [MenuEntry])
+    case divider
+}
+
+/// A button, styled like `Dropdown`, that opens a Mac menu of sections, ticked options and
+/// sub-menus (Discover's Filters). Each choice closes the menu, like any Mac menu.
+struct MenuButton: View {
+    let title: String
+    var systemImage: String?
+    /// A small count beside the title (filters that are on).
+    var badge = 0
+    let entries: () -> [MenuEntry]
+    @State private var hovering = false
+    @State private var anchor = MenuAnchor()
+
+    var body: some View {
+        Button { show() } label: {
+            HStack(spacing: 6) {
+                if let systemImage { Image(systemName: systemImage).imageScale(.small) }
+                Text(title)
+                if badge > 0 {
+                    Text("\(badge)").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Spectral.cobalt))
+                }
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Spectral.inkSecondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous)
+                .fill(hovering ? Spectral.hairline : Spectral.inset))
+            .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).strokeBorder(Spectral.hairline))
+            .contentShape(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
+            .background(MenuAnchorView(anchor: anchor))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .fixedSize()
+        .accessibilityLabel(badge > 0 ? "\(title), \(badge) on" : title)
+    }
+
+    private func show() {
+        guard let view = anchor.view else { return }
+        let handler = MenuActions()
+        let menu = Self.build(entries(), handler: handler)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 4 : -4), in: view)
+        handler.run()
+    }
+
+    private static func build(_ entries: [MenuEntry], handler: MenuActions) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for e in entries {
+            switch e {
+            case .header(let t): menu.addItem(NSMenuItem.sectionHeader(title: t))
+            case .divider: menu.addItem(.separator())
+            case .item(let t, let checked, let action):
+                let item = NSMenuItem(title: t, action: #selector(MenuActions.pick(_:)), keyEquivalent: "")
+                item.target = handler
+                item.tag = handler.add(action)
+                item.state = checked ? .on : .off
+                menu.addItem(item)
+            case .submenu(let t, let children):
+                let item = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+                item.submenu = build(children, handler: handler)
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+}
+
+/// Keeps a menu's actions until the menu closes, then runs the one chosen.
+private final class MenuActions: NSObject {
+    private var actions: [() -> Void] = []
+    private var picked: Int?
+    func add(_ a: @escaping () -> Void) -> Int { actions.append(a); return actions.count - 1 }
+    @objc func pick(_ sender: NSMenuItem) { picked = sender.tag }
+    func run() { if let i = picked, actions.indices.contains(i) { actions[i]() } }
+}

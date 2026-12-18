@@ -138,25 +138,83 @@ struct DiscoverView: View {
         .padding([.horizontal, .top], 12)
     }
 
+    /// Sort and Filters, each one menu; the filters that are on show below as chips, each removable.
     private var filters: some View {
-        FlowRow(spacing: 6) {
-            Dropdown(HubSort.allCases.map { ($0, "Sort: " + $0.title) }, selection: $sort, compact: true)
-                .help("How results are ordered")
-            Chip(title: "Fits my Mac", systemImage: "checkmark.seal", on: fitsOnly) { fitsOnly.toggle() }
-                .help("Hide models whose usual download would not fit in this Mac's memory")
-            Dropdown([("both", "GGUF and MLX"), ("gguf", "GGUF only"), ("mlx", "MLX only")], selection: $format, compact: true)
-                .help("GGUF runs on llama.cpp, Splash, LM Studio and Ollama. MLX is Apple's own format: usually fastest on Apple silicon, and runs on the MLX engine.")
-            Dropdown(SizeFilter.allCases.map { ($0, $0.rawValue) }, selection: $size, compact: true)
-            ForEach([HubFacts.Capability.coding, .vision, .reasoning], id: \.self) { c in
-                Chip(title: c.title, systemImage: c.symbol, on: capabilities.contains(c)) {
-                    if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Dropdown(HubSort.allCases.map { ($0, $0.title) }, selection: $sort, compact: true)
+                    .help("How results are ordered")
+                MenuButton(title: "Filters", systemImage: "line.3.horizontal.decrease", badge: activeFilters.count) { filterMenu }
+                    .help("Format, size, what it does, publisher, and whether it fits this Mac")
+                Spacer(minLength: 0)
+                if activeFilters.count > 1 {
+                    Button("Clear") { clearFilters() }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
                 }
             }
-            if publishers.count > 1 {
-                Dropdown([("", "Any publisher")] + publishers.map { ($0, $0) }, selection: $publisher, compact: true)
+            if !activeFilters.isEmpty {
+                FlowRow(spacing: 6) {
+                    ForEach(activeFilters, id: \.title) { f in
+                        Button(action: f.remove) {
+                            HStack(spacing: 4) {
+                                Text(f.title).lineLimit(1)
+                                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(Spectral.inkTertiary)
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Spectral.cobalt.opacity(0.14)))
+                            .overlay(Capsule().strokeBorder(Spectral.cobalt.opacity(0.4)))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove this filter")
+                    }
+                }
             }
         }
         .padding(12)
+    }
+
+    private struct ActiveFilter { var title: String; var remove: () -> Void }
+
+    /// The filters that narrow the results (format "GGUF and MLX", any size and any publisher are the defaults).
+    private var activeFilters: [ActiveFilter] {
+        var a: [ActiveFilter] = []
+        if fitsOnly { a.append(ActiveFilter(title: "Fits my Mac") { fitsOnly = false }) }
+        if format != "both" { a.append(ActiveFilter(title: format == "gguf" ? "GGUF only" : "MLX only") { format = "both" }) }
+        if size != .any { a.append(ActiveFilter(title: size.rawValue) { size = .any }) }
+        for c in [HubFacts.Capability.coding, .vision, .reasoning] where capabilities.contains(c) {
+            a.append(ActiveFilter(title: c.title) { capabilities.remove(c) })
+        }
+        if !publisher.isEmpty { a.append(ActiveFilter(title: "by " + publisher) { publisher = "" }) }
+        return a
+    }
+
+    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; capabilities = []; publisher = "" }
+
+    private var filterMenu: [MenuEntry] {
+        var m: [MenuEntry] = [
+            .item("Fits my Mac", checked: fitsOnly) { fitsOnly.toggle() },
+            .divider,
+            .header("Format"),
+            .item("GGUF and MLX", checked: format == "both") { format = "both" },
+            .item("GGUF only", checked: format == "gguf") { format = "gguf" },
+            .item("MLX only", checked: format == "mlx") { format = "mlx" },
+            .divider,
+            .header("Size"),
+        ]
+        m += SizeFilter.allCases.map { sz in .item(sz.rawValue, checked: size == sz) { size = sz } }
+        m += [.divider, .header("Good at")]
+        m += [HubFacts.Capability.coding, .vision, .reasoning].map { c in
+            .item(c.title, checked: capabilities.contains(c)) {
+                if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
+            }
+        }
+        if publishers.count > 1 {
+            m += [.divider, .submenu(publisher.isEmpty ? "Publisher" : "Publisher: " + publisher,
+                                     [.item("Any publisher", checked: publisher.isEmpty) { publisher = "" }, .divider]
+                                     + publishers.map { p in .item(p, checked: publisher == p) { publisher = p } })]
+        }
+        return m
     }
 
     @ViewBuilder private var resultsList: some View {
@@ -176,6 +234,7 @@ struct DiscoverView: View {
                     Section("Other formats · Ghost State can't run these") {
                         ForEach(others) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
                     }
+                    .collapsible(false)
                 }
             }
         }
@@ -196,6 +255,7 @@ struct DiscoverView: View {
             Section(title) {
                 ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
             }
+            .collapsible(false)
         }
     }
 

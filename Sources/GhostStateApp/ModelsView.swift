@@ -22,6 +22,51 @@ struct ModelsView: View {
     }
 
     var body: some View {
+        // The details panel is a plain column, not SwiftUI's .inspector: under the window's clear
+        // toolbar the inspector took clicks about a toolbar's height above where it drew its
+        // controls, so its dropdowns only answered clicks above them.
+        HStack(spacing: 0) {
+            list
+            if showInspector {
+                Rectangle().fill(Spectral.hairline).frame(width: 1)
+                Group {
+                    if let id = selection, let m = app.models.first(where: { $0.id == id }) {
+                        ModelInspector(model: m, onTrash: { pendingTrash = m })
+                    } else {
+                        EmptyState(title: "No model selected", systemImage: "cube.transparent",
+                                   message: "Select a model to see its details and start it.")
+                    }
+                }
+                .frame(width: 330)
+                .frame(maxHeight: .infinity)
+                .transition(.move(edge: .trailing))
+            }
+        }
+        .animation(Spectral.quick, value: showInspector)
+        .navigationTitle("Models")
+        .toolbar {
+            ToolbarItemGroup {
+                Button { Task { await app.refreshModels(force: true) } } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+                .disabled(app.loadingModels)
+                .help("Look for new or removed models")
+                Button { showInspector.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
+            }
+        }
+        .onChange(of: selection) { if selection != nil { showInspector = true } }
+        .task { await app.refreshDuplicates() }
+        .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
+        .sheet(isPresented: $showUnused) { UnusedSheet() }
+        .alert(item: $pendingTrash) { m in
+            Alert(title: Text("Move “\(m.name)” to the Trash?"),
+                  message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
+                  primaryButton: .destructive(Text("Move to Trash")) { app.trash(m) },
+                  secondaryButton: .cancel())
+        }
+    }
+
+    private var list: some View {
         VStack(spacing: 0) {
             kindFilter
                 .padding(.horizontal, 16).padding(.vertical, 10)
@@ -52,7 +97,6 @@ struct ModelsView: View {
             Divider()
             table
         }
-        .navigationTitle("Models")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Each drive the models are on: models, everything else, free, of total.
             if let volumes = app.library?.volumes, !volumes.isEmpty {
@@ -64,37 +108,6 @@ struct ModelsView: View {
                 .background(.bar)
                 .overlay(alignment: .top) { Rectangle().fill(Spectral.hairline).frame(height: 1) }
             }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                Button { Task { await app.refreshModels(force: true) } } label: {
-                    Label("Rescan", systemImage: "arrow.clockwise")
-                }
-                .disabled(app.loadingModels)
-                .help("Look for new or removed models")
-                Button { showInspector.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
-            }
-        }
-        .inspector(isPresented: $showInspector) {
-            Group {
-                if let id = selection, let m = app.models.first(where: { $0.id == id }) {
-                    ModelInspector(model: m, onTrash: { pendingTrash = m })
-                } else {
-                    EmptyState(title: "No model selected", systemImage: "cube.transparent",
-                               message: "Select a model to see its details and start it.")
-                }
-            }
-            .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
-        }
-        .onChange(of: selection) { if selection != nil { showInspector = true } }
-        .task { await app.refreshDuplicates() }
-        .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
-        .sheet(isPresented: $showUnused) { UnusedSheet() }
-        .alert(item: $pendingTrash) { m in
-            Alert(title: Text("Move “\(m.name)” to the Trash?"),
-                  message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
-                  primaryButton: .destructive(Text("Move to Trash")) { app.trash(m) },
-                  secondaryButton: .cancel())
         }
     }
 
