@@ -91,7 +91,8 @@ public actor ModelRouter {
         if let r = runs.first(where: { $0.servedModelName == name }), let m = models.first(where: { $0.id == r.modelID }) { return m }
         // A name Ghost State does not have: the tool's own choice first, then the running model, then the default.
         if let tool, let id = cfg.routerToolModels?[tool], let m = models.first(where: { $0.id == id }) { return m }
-        if let r = runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
+        // "The running model": the one in memory, not Apple's (which runs alongside).
+        if let r = runs.first(where: { $0.engineID != "apple" }) ?? runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
         return nil
     }

@@ -217,8 +217,9 @@ public actor EngineManager {
         lastExit[engineID] = nil
 
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
+        // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
         var stopped: [String] = []
-        for (otherID, _) in runs {
+        for (otherID, _) in runs where otherID == engineID || (!a.runsAlongside && adapter(otherID)?.runsAlongside != true) {
             _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
             if otherID != engineID { stopped.append(adapter(otherID)?.displayName ?? otherID) }
         }

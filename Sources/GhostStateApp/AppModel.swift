@@ -213,7 +213,11 @@ final class AppModel {
     // MARK: derived
 
     var engines: [EngineState] { state?.engines ?? [] }
-    var runningEngine: EngineState? { engines.first { $0.run != nil && $0.status != .stopped } }
+    /// The model in memory (Apple's runs alongside, so it comes second).
+    var runningEngine: EngineState? {
+        let live = engines.filter { $0.run != nil && $0.status != .stopped }
+        return live.first { $0.id != "apple" } ?? live.first
+    }
     var runningJobs: [JobRecord] { state?.jobs.filter { $0.status == .running } ?? [] }
     var isBusy: Bool { !runningJobs.isEmpty }
     func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }

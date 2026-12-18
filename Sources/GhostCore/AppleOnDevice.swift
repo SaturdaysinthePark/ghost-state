@@ -214,6 +214,7 @@ public struct AppleOnDeviceAdapter: EngineAdapter {
     public let startupTimeout: Double = 30
     public let healthPath = "/health"
     public var install: InstallRecipe? { InstallRecipe(method: .download, url: "https://www.apple.com/apple-intelligence/") }
+    public var runsAlongside: Bool { true }
     let executable: String?
 
     /// `executable` overrides where the server program is (it sits next to the helper in the app).

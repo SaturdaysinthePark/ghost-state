@@ -15,10 +15,18 @@ struct StartPreview: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Start \(m.name)?").font(.title2.weight(.semibold)).lineLimit(2)
-                Text("On \(app.engineName(pending.engineID)) · \(Fmt.tokens(pending.options.contextTokens ?? 32768)) tokens of context")
+                Text(m.path.hasPrefix("apple://") ? "Built into macOS" : "On \(app.engineName(pending.engineID)) · \(Fmt.tokens(pending.options.contextTokens ?? 32768)) tokens of context")
                     .foregroundStyle(Spectral.inkSecondary)
             }
-            if let i = impact {
+            if m.path.hasPrefix("apple://") {
+                // Apple's model: nothing to weigh up. macOS runs it, outside Ghost State's memory figures.
+                VStack(spacing: 0) {
+                    row("apple.logo", "Memory", value: "Run by macOS", detail: "Apple's model runs in macOS's own process, so it isn't counted here and doesn't stop other models.")
+                    divider
+                    row("text.alignleft", "Holds", value: "\(Fmt.tokens(m.contextLength ?? 4096)) tokens", detail: "Prompt and answer together.")
+                }
+                .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+            } else if let i = impact {
                 VStack(spacing: 0) {
                     row("memorychip", "Memory", value: "Uses about \(gib(i.fit.totalBytes))",
                         detail: "Model \(gib(i.fit.weightsBytes)), context \(gib(i.fit.contextBytes)), working \(gib(i.fit.overheadBytes))")

@@ -139,6 +139,9 @@ public protocol EngineAdapter: Sendable {
     func runsAfterJoining(_ model: ModelRecord) -> Bool
     /// The engine's own running totals, or nil when it does not report them.
     func liveCounters(port: Int) async -> LiveCounters?
+    /// True when it uses none of the memory models compete for (Apple's model runs in macOS),
+    /// so it runs alongside other engines instead of stopping them.
+    var runsAlongside: Bool { get }
 }
 
 public extension EngineAdapter {
@@ -148,6 +151,7 @@ public extension EngineAdapter {
     var hasBuiltInDraft: Bool { false }
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
     func liveCounters(port: Int) async -> LiveCounters? { nil }
+    var runsAlongside: Bool { false }
 }
 
 /// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),

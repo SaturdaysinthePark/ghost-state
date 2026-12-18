@@ -10,6 +10,8 @@ struct FakeAdapter: EngineAdapter {
     var startupTimeout: Double = 15
     var healthPath = "/health"
     var fakeArguments: [String] = []
+    var alongside = false
+    var runsAlongside: Bool { alongside }
 
     static var binary: String {
         URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("FakeEngine").path
@@ -54,6 +56,20 @@ func expectThrows(_ body: () async throws -> Void, _ check: (Error) -> Bool, _ m
 }
 
 func makeEngineChecks() -> [Check] { [
+    ("engines: an engine that runs alongside (Apple's model) neither stops nor is stopped by others", {
+        let a = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())
+        var b = FakeAdapter(id: "fb", displayName: "Fake B", defaultPort: freePort()); b.alongside = true
+        let c = FakeAdapter(id: "fc", displayName: "Fake C", defaultPort: freePort())
+        let m = makeManager([a, b, c])
+        _ = try await m.start(engineID: "fa", model: fakeModel())
+        let outB = try await m.start(engineID: "fb", model: fakeModel())
+        expectEqual(outB.stopped, [])                                     // A keeps running
+        expectEqual(await state(m, "fa")?.status, .running)
+        let outC = try await m.start(engineID: "fc", model: fakeModel())
+        expectEqual(outC.stopped, ["Fake A"])                             // C replaces A, not B
+        expectEqual(await state(m, "fb")?.status, .running)
+        for id in ["fb", "fc"] { _ = try? await m.stop(engineID: id) }
+    }),
     ("engines: start waits for health, reports running, benchmarks and stops", {
         expect(Files.isFile(atPath: FakeAdapter.binary), "FakeEngine is built (run `swift build` first)")
         let a = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: ["--ready-after", "0.6", "--tokens", "120", "--gen-seconds", "0.3"])

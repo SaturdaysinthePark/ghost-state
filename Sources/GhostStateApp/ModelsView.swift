@@ -195,7 +195,8 @@ struct ModelInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if !model.engines.isEmpty { startSection }
+                if model.path.hasPrefix("apple://") { appleSection }
+                else if !model.engines.isEmpty { startSection }
                 else if model.enginesAfterJoining.isEmpty {
                     Label(whyNotRunnable, systemImage: "info.circle").font(.callout).foregroundStyle(Spectral.inkSecondary)
                 }
@@ -312,6 +313,28 @@ struct ModelInspector: View {
         case .threeD: return "Install its app on the Engines screen to run it."
         default: return "No installed engine can run this model."
         }
+    }
+
+    /// Apple's model has no context, draft or memory to choose: macOS runs it in its own process.
+    private var appleSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Built into macOS: no download, and macOS runs it in its own process, so it isn't counted in Ghost State's memory figures.",
+                  systemImage: "apple.logo")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            if let c = model.contextLength {
+                Text("Holds about \(Fmt.tokens(c)) tokens at once, prompt and answer together. Answers in text; it doesn't call tools.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+            }
+            if app.isRunning(model) {
+                Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
+            } else {
+                Button { app.start(model, on: "apple") } label: {
+                    Label("Start", systemImage: "play.fill").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.isBusy)
+            }
+        }
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 
     private var startSection: some View {
