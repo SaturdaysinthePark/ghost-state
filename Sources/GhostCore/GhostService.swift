@@ -73,8 +73,31 @@ public struct HelperInfo: Codable, Sendable, Hashable {
     public var version: String
     /// Port of the model router, when it is listening.
     public var routerPort: Int?
-    public init(port: Int, pid: Int32, version: String, routerPort: Int? = nil) {
+    /// The helper program's path and its modification time when it started: if the file on disk
+    /// changes (an updated app), this helper is outdated.
+    public var executable: String?
+    public var executableModified: Double?
+    public init(port: Int, pid: Int32, version: String, routerPort: Int? = nil, executable: String? = nil, executableModified: Double? = nil) {
         self.port = port; self.pid = pid; self.version = version; self.routerPort = routerPort
+        self.executable = executable; self.executableModified = executableModified
+    }
+
+    /// True when this helper runs `path` and that file has changed since it started (a newer build).
+    public func isOutdated(comparedWith path: String) -> Bool {
+        guard let exe = executable, let started = executableModified,
+              Files.realPath(exe) == Files.realPath(path) else { return false }
+        return abs(Files.modificationTime(atPath: path) - started) > 0.5
+    }
+
+    /// Asks an outdated helper to stop (models keep running; the next helper takes them back) and
+    /// waits for it to go. Returns true if it went.
+    public static func retireOutdated(stateDirectory: URL = GhostPaths.defaultStateDirectory, helper path: String) async -> Bool {
+        guard let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("helper.json")),
+              let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data),
+              Processes.isAlive(info.pid), info.isOutdated(comparedWith: path) else { return false }
+        kill(info.pid, SIGTERM)
+        for _ in 0..<50 where Processes.isAlive(info.pid) { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return !Processes.isAlive(info.pid)
     }
 }
 

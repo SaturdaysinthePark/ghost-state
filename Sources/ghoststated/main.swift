@@ -43,9 +43,12 @@ await service.setBoundPort(Int(bound))
 let router = ModelRouter(service: service)
 let routerServer = LockedBox<HTTPServer?>(nil)
 let helperPort = Int(bound)
+// Which build this is: the app restarts a helper whose program file has since been replaced.
+let selfPath = Bundle.main.executableURL?.path ?? CommandLine.arguments[0]
+let selfModified = Files.modificationTime(atPath: selfPath)
 @Sendable func writeHelperInfo(routerPort: Int?) {
     try? Files.writeAtomically(try GhostJSON.encoder(pretty: true).encode(HelperInfo(port: helperPort, pid: getpid(), version: ghostStateVersion,
-                                                                                    routerPort: routerPort)), to: infoURL)
+                                                                                    routerPort: routerPort, executable: selfPath, executableModified: selfModified)), to: infoURL)
 }
 @Sendable func listenRouter(port: Int, share: Bool) async -> String? {
     routerServer.get()?.stop()

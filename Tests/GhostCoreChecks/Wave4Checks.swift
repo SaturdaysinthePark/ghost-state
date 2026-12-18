@@ -201,6 +201,17 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("helper: outdated when its program file changed since it started, not otherwise", {
+        let exe = tempDir() + "/ghoststated"
+        try Data("v1".utf8).write(to: URL(fileURLWithPath: exe))
+        let info = HelperInfo(port: 1, pid: 1, version: "x", executable: exe, executableModified: Files.modificationTime(atPath: exe))
+        expectEqual(info.isOutdated(comparedWith: exe), false)
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        try Data("v2".utf8).write(to: URL(fileURLWithPath: exe))          // an update replaced it
+        expectEqual(info.isOutdated(comparedWith: exe), true)
+        expectEqual(info.isOutdated(comparedWith: tempDir() + "/other"), false)   // another program's helper is left alone
+        expectEqual(HelperInfo(port: 1, pid: 1, version: "x").isOutdated(comparedWith: exe), false)   // older helpers don't say
+    }),
     ("engine updates: versions compared by number; each engine's own update command", {
         expect(EngineUpdates.isNewer("1.2.0", than: "1.1.1"), "1.2.0 > 1.1.1")
         expect(EngineUpdates.isNewer("0.32.10", than: "0.32.2"), "numbers, not text")

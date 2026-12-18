@@ -102,6 +102,8 @@ final class AppModel {
         var delay = 0.5
         while !Task.isCancelled {
             do {
+                // An update replaced the helper's program: stop the old one (models keep running) so the new one starts.
+                if await HelperInfo.retireOutdated(helper: Self.helperPath) { try? await Task.sleep(for: .milliseconds(300)) }
                 let c = try await GhostClient.connect(launching: Self.helperPath)
                 client = c
                 if models.isEmpty { await refreshModels() }
