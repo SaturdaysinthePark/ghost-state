@@ -53,6 +53,18 @@ struct ModelsView: View {
             table
         }
         .navigationTitle("Models")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Each drive the models are on: models, everything else, free, of total.
+            if let volumes = app.library?.volumes, !volumes.isEmpty {
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(volumes, id: \.path) { v in DriveCapacity(volume: v, compact: true).frame(maxWidth: 420) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.bar)
+                .overlay(alignment: .top) { Rectangle().fill(Spectral.hairline).frame(height: 1) }
+            }
+        }
         .searchable(text: $search, placement: .toolbar, prompt: "Search models")
         .toolbar {
             ToolbarItemGroup {

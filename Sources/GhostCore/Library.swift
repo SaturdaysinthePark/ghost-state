@@ -142,7 +142,7 @@ public enum Library {
                               bytesByKind: byKind, volumes: volumes.values.sorted { $0.path < $1.path })
     }
 
-    static func volume(of path: String) -> VolumeUsage? {
+    public static func volume(of path: String) -> VolumeUsage? {
         let url = URL(fileURLWithPath: Files.realPath(path))
         let keys: Set<URLResourceKey> = [.volumeURLKey, .volumeNameKey, .volumeTotalCapacityKey,
                                          .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]

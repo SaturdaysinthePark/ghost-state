@@ -485,6 +485,11 @@ struct ModelCard: View {
                           selection: $index, recommended: recommended,
                           tint: { i in color(choices[i].fit.verdict) })
             FitLine(fit: ch.fit)
+            if !ch.downloaded, let drive = app.downloadDrive {
+                DriveCapacity(volume: drive, adding: ch.variant.totalBytes, compact: false)
+                    .padding(12)
+                    .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+            }
             HStack {
                 Toggle("Start when done", isOn: $startWhenDone).toggleStyle(.checkbox)
                 Spacer()

@@ -164,35 +164,15 @@ struct LibraryCard: View {
                     Text("· \(Fmt.bytes(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
                 }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
-                ForEach(lib.volumes, id: \.path) { v in VolumeRow(volume: v) }
+                ForEach(lib.volumes, id: \.path) { v in
+                    Divider().overlay(Spectral.hairline)
+                    DriveCapacity(volume: v)
+                }
             } else {
                 ProgressView().controlSize(.small)
             }
         }
         .spectralCard(padding: 20)
-    }
-}
-
-/// One disk: how full it is, with the models on it picked out.
-struct VolumeRow: View {
-    let volume: VolumeUsage
-    var body: some View {
-        let total = max(Double(volume.totalBytes), 1)
-        let used = Double(volume.totalBytes - volume.freeBytes) / total, models = Double(volume.modelBytes) / total
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "internaldrive").foregroundStyle(Spectral.inkTertiary)
-                Text(volume.name).foregroundStyle(Spectral.ink)
-                Spacer()
-                Text("\(Fmt.bytes(volume.freeBytes)) free").monospacedDigit().foregroundStyle(Spectral.inkSecondary)
-            }
-            .font(.caption)
-            HalftoneBar(segments: [.init(fraction: models, color: Spectral.cobalt),
-                                   .init(fraction: max(0, used - models), color: Spectral.inkSecondary)], height: 6)
-        }
-        .padding(.top, 2)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(volume.name): \(Fmt.bytes(volume.freeBytes)) free, models use \(Fmt.bytes(volume.modelBytes))")
     }
 }
 
