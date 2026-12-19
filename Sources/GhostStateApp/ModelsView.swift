@@ -381,7 +381,7 @@ struct ModelInspector: View {
                 settingRow("Engine") { Dropdown(model.engines.map { ($0, app.engineName($0)) }, selection: $engineID) }
                 if model.kind != .speech && model.kind != .voice {   // audio models have no context to choose
                     settingRow("Context") {
-                        Dropdown([4096, 8192, 16384, 32768, 65536, 131072].filter { $0 <= (model.contextLength ?? .max) }
+                        Dropdown(Fmt.contextChoices(for: model)
                             .map { ($0, "\(Fmt.tokens($0)) tokens") }, selection: $context)
                     }
                 }
@@ -521,7 +521,7 @@ struct ModelInspector: View {
         let savedEngine = app.router.routerEngines?[model.id].flatMap { model.engines.contains($0) ? $0 : nil }
         engineID = savedEngine ?? app.preferredEngine(model) ?? ""
         let fallback = model.contextLength.map { min($0, 16384) } ?? 16384
-        context = app.router.routerModelContext?[model.id] ?? [4096, 8192, 16384, 32768, 65536, 131072].last { $0 <= fallback } ?? 4096
+        context = app.router.routerModelContext?[model.id] ?? Fmt.contextChoices(for: model).last { $0 <= fallback } ?? 4096
         memoryLimit = 0
         vision = true
         draftID = ""

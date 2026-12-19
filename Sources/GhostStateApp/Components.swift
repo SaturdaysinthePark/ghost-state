@@ -13,7 +13,15 @@ enum Fmt {
     }
     static func bytes(_ b: UInt64) -> String { bytes(Int64(clamping: b)) }
     static func gb(_ v: Double) -> String { String(format: "%.1f GB", v) }
-    static func tokens(_ n: Int) -> String { n >= 1024 ? "\(n / 1024)K" : "\(n)" }
+    static func tokens(_ n: Int) -> String {
+        n >= 1_048_576 && n % 1_048_576 == 0 ? "\(n / 1_048_576)M" : n >= 1024 ? "\(n / 1024)K" : "\(n)"
+    }
+    /// Context sizes to choose from, up to a million tokens.
+    static let contextChoices = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1_048_576]
+    /// Those a model holds: up to its own longest context.
+    static func contextChoices(for model: ModelRecord) -> [Int] {
+        contextChoices.filter { $0 <= (model.contextLength ?? 131072) }
+    }
     static func duration(_ t: TimeInterval) -> String {
         if t < 60 { return String(format: "%.0f s", t) }
         if t < 3600 { return "\(Int(t) / 60) min" }

@@ -353,7 +353,9 @@ public actor GhostService {
             if await engines.adapter(engineID)?.servesAnyModel == true,
                let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
             if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
-            let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
+            // Never more than the model holds (the address-wide setting can go up to 1M).
+            let wanted = cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768
+            let options = LaunchOptions(contextTokens: model.contextLength.map { min(wanted, $0) } ?? wanted)
             let job: JobRecord
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in

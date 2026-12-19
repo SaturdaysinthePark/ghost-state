@@ -237,8 +237,8 @@ struct ConnectView: View {
             NetworkSharing()
             Rectangle().fill(Spectral.hairline).frame(height: 1)
             SettingRow(title: "Context for models it starts",
-                       detail: "How much text a model can hold at once. More lets tools send bigger files, and uses more memory.") {
-                Dropdown([8192, 16384, 32768, 65536, 131072].map { ($0, "\(Fmt.tokens($0)) tokens") },
+                       detail: "How much text a model can hold at once. More lets tools send bigger files, and uses more memory. A model never gets more than its own limit.") {
+                Dropdown(Fmt.contextChoices.filter { $0 >= 8192 }.map { ($0, "\(Fmt.tokens($0)) tokens") },
                          selection: Binding(get: { context }, set: { app.updateRouter(context: $0) }), compact: true)
             }
             Rectangle().fill(Spectral.hairline).frame(height: 1)
