@@ -767,13 +767,23 @@ struct ModelCard: View {
                 Button("Cancel") { app.cancel(job) }
             }
         } else {
-            Button {
-                app.download(repo: model.id, variant: ch.variant.name, startWhenDone: startWhenDone)
-            } label: {
-                Text(ch.fit.verdict == .tooBig ? "Download Anyway" : "Download").frame(minWidth: 90)
+            let failed = app.lastFailedDownload(ch.variant.name)
+            VStack(alignment: .trailing, spacing: 4) {
+                Button {
+                    app.download(repo: model.id, variant: ch.variant.name, startWhenDone: startWhenDone)
+                } label: {
+                    Text(failed != nil ? "Try Again" : ch.fit.verdict == .tooBig ? "Download Anyway" : "Download").frame(minWidth: 90)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ch.fit.verdict == .tooBig ? Spectral.danger : Spectral.cobalt)
+                .help(failed != nil ? "Downloads again from where it stopped: what has arrived is kept." : "")
+                if let failed {
+                    Label(failed, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(Spectral.danger)
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320, alignment: .trailing).textSelection(.enabled)
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(ch.fit.verdict == .tooBig ? Spectral.danger : Spectral.cobalt)
         }
     }
 

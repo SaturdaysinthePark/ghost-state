@@ -451,6 +451,20 @@ final class AppModel {
         perform { try await $0.hubDownload(repo: repo, files: files) }
     }
 
+    /// Why the last download of this variant failed, if it failed in the past day and has not been
+    /// downloaded or retried since: shown on its Discover card, which otherwise falls back to a plain
+    /// Download button with no word of what happened (UIB-03).
+    func lastFailedDownload(_ variant: String) -> String? {
+        let label = "Download \(variant)"
+        let live = state?.jobs ?? []
+        let ids = Set(live.map(\.id))
+        let all = (live + activity.filter { !ids.contains($0.id) }).filter { $0.kind == "download" && $0.label == label }
+        guard let last = all.max(by: { $0.started < $1.started }), last.status == .failed,
+              let error = last.error, error != "Cancelled",
+              Date().timeIntervalSince(last.finished ?? last.started) < 24 * 3600 else { return nil }
+        return error.split(separator: "\n").first.map(String.init)
+    }
+
     func download(repo: String, variant: String, startWhenDone: Bool = false) {
         perform { try await $0.hubDownload(repo: repo, variant: variant, startWhenDone: startWhenDone) }
     }
