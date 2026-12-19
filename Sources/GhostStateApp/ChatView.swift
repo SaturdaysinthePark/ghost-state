@@ -48,6 +48,10 @@ struct ChatView: View {
     @State private var input = ""
     @State private var task: Task<Void, Never>?
     @State private var selection: UUID?
+    /// The conversation being answered, which may no longer be the one on screen.
+    @State private var streamingID: UUID?
+    /// Conversations deleted here: an answer still finishing never saves one back.
+    @State private var deletedIDs: Set<UUID> = []
 
     var body: some View {
         HStack(spacing: 0) {
@@ -87,6 +91,9 @@ struct ChatView: View {
                     .tag(c.id)
                     .contextMenu {
                         Button("Delete", role: .destructive) {
+                            // An answer still streaming into it stops, and is not saved back.
+                            deletedIDs.insert(c.id)
+                            if streamingID == c.id { task?.cancel(); task = nil }
                             c.delete()
                             conversations.removeAll { $0.id == c.id }
                             if current.id == c.id { current = Conversation(title: "New chat", model: current.model, system: "", turns: [], updated: Date()) }
@@ -154,7 +161,18 @@ struct ChatView: View {
         input = ""
         if current.turns.isEmpty { current.title = String(text.prefix(60)) }
         current.turns.append(ChatTurn(role: "user", text: text))
+        // Kept before the answer starts: switching away or quitting mid-answer never loses the question.
+        current.updated = Date()
+        store(current)
         generate()
+    }
+
+    /// Saves `c` and puts it at the top of the list, unless it was deleted.
+    private func store(_ c: Conversation) {
+        guard !deletedIDs.contains(c.id) else { return }
+        c.save()
+        conversations.removeAll { $0.id == c.id }
+        conversations.insert(c, at: 0)
     }
 
     /// Asks again for the last answer.
@@ -168,28 +186,34 @@ struct ChatView: View {
         var history: [RouterChat.Message] = current.system.isEmpty ? [] : [.init(role: "system", content: current.system)]
         history += current.turns.filter { $0.error == nil }.map { .init(role: $0.role, content: $0.text) }
         current.turns.append(ChatTurn(role: "assistant", text: ""))
-        let index = current.turns.count - 1
-        let model = current.model, port = app.routerPort
+        // The answer goes into this conversation, by its own copy: New Chat, another chat or Delete
+        // while it streams never sends it (or its save) to whatever is open by then.
+        var convo = current
+        let index = convo.turns.count - 1
+        let model = convo.model, port = app.routerPort
+        let id = convo.id
+        streamingID = id
         task = Task {
+            func show() { if current.id == id { current.turns = convo.turns } }
             do {
                 for try await event in RouterChat.stream(model: model, messages: history, port: port) {
-                    guard index < current.turns.count else { break }
                     switch event {
-                    case .thinking(let t): current.turns[index].thinking += t
-                    case .text(let t): current.turns[index].text += t
-                    case .done(let s): current.turns[index].stats = s
+                    case .thinking(let t): convo.turns[index].thinking += t
+                    case .text(let t): convo.turns[index].text += t
+                    case .done(let s): convo.turns[index].stats = s
                     }
+                    show()
                 }
             } catch is CancellationError {
             } catch {
-                if index < current.turns.count { current.turns[index].error = error.localizedDescription }
+                convo.turns[index].error = error.localizedDescription
+                show()
             }
-            task = nil
-            current.updated = Date()
-            current.save()
-            conversations.removeAll { $0.id == current.id }
-            conversations.insert(current, at: 0)
-            selection = current.id
+            // Only this answer's own bookkeeping: a newer one may have started meanwhile.
+            if streamingID == id { task = nil; streamingID = nil }
+            convo.updated = Date()
+            store(convo)
+            if current.id == id { current.updated = convo.updated; selection = id }
         }
     }
 }
