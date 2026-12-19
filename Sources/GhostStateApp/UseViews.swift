@@ -148,7 +148,8 @@ struct ConnectView: View {
 
             if tool == .claudeCode {
                 Step(number: 4, title: "Or use one short command") {
-                    let cli = "\"\(Bundle.main.bundleURL.path)/Contents/MacOS/ghoststate\" claude \"\(modelName)\""
+                    // The short command once it is on PATH (Settings › Command line), else the full path.
+                    let cli = "\(app.commandLineName) claude \"\(modelName)\""
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code (for example -- --resume).")
                             .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)

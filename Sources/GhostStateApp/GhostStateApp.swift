@@ -19,6 +19,9 @@ struct GhostStateApp: App {
         .defaultSize(width: 1180, height: 760)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appSettings) {
+                Button("Install Command Line Tool…") { app.installCommandLineTool() }
+            }
             CommandGroup(after: .newItem) {
                 Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
                     .keyboardShortcut("r")

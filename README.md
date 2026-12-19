@@ -142,6 +142,9 @@ for you — only after you confirm. Nothing is ever installed silently.
 ## Command line
 
 The app and the `ghoststate` command drive the same background helper, so they always agree.
+To put the command on your PATH, choose **Ghost State › Install Command Line Tool…** (or Settings ›
+Command line): it links `/usr/local/bin/ghoststate` to the copy inside the app, after asking. Without
+it, run the command by its full path: `"/Applications/Ghost State.app/Contents/MacOS/ghoststate"`.
 
 ```bash
 ghoststate status                         # memory, engines, last activity

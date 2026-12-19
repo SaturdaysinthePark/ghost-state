@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("notifyFinished") private var notifyFinished = true
     @AppStorage("notifyMemory") private var notifyMemory = true
     @AppStorage("appearance") private var appearance = "system"
+    @State private var toolStatus: CommandLineTool.Status = .notInstalled
 
     var body: some View {
         Form {
@@ -92,6 +93,28 @@ struct SettingsView: View {
                     if let s = app.lastUpdateCheck { Text(s).font(.caption).foregroundStyle(.secondary) }
                 }
             }
+            Section("Command line") {
+                LabeledContent("ghoststate") {
+                    switch toolStatus {
+                    case .installed:
+                        HStack {
+                            Text("In \((CommandLineTool.defaultLink as NSString).deletingLastPathComponent)").foregroundStyle(.secondary)
+                            Button("Remove…") { app.removeCommandLineTool(); toolStatus = app.commandLineStatus }
+                        }
+                    case .otherCopy(let path):
+                        HStack {
+                            Text("Points at another copy").foregroundStyle(.secondary).help(path)
+                            Button("Update…") { app.installCommandLineTool(); toolStatus = app.commandLineStatus }
+                        }
+                    case .notInstalled:
+                        Button("Install…") { app.installCommandLineTool(); toolStatus = app.commandLineStatus }
+                    case .occupied(let path):
+                        Text("\(CommandLineTool.defaultLink) is another program's").foregroundStyle(.secondary).help(path)
+                    }
+                }
+                Text("Puts the ghoststate command in \(CommandLineTool.defaultLink), so it works in any Terminal window: ghoststate status, ghoststate claude MODEL, and the rest.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Helper") {
                 LabeledContent("Version", value: app.state?.version ?? "—")
                 LabeledContent("API", value: "http://127.0.0.1:\(app.config.port)/v1")
@@ -102,7 +125,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 560, height: 680)
-        .onAppear { reload(); loginItem = app.opensAtLogin }
+        .onAppear { reload(); loginItem = app.opensAtLogin; toolStatus = app.commandLineStatus }
     }
 
     private func reload() { folders = app.config.modelDirectories }

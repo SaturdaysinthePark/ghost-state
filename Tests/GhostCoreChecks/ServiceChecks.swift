@@ -84,6 +84,45 @@ func makeServiceChecks() -> [Check] { [
         catch { expect(error.localizedDescription.contains("open -a"), error.localizedDescription) }
     }),
 
+    ("cli: the command can be put on PATH, and only Ghost State's link is ever replaced or removed (CLI-01)", {
+        let bin = tempDir() + "/usr/local/bin", link = bin + "/ghoststate"
+        // The real built tool, as the app bundle's copy.
+        let tool = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("ghoststate").path
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .notInstalled)
+        try CommandLineTool.install(link: link, tool: tool)                        // makes the folder too
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .installed)
+        if Files.isFile(atPath: tool) {
+            let r = try await Exec.run(link, ["help"], timeout: 20)
+            expect(r.output.contains("ghoststate status"), "runs through the link: \(r.output.prefix(200))")
+        }
+        // A link to another copy (an older app, a moved one) is Ghost State's: shown, and replaced on install.
+        let old = "/Volumes/Old/Ghost State.app/Contents/MacOS/ghoststate"
+        try FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: old)
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .otherCopy(old))
+        try CommandLineTool.install(link: link, tool: tool)
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .installed)
+        try CommandLineTool.remove(link: link, tool: tool)
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .notInstalled)
+        // Someone else's file or link there: never replaced or removed.
+        writeFile(link, bytes: 5)
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .occupied(link))
+        do { try CommandLineTool.install(link: link, tool: tool); expect(false, "replaced a file") } catch let e as CommandLineTool.ToolError { expectEqual(e, .occupied(link)) }
+        do { try CommandLineTool.remove(link: link, tool: tool); expect(false, "removed a file") } catch let e as CommandLineTool.ToolError { expectEqual(e, .occupied(link)) }
+        expectEqual(Files.size(atPath: link), 5)
+        try FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/bin/true")
+        expectEqual(CommandLineTool.status(link: link, tool: tool), .occupied("/usr/bin/true"))
+        // The administrator script quotes every path: AppleScript itself builds the shell command.
+        let odd = "/Applications/Ghost \"State\" 2.app/Contents/MacOS/ghoststate"
+        let script = CommandLineTool.privilegedScript(installing: true, link: "/usr/local/bin/ghoststate", tool: odd)
+        expect(script.hasSuffix(" with administrator privileges"), script)
+        let expression = String(script.dropFirst("do shell script ".count).dropLast(" with administrator privileges".count))
+        let built = try await Exec.run("/usr/bin/osascript", ["-e", "return " + expression], timeout: 20)
+        expectEqual(built.output.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "mkdir -p '/usr/local/bin' && ln -sfn '/Applications/Ghost \"State\" 2.app/Contents/MacOS/ghoststate' '/usr/local/bin/ghoststate'")
+    }),
+
     ("api: a model is offered only to engines that are installed (UIB-01)", {
         // The common first Mac: one engine installed, and Splash (preferred where it can run) missing.
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "splash", displayName: "Splash", defaultPort: freePort(), missing: true),
