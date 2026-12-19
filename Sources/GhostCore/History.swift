@@ -75,6 +75,8 @@ public actor HistoryStore {
                 throw HistoryError.sqlite(msg)
             }
         }
+        // Added later: why a request was refused. Fails harmlessly when the column is already there.
+        sqlite3_exec(handle, "ALTER TABLE requests ADD COLUMN error TEXT", nil, nil, nil)
     }
 
     deinit { sqlite3_close(db) }
@@ -156,7 +158,7 @@ public actor HistoryStore {
     // MARK: requests
 
     public func record(request r: RequestRecord) throws {
-        let stmt = try prepare("INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?)")
+        let stmt = try prepare("INSERT INTO requests (t, model, engine, tool, api, prompt_tokens, completion_tokens, seconds, ttft, status, error) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, r.time.timeIntervalSince1970)
         bindText(stmt, 2, r.model); bindText(stmt, 3, r.engine); bindText(stmt, 4, r.tool); bindText(stmt, 5, r.api)
@@ -165,11 +167,12 @@ public actor HistoryStore {
         sqlite3_bind_double(stmt, 8, r.seconds)
         if let f = r.timeToFirstToken { sqlite3_bind_double(stmt, 9, f) } else { sqlite3_bind_null(stmt, 9) }
         sqlite3_bind_int(stmt, 10, Int32(r.status))
+        if let e = r.error { bindText(stmt, 11, e) } else { sqlite3_bind_null(stmt, 11) }
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(db))) }
     }
 
     public func requests(since: Date, limit: Int = 5000) throws -> [RequestRecord] {
-        let stmt = try prepare("SELECT t, model, engine, tool, api, prompt_tokens, completion_tokens, seconds, ttft, status FROM requests WHERE t >= ? ORDER BY t DESC LIMIT ?")
+        let stmt = try prepare("SELECT t, model, engine, tool, api, prompt_tokens, completion_tokens, seconds, ttft, status, error FROM requests WHERE t >= ? ORDER BY t DESC LIMIT ?")
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
         sqlite3_bind_int(stmt, 2, Int32(limit))
@@ -180,14 +183,15 @@ public actor HistoryStore {
                                      engine: text(stmt, 2) ?? "", tool: text(stmt, 3) ?? "", api: text(stmt, 4) ?? "",
                                      promptTokens: optInt(5), completionTokens: optInt(6), seconds: sqlite3_column_double(stmt, 7),
                                      timeToFirstToken: sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 8),
-                                     status: Int(sqlite3_column_int(stmt, 9))))
+                                     status: Int(sqlite3_column_int(stmt, 9)), error: text(stmt, 10)))
         }
         return out
     }
 
     /// When each model last answered a request.
     public func lastUsed() throws -> [String: Date] {
-        let stmt = try prepare("SELECT model, MAX(t) FROM requests GROUP BY model")
+        // Answered requests only: one refused for a model that would not start is not a use of it.
+        let stmt = try prepare("SELECT model, MAX(t) FROM requests WHERE status = 200 GROUP BY model")
         defer { sqlite3_finalize(stmt) }
         var out: [String: Date] = [:]
         while sqlite3_step(stmt) == SQLITE_ROW { if let m = text(stmt, 0) { out[m] = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)) } }

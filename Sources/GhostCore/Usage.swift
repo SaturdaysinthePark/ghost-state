@@ -16,12 +16,14 @@ public struct RequestRecord: Codable, Sendable, Hashable {
     public var timeToFirstToken: Double?
     /// HTTP status the engine answered with (0: no answer; 499: the tool closed the connection first).
     public var status: Int
+    /// Why the router could not answer (a model that would not start, an unknown name); nil when an engine answered.
+    public var error: String?
 
     public init(time: Date, model: String, engine: String, tool: String, api: String, promptTokens: Int?, completionTokens: Int?,
-                seconds: Double, timeToFirstToken: Double?, status: Int) {
+                seconds: Double, timeToFirstToken: Double?, status: Int, error: String? = nil) {
         self.time = time; self.model = model; self.engine = engine; self.tool = tool; self.api = api
         self.promptTokens = promptTokens; self.completionTokens = completionTokens; self.seconds = seconds
-        self.timeToFirstToken = timeToFirstToken; self.status = status
+        self.timeToFirstToken = timeToFirstToken; self.status = status; self.error = error
     }
 
     /// Ghost State's own codes, stored in place of the engine's 200 when the answer did not complete normally.

@@ -9,6 +9,9 @@ struct ConnectView: View {
     @Environment(AppModel.self) private var app
     @AppStorage("connectTool") private var toolID = ConnectGuide.Tool.claudeCode.rawValue
     @State private var modelName = ""
+    /// When setup began: "Check it works" counts requests from then on (a tool or model picked now,
+    /// or the last ten minutes when the screen opens), never yesterday's.
+    @State private var setupSince = Date().addingTimeInterval(-600)
 
     private var models: [ModelRecord] { app.textModels }
     private var tool: ConnectGuide.Tool { ConnectGuide.Tool(rawValue: toolID) ?? .claudeCode }
@@ -42,6 +45,9 @@ struct ConnectView: View {
                 try? await Task.sleep(for: .seconds(4))
             }
         }
+        // Picking a tool or a model starts setup over: only what arrives from then on counts.
+        .onChange(of: toolID) { setupSince = Date() }
+        .onChange(of: modelName) { old, _ in if !old.isEmpty { setupSince = Date() } }
     }
 
     // MARK: 1. the address
@@ -181,20 +187,22 @@ struct ConnectView: View {
         }
     }
 
+    /// A tile's dot: a request answered in the last day.
     private func lastRequest(from t: ConnectGuide.Tool) -> RequestRecord? {
         let day = Date().addingTimeInterval(-86_400)
         let names = t.requestNames
-        return app.requests.first { names.contains($0.tool) && $0.time > day }
+        return app.requests.first { names.contains($0.tool) && $0.time > day && !$0.failed }
     }
 
     @ViewBuilder private var checkRow: some View {
-        if let r = lastRequest(from: tool) {
+        switch tool.check(requests: app.requests, since: setupSince) {
+        case .connected(let r):
             HStack(spacing: 12) {
                 Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(Spectral.mint)
                     .frame(width: 28, height: 28).background(Circle().fill(Spectral.mint.opacity(0.15)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(tool.title) is connected").font(.callout.weight(.semibold))
-                    Text("Last request \(r.time.formatted(.relative(presentation: .named))) to \(r.model)\(r.tokensPerSecond.map { " · " + Fmt.tps($0) } ?? "")")
+                    Text("\(r.model) answered \(r.time.formatted(.relative(presentation: .named)))\(r.tokensPerSecond.map { " · " + Fmt.tps($0) } ?? "")")
                         .font(.caption).foregroundStyle(Spectral.inkSecondary)
                 }
             }
@@ -202,7 +210,34 @@ struct ConnectView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Spectral.mint.opacity(0.07), in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
             .particleBorder(radius: Spectral.Radius.inner, active: Date().timeIntervalSince(r.time) < 600)
-        } else {
+        case .failed(let r):
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(Spectral.danger)
+                    .frame(width: 28, height: 28).background(Circle().fill(Spectral.danger.opacity(0.12)))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(tool.title) reached Ghost State, but its request failed").font(.callout.weight(.semibold))
+                    Text("It asked for \(r.model) at \(r.time.formatted(date: .omitted, time: .shortened)): \(r.error ?? "the engine answered with HTTP \(r.status)").")
+                        .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Show Engines…") { app.linkScreen = .engines }.buttonStyle(.link).font(.caption)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Spectral.danger.opacity(0.06), in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        case .unrecognised(let sender):
+            HStack(spacing: 12) {
+                Image(systemName: "questionmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(Spectral.amber)
+                    .frame(width: 28, height: 28).background(Circle().fill(Spectral.amber.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("A request arrived from an app that doesn't name itself").font(.callout.weight(.semibold))
+                    Text("It is listed as \(sender). If that was \(tool.title), it reached Ghost State.")
+                        .font(.caption).foregroundStyle(Spectral.inkSecondary)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Spectral.amber.opacity(0.07), in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        case .waiting:
             HStack(spacing: 12) {
                 ProgressView().controlSize(.small).frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 2) {

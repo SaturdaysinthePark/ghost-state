@@ -60,6 +60,46 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("connect: Check it works counts only requests since setup, and says why one failed (UIC-03)", {
+        // A refused request is recorded with the tool, the reason, and the model asked for.
+        try await RouterHarness.with(fakeArguments: ["--fail-at-start"]) { r in
+            await r.h.service.restore()
+            let claude = ["Content-Type": "application/json", "User-Agent": "claude-cli/2.1.0 (external, cli)"]
+            let failed = try await r.post("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "messages": [["role": "user", "content": "hi"]]], headers: claude)
+            expectEqual(failed.status, 503)
+            let unknown = try await r.post("/v1/chat/completions", ["model": "no-such-model", "messages": [["role": "user", "content": "hi"]]], headers: claude)
+            expect(unknown.status >= 400, "unknown model: \(unknown.status)")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let reqs = try await r.h.client.requests(hours: 1)
+            let start = reqs.first { $0.model == "Tiny-Q4_K_M" }
+            expectEqual(start?.tool, "Claude Code")
+            expectEqual(start?.status, 503)
+            expect(start?.error?.contains("exited during startup") == true, start?.error ?? "no reason recorded")
+            let missing = reqs.first { $0.model == "no-such-model" }
+            expectEqual(missing?.status, 404)
+            expect(missing?.error?.contains("no-such-model") == true, missing?.error ?? "no reason recorded")
+            expect(reqs.allSatisfy { $0.tool == "Claude Code" }, "recorded under the tool")
+        }
+        // The check itself.
+        let tool = ConnectGuide.Tool.claudeCode
+        let now = Date(), setup = now.addingTimeInterval(-120)
+        func rec(_ minutesAgo: Double, _ name: String = "Claude Code", status: Int = 200, error: String? = nil) -> RequestRecord {
+            RequestRecord(time: now.addingTimeInterval(-minutesAgo * 60), model: "Qwen3.6", engine: "splash", tool: name, api: "anthropic",
+                          promptTokens: 10, completionTokens: 5, seconds: 1, timeToFirstToken: 0.2, status: status, error: error)
+        }
+        // Used yesterday evening, nothing since setup began: waiting, not "connected".
+        expectEqual(tool.check(requests: [rec(600)], since: setup), .waiting)
+        // Since setup, and answered: connected, by that model.
+        expectEqual(tool.check(requests: [rec(1), rec(600)], since: setup), .connected(rec(1)))
+        // Since setup, and refused: failed, with why.
+        let refused = rec(1, status: 503, error: "Splash exited during startup")
+        expectEqual(tool.check(requests: [refused], since: setup), .failed(refused))
+        // The newest decides: a failure, then a success, is connected.
+        expectEqual(tool.check(requests: [rec(0.5), refused], since: setup), .connected(rec(0.5)))
+        // Nothing from this tool, but from an app that does not name itself: pointed out.
+        expectEqual(tool.check(requests: [rec(1, "Python")], since: setup), .unrecognised("Python"))
+        expectEqual(tool.check(requests: [rec(1, "OpenCode")], since: setup), .waiting)   // another known tool: not this one
+    }),
     ("connect: every tool's requests are recognised under the name its Connect tile looks for (UIC-01)", {
         // Each tool's own User-Agent, as it sends it.
         let agents: [ConnectGuide.Tool: String] = [

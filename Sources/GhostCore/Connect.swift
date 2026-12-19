@@ -79,6 +79,33 @@ public enum ConnectGuide {
             }
         }
 
+        /// What "Check it works" shows for this tool.
+        public enum CheckResult: Equatable, Sendable {
+            case waiting
+            case connected(RequestRecord)
+            case failed(RequestRecord)
+            /// Nothing from this tool, but a request from an app that does not say what it is.
+            case unrecognised(String)
+        }
+
+        /// Apps that do not name themselves (the OpenAI SDK's own agent, a plain HTTP library).
+        public static let unnamedSenders: Set<String> = ["Python", "JavaScript", "Other", "Unknown"]
+
+        /// What happened since setup began (`since`): this tool's newest request decides, answered
+        /// (connected, by which model) or refused (failed, with why); a tool the person cancelled
+        /// counts as reaching Ghost State. With nothing from it, a request from an app that does not
+        /// name itself is pointed out, since it may well be this one.
+        public func check(requests: [RequestRecord], since: Date) -> CheckResult {
+            let recent = requests.filter { $0.time >= since }.sorted { $0.time > $1.time }
+            if let mine = recent.first(where: { requestNames.contains($0.tool) }) {
+                return mine.failed ? .failed(mine) : .connected(mine)
+            }
+            if let other = recent.first(where: { Self.unnamedSenders.contains($0.tool) && !requestNames.contains($0.tool) }) {
+                return .unrecognised(other.tool)
+            }
+            return .waiting
+        }
+
         /// False when the app cannot use Ghost State yet, and why.
         public var unsupportedReason: String? {
             switch self {

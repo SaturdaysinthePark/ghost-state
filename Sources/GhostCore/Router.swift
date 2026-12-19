@@ -108,12 +108,28 @@ public actor ModelRouter {
     }
 
     /// The running engine for the request's model, starting it when needed.
+    /// A request the router could not serve is recorded too, with the tool and why, so Connect's
+    /// "Check it works" and Activity can say what went wrong.
     func target(for requested: String, tool: String? = nil, kinds: Set<ModelKind> = [.text]) async throws -> (model: ModelRecord, run: EngineRun) {
         guard let model = await resolve(requested, tool: tool, kinds: kinds) else {
-            throw EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
+            let e = EngineError.unknownModel(requested.isEmpty ? "(none)" : requested)
+            await recordRefused(model: requested, engine: "", tool: tool, status: 404, error: e)
+            throw e
         }
-        let run = try await service.ensureRunning(model, tool: tool ?? "A tool")
-        return (model, run)
+        do {
+            let run = try await service.ensureRunning(model, tool: tool ?? "A tool")
+            return (model, run)
+        } catch {
+            await recordRefused(model: model.name, engine: "", tool: tool, status: 503, error: error)
+            throw error
+        }
+    }
+
+    private func recordRefused(model: String, engine: String, tool: String?, status: Int, error: Error) async {
+        let why = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? ""
+        await service.recordRequest(RequestRecord(time: Date(), model: model, engine: engine, tool: tool ?? "Unknown", api: "",
+                                                  promptTokens: nil, completionTokens: nil, seconds: 0, timeToFirstToken: nil,
+                                                  status: status, error: why))
     }
 
     // MARK: OpenAI pass-through

@@ -320,7 +320,8 @@ final class AppModel {
     }
 
     /// When each model last answered a request through the router.
-    func lastUsed(_ model: ModelRecord) -> Date? { requests.first { $0.model == model.name }?.time }
+    /// When a request to `model` last reached it (one the router refused, as when it would not start, does not count).
+    func lastUsed(_ model: ModelRecord) -> Date? { requests.first { $0.model == model.name && $0.error == nil }?.time }
 
     func refreshHistory() async {
         guard let client else { return }
