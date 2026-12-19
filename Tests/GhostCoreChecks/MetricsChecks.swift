@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import GhostCore
 
 /// A fake engine whose counters the check controls, to drive live speed and idle detection.
@@ -22,6 +23,40 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("history: the database opens while another helper is still writing to it (a helper replacing another)", {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gs-hist-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("history.sqlite")
+        _ = try HistoryStore(path: path)       // the old helper's database, with its tables
+        // The old helper, mid-write: holds the write lock for a moment.
+        var other: OpaquePointer?
+        expect(sqlite3_open(path.path, &other) == SQLITE_OK, "open")
+        // Exclusive locking mode, as during WAL recovery after a helper was killed: nobody else may read.
+        expect(sqlite3_exec(other, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO samples VALUES (0,0,0,0,0,NULL,NULL,NULL)", nil, nil, nil) == SQLITE_OK, "lock")
+        // The old helper exits a moment later (in WAL, exclusive mode lasts until the connection closes).
+        nonisolated(unsafe) let held = other
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { sqlite3_exec(held, "COMMIT", nil, nil, nil); sqlite3_close(held) }
+        var opened: HistoryStore?
+        var failure = ""
+        do { opened = try HistoryStore(path: path) } catch { failure = error.localizedDescription }
+        expect(opened != nil, "the new helper ran without history: \(failure)")
+    }),
+    ("activity: the usage report keeps model and tool names intact through the helper's JSON (ACT-01)", {
+        let t = Date()
+        let names = ["Qwen3.6-35B-A3B-UD-Q4_K_XL", "gemma-4-E4B-it", "plainname"]
+        let records = names.enumerated().map { i, m in
+            RequestRecord(time: t.addingTimeInterval(Double(-60 * (i + 1))), model: m, engine: "llamacpp",
+                          tool: i == 0 ? "Claude Code" : "my_agent", api: "openai", promptTokens: 10, completionTokens: 100 * (i + 1),
+                          seconds: 1, timeToFirstToken: 0.1, status: 200)
+        }
+        let report = UsageReport.make(records, since: t.addingTimeInterval(-24 * 3600), until: t, count: 48, models: nil, tools: nil)
+        let back = try GhostJSON.decoder().decode(UsageReport.self, from: try GhostJSON.encoder().encode(report))
+        let keys = Set(back.buckets.flatMap { $0.tokens.keys })
+        expect(keys == Set(back.models), "bucket keys \(keys.sorted()) do not match the model list \(back.models)")
+        expect(Set(back.tokensByModel.keys) == Set(names), "tokens by model: \(back.tokensByModel.keys.sorted())")
+        expect(Set(back.tokensByTool.keys) == ["Claude Code", "my_agent"], "tokens by tool: \(back.tokensByTool.keys.sorted())")
+    }),
     ("memory: a model's mapped weights count as what is in memory, whatever the engine's own size", {
         // Measured 2026-12-19: llama.cpp with Qwen3-0.6B (a 639 MB file) at 16K had a 1,877 MB
         // footprint (its KV cache and buffers) and 633 MB of the file mapped and in memory; wired

@@ -29,6 +29,8 @@ public struct HistorySample: Codable, Sendable, Hashable {
 
 public enum HistoryError: Error, LocalizedError {
     case sqlite(String)
+    /// Another connection held a lock: worth trying again with a fresh connection.
+    case busy(String)
     public var errorDescription: String? { if case .sqlite(let m) = self { return "History database: \(m)" }; return nil }
 }
 
@@ -41,15 +43,23 @@ public actor HistoryStore {
 
     public init(path: URL, keepDays: Double = 7) throws {
         self.keepDays = keepDays
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(path.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
-            sqlite3_close(handle)
-            throw HistoryError.sqlite(msg)
+        // While one helper replaces another, or after one was killed and its log is being recovered,
+        // the database is briefly locked. A connection that hits that lock during setup can stay stuck,
+        // so each try opens a fresh one. Giving up at once used to leave the helper with no history at
+        // all (no Activity chart, no request list, no memory history) until it restarted.
+        let deadline = Date().addingTimeInterval(15)
+        while true {
+            do {
+                db = try Self.open(path)
+                break
+            } catch HistoryError.busy(let message) {
+                if Date() >= deadline { throw HistoryError.sqlite(message) }
+                usleep(250_000)
+            }
         }
-        db = handle
-        // WAL keeps writes cheap and never blocks readers; a crash loses at most the last sample.
-        for sql in ["PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL",
+    }
+
+    private static let setup: [String] = ["PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL",
                     """
                     CREATE TABLE IF NOT EXISTS samples (
                       t REAL NOT NULL, available INTEGER NOT NULL, swap_used INTEGER NOT NULL,
@@ -68,15 +78,30 @@ public actor HistoryStore {
                       t REAL NOT NULL, model TEXT NOT NULL, engine TEXT NOT NULL, tool TEXT NOT NULL, api TEXT NOT NULL,
                       prompt_tokens INTEGER, completion_tokens INTEGER, seconds REAL NOT NULL, ttft REAL, status INTEGER NOT NULL)
                     """,
-                    "CREATE INDEX IF NOT EXISTS requests_t ON requests(t)"] {
-            guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
+                    "CREATE INDEX IF NOT EXISTS requests_t ON requests(t)"]
+
+    /// Opens the database and makes sure its tables exist. Throws `busy` when another connection holds a lock.
+    private static func open(_ path: URL) throws -> OpaquePointer {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(path.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              let handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
+            sqlite3_close(handle)
+            throw HistoryError.sqlite(msg)
+        }
+        sqlite3_busy_timeout(handle, 2_000)
+        for sql in setup {
+            let rc = sqlite3_exec(handle, sql, nil, nil, nil)
+            guard rc == SQLITE_OK else {
                 let msg = String(cString: sqlite3_errmsg(handle))
                 sqlite3_close(handle)
+                if rc & 0xFF == SQLITE_BUSY || rc & 0xFF == SQLITE_LOCKED { throw HistoryError.busy(msg) }
                 throw HistoryError.sqlite(msg)
             }
         }
         // Added later: why a request was refused. Fails harmlessly when the column is already there.
         sqlite3_exec(handle, "ALTER TABLE requests ADD COLUMN error TEXT", nil, nil, nil)
+        return handle
     }
 
     deinit { sqlite3_close(db) }
