@@ -201,6 +201,16 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("splash: runs only the GGUF architectures it lists (read from its install, else the known list)", {
+        let archs = SplashAdapter.architectures(splash: Files.isFile(atPath: "/opt/homebrew/bin/splash") ? "/opt/homebrew/bin/splash" : nil)
+        expect(archs.contains("qwen4exp") && archs.contains("qwen35moe"), "\(archs.sorted())")
+        expect(!archs.contains("muse-glimmer") && !archs.contains("qwen3"), "Muse-Glimmer and Qwen3 are llama.cpp's")
+    }),
+    ("splash: the draft it can't find is read from its startup error", {
+        let log = "error: cannot prepare /x/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf: cannot resolve incoai/Qwen3.6-35B-A3B-DFlash2: no draft was given"
+        expectEqual(GhostService.missingDraft(in: log), "incoai/Qwen3.6-35B-A3B-DFlash2")
+        expectEqual(GhostService.missingDraft(in: "error: out of memory"), nil)
+    }),
     ("fit: Splash holds at most its budget and reads the rest from disk, so a big model is tight, not too big", {
         var m = fakeModel("Big-Q4_K_M"); m.sizeBytes = 30_000_000_000
         let mem = MemoryInfo(totalBytes: 36_000_000_000, availableBytes: 10_000_000_000, wiredBytes: 0, compressedBytes: 0,

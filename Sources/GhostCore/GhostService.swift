@@ -58,6 +58,9 @@ public enum GhostPaths {
 
     /// Ghost State's own model folder: one-file copies it makes and (later) models it downloads.
     /// Next to ~/.ollama and ~/.lmstudio; $GHOSTSTATE_MODELS overrides it.
+    /// The folder app recipes install under (…/apps/<id>): ~/.ghoststate, a path without spaces.
+    public static var appsRoot: String { NSHomeDirectory() + "/.ghoststate" }
+
     public static var modelsDirectory: String {
         if let override = ProcessInfo.processInfo.environment["GHOSTSTATE_MODELS"], !override.isEmpty {
             return (override as NSString).expandingTildeInPath
@@ -351,11 +354,11 @@ public actor GhostService {
                let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
             if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
             let options = LaunchOptions(contextTokens: cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768)
-            let engines = self.engines
             let job: JobRecord
             do {
-                job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") {
-                    try JSONValue.from(try await engines.start(engineID: engineID, model: model, options: options), ok: true)
+                job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    return try JSONValue.from(try await self.startFetchingDraft(engineID: engineID, model: model, options: options), ok: true)
                 }
             } catch is JobGroupBusy {
                 await jobs.waitForGroup("engine-control")
@@ -875,8 +878,9 @@ public actor GhostService {
                     options.draftModelPath = draft.path
                 }
                 let launch = options
-                job = try await jobs.submit(kind: "start", label: "Start \(model.name) on \(adapter.displayName)", group: "engine-control") {
-                    let outcome = try await engines.start(engineID: engineID, model: model, options: launch)
+                job = try await jobs.submit(kind: "start", label: "Start \(model.name) on \(adapter.displayName)", group: "engine-control") { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    let outcome = try await self.startFetchingDraft(engineID: engineID, model: model, options: launch)
                     return try JSONValue.from(outcome, ok: true)
                 }
             case "stop":
@@ -917,6 +921,39 @@ public actor GhostService {
         } catch {
             return .error(500, error.localizedDescription)
         }
+    }
+
+    /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this
+    /// Mac ("cannot resolve incoai/…-DFlash2"), downloads that draft into Ghost State's models
+    /// folder (about 1 GB) and starts again with it. Splash only looks in the Hugging Face cache.
+    func startFetchingDraft(engineID: String, model: ModelRecord, options: LaunchOptions) async throws -> EngineManager.StartOutcome {
+        do {
+            return try await engines.start(engineID: engineID, model: model, options: options)
+        } catch EngineError.exitedDuringStartup(let engine, let code, let log) where engineID == "splash" && options.draftModelPath == nil {
+            guard let repo = Self.missingDraft(in: log), Self.validRepo(repo) else {
+                throw EngineError.exitedDuringStartup(engine: engine, code: code, log: log)
+            }
+            let dest = Hub.destination(repo: repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+            if !Files.isFile(atPath: dest + "/config.json") {
+                let files = try await Hub.files(repo: repo, base: hubBase).filter { f in
+                    !f.path.contains("/") && (f.path == "config.json" || f.path.hasSuffix(".safetensors") || f.path.hasSuffix(".json"))
+                }
+                guard files.contains(where: { $0.path.hasSuffix(".safetensors") }) else {
+                    throw EngineError.requestFailed("Splash needs the draft \(repo), and it has no weights to download.")
+                }
+                _ = try await Hub.download(repo: repo, files: files, to: dest, base: hubBase)
+                _ = await modelList(refresh: true)
+            }
+            var retry = options
+            retry.draftModelPath = dest
+            return try await engines.start(engineID: engineID, model: model, options: retry)
+        }
+    }
+
+    /// The draft repository Splash says it could not find, from its startup log.
+    public static func missingDraft(in log: String) -> String? {
+        guard let r = log.range(of: #"cannot resolve ([A-Za-z0-9._-]+/[A-Za-z0-9._-]+-DFlash2?)"#, options: .regularExpression) else { return nil }
+        return String(log[r].dropFirst("cannot resolve ".count))
     }
 
     /// Waits while another model (one that would be stopped) is answering requests.

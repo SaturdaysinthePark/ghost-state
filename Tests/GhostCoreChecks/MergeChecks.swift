@@ -2,7 +2,7 @@ import Foundation
 import GhostCore
 
 /// Writes a small but complete GGUF file: metadata, tensor infos and aligned tensor data.
-func writeTensorGGUF(_ path: String, arch: String = "qwen4", strings: [(String, String)] = [], counts: [(String, UInt32)] = [],
+func writeTensorGGUF(_ path: String, arch: String = "qwen4exp", strings: [(String, String)] = [], counts: [(String, UInt32)] = [],
                      vocab: Int = 0, tensors: [(String, Data)], alignment: Int = 32) {
     var kv = GGUFWriter(kvCount: 0); kv.data = Data()
     var n = 0
@@ -61,7 +61,7 @@ func makeMergeChecks() -> [Check] { [
         expectEqual(tensors["blk.0.w"], a); expectEqual(tensors["blk.1.w"], b); expectEqual(tensors["per_layer_token_embd"], c)
         // The model's metadata is kept, the part's is not.
         let kv = GGUFHeader.read(path: out)
-        expectEqual(kv?["general.architecture"]?.stringValue, "qwen4")
+        expectEqual(kv?["general.architecture"]?.stringValue, "qwen4exp")
         expectEqual(kv?["general.name"]?.stringValue, "M")
         expectEqual(kv?["tokenizer.ggml.tokens"], .array(count: 300))
         expect(!FileManager.default.fileExists(atPath: out + ".partial"), "no temp file left")

@@ -61,7 +61,15 @@ public enum Companions {
     /// Drafts that can speed up `target`: same family, same vocabulary, far smaller.
     /// DFlash / EAGLE drafts are trained for one model size, so their size label must match too.
     public static func drafts(for target: ModelRecord, in all: [ModelRecord]) -> [ModelRecord] {
-        guard target.kind == .text, let vocab = target.vocabSize else { return [] }
+        guard target.kind == .text else { return [] }
+        // A draft shipped beside the model ("dflash-<model>.gguf" in the same repository) is its own.
+        let dir = (target.path as NSString).deletingLastPathComponent
+        let base = Registry.stripExtension((target.path as NSString).lastPathComponent).lowercased()
+        let bundled = all.filter { d in
+            d.kind == .draft && d.id != target.id && (d.path as NSString).deletingLastPathComponent == dir
+                && Self.draftStem(Registry.stripExtension((d.path as NSString).lastPathComponent).lowercased()) == base
+        }
+        guard let vocab = target.vocabSize else { return bundled }
         let family = familyToken(target.group)
         let targetSize = ModelInspector.parameterLabel(in: target.name)
         return all.filter { d in
@@ -74,6 +82,13 @@ public enum Companions {
             return true
         }
         .sorted { $0.sizeBytes < $1.sizeBytes }
+        .reduce(into: bundled) { acc, d in if !acc.contains(where: { $0.id == d.id }) { acc.append(d) } }
+    }
+
+    /// "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K" → "muse-glimmer-1.5-30b-int4-q4_k".
+    static func draftStem(_ name: String) -> String {
+        for p in ["dflash-", "dflash2-", "eagle3-", "eagle-", "draft-"] where name.hasPrefix(p) { return String(name.dropFirst(p.count)) }
+        return name
     }
 
     /// "qwen4-35b-a3b-fable" → "qwen4"; "llama-3.1-8b" → "llama-3.1".

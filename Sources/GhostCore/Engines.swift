@@ -319,7 +319,13 @@ public struct LlamaCppAdapter: EngineAdapter {
             args += ["--ple", engram, "-ot", "per_layer_token_embd=CPU"]
         }
         if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
-        if let draft = options.draftModelPath { args += ["-md", draft, "-ngld", "999"] }
+        if let draft = options.draftModelPath {
+            args += ["-md", draft, "-ngld", "999"]
+            // DFlash and EAGLE drafts predict several tokens at once: llama.cpp is told which kind.
+            let name = (draft as NSString).lastPathComponent.lowercased()
+            if name.contains("dflash") { args += ["--spec-type", "draft-dflash", "--spec-draft-n-max", "15"] }
+            else if name.contains("eagle") { args += ["--spec-type", "draft-eagle3"] }
+        }
         args += options.extraArguments
         return LaunchSpec(executable: detect().executablePath ?? "llama-server", arguments: args)
     }
@@ -368,6 +374,10 @@ public struct SplashAdapter: EngineAdapter {
         if !model.parts.isEmpty {
             return .incompatible("This model is split into \(model.parts.count + 1) files, which Splash cannot load. Make a Splash copy (one joined file) first.")
         }
+        // GGUF: only the architectures Splash itself lists (it refuses the rest at start).
+        if model.format == .gguf, !model.architecture.isEmpty, !Self.architectures(splash: detect().executablePath).contains(model.architecture) {
+            return .incompatible("Splash doesn't run the \(model.architecture) architecture (it runs Qwen3.5 and later, Qwen4, Flint and Inkling); use llama.cpp.")
+        }
         // Splash runs a few families as MLX folders (Qwen3.5 and later, Qwen4, Flint, Inkling), whose
         // config nests a "text_config"; other MLX folders are the MLX engine's.
         if model.format == .safetensors, Files.isDirectory(atPath: model.path),
@@ -382,6 +392,31 @@ public struct SplashAdapter: EngineAdapter {
         // Splash wants a valid Hugging Face id, "owner/name": a name with its own slash
         // (mlx-community/Qwen3-0.6B-4bit) is folded in with "-" (ids may not contain "--").
         "local/" + model.name.lowercased().replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "/", with: "-")
+    }
+
+    /// The GGUF architectures Splash runs, read from its own install (its `ARCHITECTURES` table), so a
+    /// Splash update that adds a family is picked up; today's list when that can't be read.
+    static let knownArchitectures: Set<String> = ["qwen35", "qwen35moe", "qwen4exp", "flint", "inkling2", "inkling2_loop", "inkling2_loop_text"]
+    private static let architectureCache = LockedBox<[String: Set<String>]>([:])
+
+    public static func architectures(splash executable: String?) -> Set<String> {
+        guard let exe = executable else { return knownArchitectures }
+        let real = Files.realPath(exe)
+        if let cached = architectureCache.get()[real] { return cached }
+        // <prefix>/bin/splash → <prefix>/libexec/install/gguf.py (Homebrew's layout).
+        let file = ((real as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent + "/libexec/install/gguf.py"
+        var found = Set<String>()
+        if let text = try? String(contentsOfFile: file, encoding: .utf8), let start = text.range(of: "\nARCHITECTURES = {") {
+            for line in text[start.upperBound...].split(separator: "\n", omittingEmptySubsequences: false) {
+                if line.hasPrefix("}") { break }
+                if let r = line.range(of: #"^    "([A-Za-z0-9_.-]+)":"#, options: .regularExpression) {
+                    found.insert(String(line[r].dropFirst(5).dropLast(2)))
+                }
+            }
+        }
+        let result = found.isEmpty ? knownArchitectures : found
+        architectureCache.update { $0[real] = result }
+        return result
     }
 
     /// Splash takes DFlash2 drafts as a local folder of BF16 weights.

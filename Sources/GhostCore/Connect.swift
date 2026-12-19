@@ -199,19 +199,19 @@ public enum ConnectGuide {
                 goose session
                 """)
         case .codex:
-            // A profile, so plain `codex` keeps its normal setup; only `codex --profile ghoststate` is local.
+            // A profile in its own file (Codex 0.134 and later), so plain `codex` and its config.toml are
+            // untouched; only `codex --profile ghoststate` is local.
             return Snippet(
-                instructions: "Add this to ~/.codex/config.toml, then run codex --profile ghoststate. Your normal codex is unchanged: only that profile uses Ghost State.",
+                instructions: "Save this as ~/.codex/ghoststate.config.toml, then run codex --profile ghoststate. Your normal codex and its config.toml are unchanged.",
                 text: """
+                model_provider = "ghoststate"
+                model = "\(model)"
+
                 [model_providers.ghoststate]
                 name = "Ghost State"
                 base_url = "\(base)/v1"
                 wire_api = "responses"
-
-                [profiles.ghoststate]
-                model_provider = "ghoststate"
-                model = "\(model)"
-                """, file: "config.toml")
+                """, file: "ghoststate.config.toml")
         case .xcode:
             return Snippet(
                 instructions: "In Xcode: Settings › Intelligence › Add a Chat Provider › Locally Hosted. Enter the port below and click Add, then choose \(model) from the coding assistant's model menu.",

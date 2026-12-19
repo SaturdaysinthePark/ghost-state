@@ -64,7 +64,9 @@ public struct AppRecipe: Codable, Sendable, Hashable, Identifiable {
     public var engineID: String { "app-" + id }
 
     /// Where the code is installed.
-    public func directory(root: String = GhostPaths.defaultStateDirectory.path) -> String { root + "/apps/" + id }
+    /// Where its code and environment live: ~/.ghoststate/apps/<id>. Not under "Application Support":
+    /// build tools (pytorch3d's) split paths with a space in them.
+    public func directory(root: String = GhostPaths.appsRoot) -> String { root + "/apps/" + id }
     /// Where the checkpoints are downloaded (with the other models, under the repository's name).
     public func checkpointDirectory(models: String = GhostPaths.modelsDirectory) -> String { models + "/" + huggingFace }
 
@@ -112,8 +114,9 @@ public enum AppRecipes {
     public static let flito = AppRecipe(
         id: "flito", name: "FLiTo", summary: "Turns one photo into a 3D object (Apple research)", kind: .threeD,
         source: .init(git: "https://github.com/apple-aiml-research/ml-flito.git", ref: nil, submodules: true),
-        setup: [["bash", "env/setup_mac.sh"]],
-        start: ["{tool:pixi}", "run", "python", "demos/flito/fastapi_flito_demo.py", "--port", "{port}", "--checkpoint_url", "{checkpoint}"],
+        // The `infer` environment: the demo only (the default one adds training and development tools).
+        setup: [["env", "PIXI_ENV=infer", "bash", "env/setup_mac.sh"]],
+        start: ["{tool:pixi}", "run", "-e", "infer", "python", "demos/flito/fastapi_flito_demo.py", "--port", "{port}", "--checkpoint_url", "{checkpoint}"],
         healthPath: "/", startupTimeout: 1200,
         tools: ["pixi": ["~/.pixi/bin/pixi", "pixi"]],
         license: .init(name: "Apple Machine Learning Research Model licence (research use only)",
@@ -163,7 +166,7 @@ public struct AppRecipeAdapter: EngineAdapter {
     let root: String
     let models: String
 
-    public init(recipe: AppRecipe, root: String = GhostPaths.defaultStateDirectory.path, models: String = GhostPaths.modelsDirectory) {
+    public init(recipe: AppRecipe, root: String = GhostPaths.appsRoot, models: String = GhostPaths.modelsDirectory) {
         self.recipe = recipe; self.root = root; self.models = models
     }
 
