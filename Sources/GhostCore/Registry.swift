@@ -35,6 +35,8 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     public var contextMemory: ContextMemory?
     /// Part of `sizeBytes` that is read sparsely (per-layer embedding tables) and mostly stays on disk.
     public var sparseBytes: Int64?
+    /// GGUF tensor types that no standard engine reads (a fork's own quantization); empty for ordinary files.
+    public var customTensorTypes: [Int] = []
     /// The other files of a model split into numbered shards (the first shard is `path`).
     public var parts: [String]
     public var companions: ModelCompanions
@@ -61,7 +63,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, path, sizeBytes, format, quant, source, sourceKind, engines, notes
         case kind, architecture, contextLength, parameters, group, vocabSize, parts, companions
-        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes
+        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes, customTensorTypes
     }
 
     /// Fields added after 0.1 decode with defaults, so older helpers still talk to newer apps.
@@ -86,9 +88,15 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
         joinedCopyPath = try c.decodeIfPresent(String.self, forKey: .joinedCopyPath)
         contextMemory = try c.decodeIfPresent(ContextMemory.self, forKey: .contextMemory)
         sparseBytes = try c.decodeIfPresent(Int64.self, forKey: .sparseBytes)
+        customTensorTypes = try c.decodeIfPresent([Int].self, forKey: .customTensorTypes) ?? []
     }
 
     public var sizeGB: Double { Double(sizeBytes) / 1e9 }
+
+    /// Why no engine can read this file, when it uses a quantization only a fork knows.
+    public var customQuantReason: String? {
+        format == .gguf ? GGUFHeader.customQuantReason(customTensorTypes) : nil
+    }
 }
 
 /// Files that belong with a model and that engines can use alongside it.
@@ -190,6 +198,7 @@ public enum Registry {
                 parameters: meta.parameters, vocabSize: meta.vocabSize, parts: parts)
             record.contextMemory = meta.contextMemory
             record.sparseBytes = meta.sparseBytes
+            record.customTensorTypes = meta.customTensorTypes
             if let o = overrides[path] {
                 if let s = o.source { record.source = s }
                 if let n = o.notes { record.notes = n }

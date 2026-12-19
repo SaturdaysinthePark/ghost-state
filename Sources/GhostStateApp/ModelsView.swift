@@ -29,6 +29,7 @@ struct ModelsView: View {
             list
             if showInspector {
                 Rectangle().fill(Spectral.hairline).frame(width: 1)
+                    .ignoresSafeArea(.container, edges: .top)   // runs to the window's top edge, not stopping under the clear toolbar
                 Group {
                     if let id = selection, let m = app.models.first(where: { $0.id == id }) {
                         ModelInspector(model: m, onTrash: { pendingTrash = m })
@@ -160,6 +161,9 @@ struct ModelsView: View {
                 .help(m.path)
             }
             .width(min: 200, ideal: 300)
+            // A table cell is built apart from the rest of the window: hand it the model explicitly.
+            TableColumn("") { m in FavoriteStar(model: m).environment(app) }
+                .width(28)
             TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
                 .width(min: 90, ideal: 110)
             TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
@@ -188,7 +192,7 @@ struct ModelsView: View {
         .contextMenu(forSelectionType: ModelRecord.ID.self) { ids in
             if let id = ids.first, let m = app.models.first(where: { $0.id == id }) {
                 ForEach(m.engines, id: \.self) { e in
-                    Button("Start on \(app.engineName(e))") { app.requestStart(m, on: e) }.disabled(app.isBusy)
+                    Button("Start on \(app.engineName(e))") { app.requestStart(m, on: e) }.disabled(app.isEngineBusy)
                 }
                 if !m.engines.isEmpty { Divider() }
                 Button("Show in Finder") { app.reveal(m.path) }
@@ -202,7 +206,7 @@ struct ModelsView: View {
                 Button("Move to Trash…", role: .destructive) { pendingTrash = m }.disabled(app.isRunning(m))
             }
         } primaryAction: { ids in
-            if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = app.preferredEngine(m), !app.isBusy {
+            if let id = ids.first, let m = app.models.first(where: { $0.id == id }), let e = app.preferredEngine(m), !app.isEngineBusy {
                 app.requestStart(m, on: e)
             }
         }
@@ -258,7 +262,11 @@ struct ModelInspector: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             KindBadge(kind: model.kind)
-            Text(model.shortName).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(model.shortName).font(.title3.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if model.kind == .text { FavoriteStar(model: model) }
+            }
             if let owner = model.owner { Text("by \(owner)").font(.callout).foregroundStyle(Spectral.inkSecondary) }
             FlowRow(spacing: 6) {
                 ForEach([model.parameters, model.quant, model.sizeLabel].filter { !$0.isEmpty }, id: \.self) { t in
@@ -367,7 +375,7 @@ struct ModelInspector: View {
         case .component: return "This file is used alongside a model, not on its own."
         case .threeD: return "Install its app on the Engines screen to run it."
         case .unknown: return Compatibility.unrecognised
-        default: return "No installed engine can run this model."
+        default: return model.customQuantReason ?? "No installed engine can run this model."
         }
     }
 
@@ -387,7 +395,7 @@ struct ModelInspector: View {
                 Button { app.start(model, on: "apple") } label: {
                     Label("Start", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.isBusy)
+                .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.isEngineBusy)
             }
         }
         .spectralCard(padding: 14, radius: Spectral.Radius.inner)
@@ -458,7 +466,7 @@ struct ModelInspector: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(app.isBusy || engineID.isEmpty)
+                .disabled(app.isEngineBusy || engineID.isEmpty)
                 if let other = app.runningEngine, other.run?.modelID != model.id {
                     Text("Stops \(other.run?.modelName ?? other.name) first.").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
@@ -532,7 +540,7 @@ struct ModelInspector: View {
             Text(text).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button("Restart with \(Fmt.tokens(target))…") { restartTo = target }
-                .controlSize(.small).disabled(app.isBusy)
+                .controlSize(.small).disabled(app.isEngineBusy)
         }
     }
 
@@ -833,7 +841,7 @@ extension ModelRecord {
         case .component: return "Part of another"
         case .speech, .voice: return format == .safetensors ? "Needs MLX Audio" : "Format not supported"
         case .unknown: return "Not recognised"
-        default: return "No engine"
+        default: return customQuantReason != nil ? "Custom quantization" : "No engine"
         }
     }
 }

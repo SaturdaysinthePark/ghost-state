@@ -354,6 +354,7 @@ public struct LlamaCppAdapter: EngineAdapter {
         if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
         if model.sourceKind == .ollama { return .incompatible("This model lives in Ollama’s store; run it with Ollama.") }
         guard model.format == .gguf else { return .incompatible("llama.cpp runs GGUF files; this model is \(model.format.rawValue).") }
+        if let why = model.customQuantReason { return .incompatible(why) }
         if model.path.hasSuffix(".gguf_file") || model.name.localizedCaseInsensitiveContains("engram") {
             return .incompatible("This file is an engram table used alongside a model, not a model on its own.")
         }
@@ -451,6 +452,7 @@ public struct SplashAdapter: EngineAdapter {
         guard model.format == .gguf || model.format == .safetensors else {
             return .incompatible("Splash runs GGUF or MLX models; this model is \(model.format.rawValue).")
         }
+        if let why = model.customQuantReason { return .incompatible(why) }
         if model.path.hasSuffix(".gguf_file") || model.name.localizedCaseInsensitiveContains("engram") {
             return .incompatible("This file is an engram table, not a model on its own.")
         }

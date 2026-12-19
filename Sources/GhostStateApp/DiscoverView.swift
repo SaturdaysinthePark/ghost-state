@@ -689,8 +689,13 @@ struct ModelCard: View {
             }
             QualitySlider(stops: choices.map(\.variant.label),
                           selection: $index, recommended: recommended,
-                          tint: { i in color(choices[i].fit.verdict) })
-            FitLine(fit: ch.fit)
+                          tint: { i in choices[i].unsupported != nil ? Spectral.danger : color(choices[i].fit.verdict) })
+            if let why = ch.unsupported {
+                Label(why, systemImage: "xmark.octagon.fill")
+                    .font(.callout).foregroundStyle(Spectral.danger).fixedSize(horizontal: false, vertical: true)
+            } else {
+                FitLine(fit: ch.fit)
+            }
             if !ch.downloaded, let drive = app.downloadDrive {
                 DriveCapacity(volume: drive, adding: ch.variant.totalBytes, compact: false)
                     .padding(12)
@@ -708,6 +713,10 @@ struct ModelCard: View {
     @ViewBuilder private func action(for ch: HubChoice) -> some View {
         if ch.downloaded {
             Label("Downloaded", systemImage: "checkmark.circle.fill").foregroundStyle(Spectral.ok)
+        } else if ch.unsupported != nil {
+            Button { } label: { Text("Won't Run Here").frame(minWidth: 90) }
+                .buttonStyle(.bordered).disabled(true)
+                .help("Checked before downloading: no engine on this Mac can read this file.")
         } else if let job = app.runningJobs.first(where: { $0.kind == "download" && $0.label == "Download \(ch.variant.name)" }) {
             HStack {
                 if job.waiting == true { Text("Queued").foregroundStyle(.secondary) } else { ProgressView(value: job.progress ?? 0).frame(width: 140) }
@@ -730,8 +739,10 @@ struct ModelCard: View {
             ForEach(Array(choices.enumerated()), id: \.element.variant.name) { i, ch in
                 Button { withAnimation(Spectral.quick) { index = i } } label: {
                     HStack(spacing: 10) {
-                        Circle().fill(color(ch.fit.verdict)).frame(width: 7, height: 7)
+                        Circle().fill(ch.unsupported != nil ? Spectral.danger : color(ch.fit.verdict)).frame(width: 7, height: 7)
                         Text(ch.variant.name).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(ch.unsupported != nil ? Color.secondary : Color.primary)
+                        if ch.unsupported != nil { Text("Won't run").font(.caption).foregroundStyle(Spectral.danger) }
                         if i == recommended { Text("Recommended").font(.caption).foregroundStyle(Spectral.mint) }
                         Spacer()
                         if ch.downloaded { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok) }

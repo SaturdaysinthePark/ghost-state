@@ -124,7 +124,11 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var variant: HubVariant
     public var fit: FitEstimate
     public var downloaded: Bool
-    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool) { self.variant = variant; self.fit = fit; self.downloaded = downloaded }
+    /// Why no engine here can run this download (read from the file's own header before downloading), or nil.
+    public var unsupported: String?
+    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil) {
+        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported
+    }
 
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
     /// this second, so the yardstick is the Mac: green when it fits now, amber when it fits once
@@ -775,10 +779,32 @@ public actor GhostService {
         let mem = SystemStats.memory()
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let dest = Hub.destination(repo: repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
-        return Hub.variants(from: files, repo: repo).map { v in
+        let variants = Hub.variants(from: files, repo: repo)
+        // Read each GGUF choice's header (a few MB each, all at once) to learn whether anything can run it.
+        let token = Hub.storedToken()
+        var reasons: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            for v in variants where v.format != "mlx" {
+                // Every shard has its own header, and a custom type can sit in any of them.
+                let ggufs = v.files.filter { $0.path.lowercased().hasSuffix(".gguf") && !($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
+                guard !ggufs.isEmpty else { continue }
+                group.addTask {
+                    var all = Set<Int>()
+                    for (i, file) in ggufs.prefix(12).enumerated() {
+                        // The first file carries the tokenizer (a few MB more); the rest are tensor lists only.
+                        guard let types = await Hub.probeTensorTypes(repo: repo, file: file, base: self.hubBase, token: token,
+                                                                      bytes: i == 0 ? 24 << 20 : 6 << 20) else { continue }
+                        all.formUnion(types)
+                    }
+                    return (v.name, GGUFHeader.customQuantReason(all.sorted()))
+                }
+            }
+            for await (name, reason) in group { if let reason { reasons[name] = reason } }
+        }
+        return variants.map { v in
             let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
-            return HubChoice(variant: v, fit: fit, downloaded: have)
+            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: reasons[v.name])
         }
     }
 
@@ -853,6 +879,7 @@ public actor GhostService {
             let choices: [HubChoice]
             do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
             guard let choice = choices.first(where: { $0.variant.name == variant }) else { return .error(404, "No \(variant) in \(b.repo)") }
+            if let why = choice.unsupported { return .error(409, "\(variant) won't run here. \(why)") }
             files = choice.variant.files; title = choice.variant.name; chosen = choice.variant
         } else {
             let wanted = Set(b.files ?? [])

@@ -54,6 +54,25 @@ func fakeTrash() -> (dir: String, mover: @Sendable (URL) throws -> URL?) {
 }
 
 func makeLibraryChecks() -> [Check] { [
+    ("gguf: tensor types no standard engine reads are found, ordinary ones are not", {
+        func file(_ name: String, types: [UInt32]) -> String {
+            let dir = tempDir()
+            let path = dir + "/" + name
+            writeGGUF(path)
+            var data = FileManager.default.contents(atPath: path)!
+            data.removeLast(64)
+            var count = UInt64(types.count).littleEndian
+            data.replaceSubrange(8..<16, with: withUnsafeBytes(of: &count) { Data($0) })
+            var w = GGUFWriter(kvCount: 0); w.data = Data()
+            for (i, t) in types.enumerated() { w.str("blk.\(i).weight"); w.u32(2); w.u64(32); w.u64(8); w.u32(t); w.u64(UInt64(i) * 64) }
+            FileManager.default.createFile(atPath: path, contents: data + w.data + Data(repeating: 0, count: 64))
+            return path
+        }
+        expectEqual(GGUFHeader.customTensorTypes(path: file("ok.gguf", types: [0, 1, 12, 30, 39])), [])
+        expectEqual(GGUFHeader.customTensorTypes(path: file("odd.gguf", types: [12, 146, 146, 200])), [146, 200])
+        expectEqual(GGUFHeader.customTensorTypes(path: tempDir() + "/missing.gguf"), nil)
+        expectEqual(GGUFHeader.customTensorTypes(path: { let p = file("cut.gguf", types: [146, 146]); let d = FileManager.default.contents(atPath: p)!; FileManager.default.createFile(atPath: p, contents: d.prefix(d.count - 90)); return p }()), nil)
+    }),
     ("gguf: header keys are read; big arrays are skipped; negative ints survive", {
         let dir = tempDir()
         writeGGUF(dir + "/m.gguf", arch: "qwen4moe") { w in w.kvString("general.size_label", "35B-A3B"); return 1 }

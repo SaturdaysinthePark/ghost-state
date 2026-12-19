@@ -51,6 +51,8 @@ public struct ModelMetadata: Sendable, Hashable {
     /// Bytes of tensors that are read a few rows at a time (per-layer embedding tables), so most
     /// of them never needs to be in memory.
     public var sparseBytes: Int64?
+    /// Tensor types in a GGUF file that no standard GGUF reader knows (made by a fork's own quantizer).
+    public var customTensorTypes: [Int] = []
     public init() {}
 }
 
@@ -156,6 +158,7 @@ public enum ModelInspector {
             let sparse = GGUFMerge.slots(layout).filter { $0.info.name.hasPrefix("per_layer_token_embd") }.reduce(Int64(0)) { $0 + Int64($1.length) }
             if sparse > 0 { meta.sparseBytes = sparse }
         }
+        meta.customTensorTypes = GGUFHeader.customTensorTypes(path: path) ?? []
         let type = kv["general.type"]?.stringValue ?? ""
         switch true {
         case type == "mmproj" || arch == "clip": meta.kind = .component
@@ -232,6 +235,39 @@ public enum GGUFHeader {
             out[key] = value
         }
         return out
+    }
+
+    /// The highest tensor type current llama.cpp accepts (it reports "should be in [0, 144)").
+    /// A file with a type above this was written by a fork's own quantizer, and standard engines refuse it.
+    public static let highestStandardTensorType: UInt32 = 143
+
+    /// Tensor types in the file that no standard engine reads, sorted (empty for an ordinary file).
+    /// Nil when the header could not be read to its end (not GGUF, damaged, or cut short).
+    public static func customTensorTypes(path: String, limit: Int = 64 << 20) -> [Int]? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        var r = Reader(handle: handle, limit: limit)
+        guard let magic = r.bytes(4), magic == Array("GGUF".utf8),
+              let version = r.u32(), (2...3).contains(version),
+              let tensorCount = r.u64(), let kvCount = r.u64(), kvCount < 100_000, tensorCount < 1_000_000 else { return nil }
+        for _ in 0..<kvCount {
+            guard r.string() != nil, let type = r.u32(), r.value(type: type) != nil else { return nil }
+        }
+        var found = Set<Int>()
+        for _ in 0..<tensorCount {
+            guard r.string() != nil, let dims = r.u32(), dims <= 8 else { return nil }
+            for _ in 0..<dims { guard r.u64() != nil else { return nil } }
+            guard let type = r.u32(), r.u64() != nil else { return nil }
+            if type > highestStandardTensorType { found.insert(Int(type)) }
+        }
+        return Array(found).sorted()
+    }
+
+    /// The plain-words reason a file with these tensor types will not run, or nil for none.
+    public static func customQuantReason(_ types: [Int]) -> String? {
+        guard !types.isEmpty else { return nil }
+        let list = types.map(String.init).joined(separator: ", ")
+        return "Custom quantization (tensor type \(list)): Splash and llama.cpp can't read it. It needs the fork it was made with, or a copy re-quantized to a standard type such as Q4_K_M."
     }
 
     struct Reader {

@@ -28,22 +28,37 @@ struct HeaderQuickStart: View {
                 .overlay(Capsule().strokeBorder(Spectral.hairline))
             } else {
                 Menu {
-                    let models = app.textModels.sorted { $0.sizeBytes < $1.sizeBytes }
-                    ForEach(models) { m in
-                        Button { if let engine = app.preferredEngine(m) { app.requestStart(m, on: engine) } } label: {
-                            Label("\(m.name) · \(Fmt.disk(m.sizeBytes))", systemImage: fitSymbol(m))
-                        }
+                    let favorites = app.favoriteModels
+                    let recents = app.recentModels()
+                    if !favorites.isEmpty {
+                        Section("Favorites") { ForEach(favorites) { startItem($0) } }
+                    }
+                    if !recents.isEmpty {
+                        Section("Recent") { ForEach(recents) { startItem($0) } }
+                    }
+                    let models = app.textModels
+                    if favorites.isEmpty && recents.isEmpty {
+                        // Nothing starred or started yet: show a few of the smallest, which fit most easily.
+                        Section("Models") { ForEach(models.sorted { $0.sizeBytes < $1.sizeBytes }.prefix(5)) { startItem($0) } }
                     }
                     if models.isEmpty { Text("No runnable models yet") }
                     Divider()
+                    if !models.isEmpty { Button("All Models…") { app.linkScreen = .models } }
                     Button("Find a Model…") { app.linkScreen = .discover }
                 } label: {
                     Label("Start a Model", systemImage: "play.fill").labelStyle(.titleAndIcon)
                 }
                 .help("Start a model. A tick means it fits in memory now; a triangle, that it would squeeze other apps.")
             }
+            HeaderActivity()
             Button { app.showPalette = true } label: { Image(systemName: "magnifyingglass") }
                 .help("Start, stop or find anything (⌘K)")
+        }
+    }
+
+    @ViewBuilder private func startItem(_ m: ModelRecord) -> some View {
+        Button { if let engine = app.preferredEngine(m) { app.requestStart(m, on: engine) } } label: {
+            Label("\(m.name) · \(Fmt.disk(m.sizeBytes))", systemImage: fitSymbol(m))
         }
     }
 

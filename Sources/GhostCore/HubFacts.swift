@@ -124,7 +124,7 @@ extension Hub {
     /// failing that, the same among those that fit once other apps are closed. Never one too big.
     public static func recommended(_ choices: [HubChoice]) -> String? {
         for verdict in [FitEstimate.Verdict.fits, .tight] {
-            let ok = choices.filter { $0.fit.verdict == verdict }
+            let ok = choices.filter { $0.fit.verdict == verdict && $0.unsupported == nil }
             if let q4 = ok.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
             // Avoid the full-precision copies when a quantized one fits.
             let quantized = ok.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }

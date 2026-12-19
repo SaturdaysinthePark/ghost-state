@@ -294,8 +294,10 @@ struct QuickStartCard: View {
                 Text(app.loadingModels ? "Looking for models…" : "No runnable language models found. Add a folder in Settings.")
                     .foregroundStyle(.secondary)
             }
-            ForEach(app.textModels.prefix(6)) { m in
+            let ordered = app.quickStartModels
+            ForEach(ordered.prefix(6)) { m in
                 HStack {
+                    FavoriteStar(model: m)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.name).lineLimit(1)
                         Text([m.parameters, m.quant, Fmt.disk(m.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -306,8 +308,29 @@ struct QuickStartCard: View {
                 }
                 .padding(.vertical, 2)
             }
+            if ordered.count > 6 {
+                Button("Show all \(ordered.count) models") { app.linkScreen = .models }
+                    .buttonStyle(.link).font(.callout)
+            }
         }
         .glassCard()
+    }
+}
+
+/// A star that marks a model as a favorite: favorites lead the quick-start lists.
+struct FavoriteStar: View {
+    @Environment(AppModel.self) private var app
+    let model: ModelRecord
+    var body: some View {
+        let on = app.isFavorite(model)
+        Button { app.toggleFavorite(model) } label: {
+            Image(systemName: on ? "star.fill" : "star")
+                .foregroundStyle(on ? Color.yellow : Spectral.inkTertiary)
+                .frame(width: 20, height: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(on ? "Remove from favorites" : "Add to favorites: favorites come first when you start a model")
+        .accessibilityLabel(on ? "Remove \(model.name) from favorites" : "Add \(model.name) to favorites")
     }
 }
 
@@ -324,7 +347,7 @@ struct StartButton: View {
             IconAction("Start \(model.name) on \(app.engineName(first))\(others)", systemImage: "play.fill", tint: Spectral.mint, size: size) {
                 if app.requestStart(model, on: first) { openWindow(id: "main") }
             }
-            .disabled(app.isBusy)
+            .disabled(app.isEngineBusy)
             .contextMenu {
                 ForEach(model.engines, id: \.self) { e in
                     Button("Start on \(app.engineName(e))") { if app.requestStart(model, on: e) { openWindow(id: "main") } }

@@ -226,6 +226,9 @@ final class AppModel {
     }
     var runningJobs: [JobRecord] { state?.jobs.filter { $0.status == .running } ?? [] }
     var isBusy: Bool { !runningJobs.isEmpty }
+    /// True while a model is starting or stopping: the only jobs that conflict with starting another.
+    /// A download, install or benchmark running in the background does not.
+    var isEngineBusy: Bool { runningJobs.contains { ["start", "stop", "idle-stop"].contains($0.kind) } }
     func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }
     func isRunning(_ model: ModelRecord) -> Bool { engines.contains { $0.run?.modelID == model.id } }
     /// The engine a model starts on unless one is picked (the same rule the router uses).
@@ -237,6 +240,40 @@ final class AppModel {
         benchmarks.last { $0.engineID == engineID && $0.modelID == modelID }
     }
     var textModels: [ModelRecord] { models.filter { $0.kind == .text && !$0.engines.isEmpty } }
+
+    /// Models the person starred. Kept across launches.
+    var favoriteIDs: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "favoriteModels") ?? []) {
+        didSet { UserDefaults.standard.set(Array(favoriteIDs).sorted(), forKey: "favoriteModels") }
+    }
+    func isFavorite(_ model: ModelRecord) -> Bool { favoriteIDs.contains(model.id) }
+    func toggleFavorite(_ model: ModelRecord) {
+        if favoriteIDs.contains(model.id) { favoriteIDs.remove(model.id) } else { favoriteIDs.insert(model.id) }
+    }
+    /// When each runnable text model last started successfully.
+    private var lastStarts: [String: Date] {
+        var out: [String: Date] = [:]
+        for j in activity where j.kind == "start" && j.status == .done {
+            for m in textModels where j.label.hasPrefix("Start \(m.name) ") {
+                out[m.id] = max(out[m.id] ?? .distantPast, j.started)
+            }
+        }
+        return out
+    }
+    /// Starred models, smallest first.
+    var favoriteModels: [ModelRecord] { textModels.filter(isFavorite).sorted { $0.sizeBytes < $1.sizeBytes } }
+    /// Models started before that are not starred, most recent first.
+    func recentModels(limit: Int = 5) -> [ModelRecord] {
+        let starts = lastStarts
+        return textModels.filter { !isFavorite($0) && starts[$0.id] != nil }
+            .sorted { starts[$0.id]! > starts[$1.id]! }.prefix(limit).map { $0 }
+    }
+    /// Runnable text models in the order a quick-start list shows them: favorites, then the ones
+    /// started most recently, then the rest from smallest to largest.
+    var quickStartModels: [ModelRecord] {
+        let first = favoriteModels + recentModels(limit: .max)
+        let ids = Set(first.map(\.id))
+        return first + textModels.filter { !ids.contains($0.id) }.sorted { $0.sizeBytes < $1.sizeBytes }
+    }
 
     // MARK: actions
 
@@ -559,7 +596,13 @@ final class AppModel {
         }
     }
 
-    func report(_ error: Error) { alert = error.localizedDescription }
+    /// Shows a failure. A request that was cancelled (the person moved on, or a newer search replaced
+    /// it) is not a failure, so it says nothing.
+    func report(_ error: Error) {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled
+            || (error as? HubError) == .cancelled || (error as NSError).code == NSURLErrorCancelled { return }
+        alert = error.localizedDescription
+    }
 
     // MARK: folders and login
 

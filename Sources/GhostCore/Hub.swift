@@ -229,6 +229,37 @@ public enum Hub {
         return data
     }
 
+    private static let probeCache = ProbeCache()
+    private final class ProbeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String: [Int]] = [:]
+        func get(_ k: String) -> [Int]? { lock.lock(); defer { lock.unlock() }; return items[k] }
+        func set(_ k: String, _ v: [Int]) { lock.lock(); defer { lock.unlock() }; items[k] = v }
+    }
+
+    /// Reads the start of a GGUF file on Hugging Face (its header, a few MB, not the model) and
+    /// returns the tensor types no standard engine reads. Nil when it could not be told (offline,
+    /// gated, header longer than the part read): a file is only ever refused on what was seen.
+    public static func probeTensorTypes(repo: String, file: HubFile, base: URL = defaultBase, token: String? = nil,
+                                        bytes: Int = 24 << 20) async -> [Int]? {
+        let key = "\(base.absoluteString)|\(repo)|\(file.path)|\(file.size)"
+        if let hit = probeCache.get(key) { return hit }
+        let escaped = file.path.split(separator: "/").map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
+        guard let url = URL(string: "\(base.absoluteString)/\(repo)/resolve/main/\(escaped)") else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.setValue("GhostState/\(ghostStateVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("bytes=0-\(bytes - 1)", forHTTPHeaderField: "Range")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let status = (resp as? HTTPURLResponse)?.statusCode, status == 200 || status == 206 else { return nil }
+        let tmp = NSTemporaryDirectory() + "ghoststate-probe-\(UUID().uuidString).gguf"
+        guard FileManager.default.createFile(atPath: tmp, contents: data.prefix(bytes)) else { return nil }
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        guard let types = GGUFHeader.customTensorTypes(path: tmp, limit: bytes) else { return nil }
+        probeCache.set(key, types)
+        return types
+    }
+
     /// GGUF model repositories matching `query`, most downloaded first.
     /// An empty query lists all GGUF repositories in that order (used for Discover's starting rows).
     /// `library`: "gguf" (default) or "mlx"; with `anyFormat`, every repository (to show what exists
