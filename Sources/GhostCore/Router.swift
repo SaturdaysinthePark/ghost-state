@@ -180,7 +180,13 @@ public actor ModelRouter {
                         meter?.observe(line: line)
                         continuation.yield(Data((line + "\n" + (line.hasPrefix("data:") ? "\n" : "")).utf8))
                     }
+                    // The tool hung up: the stream just ends, so a cancelled task is the only sign.
+                    if Task.isCancelled, status == 200 { status = RequestRecord.clientClosed }
                 } catch {
+                    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                        status = RequestRecord.clientClosed
+                        return
+                    }
                     status = 0
                     let message = error.localizedDescription.replacingOccurrences(of: "\"", with: "'")
                     continuation.yield(Data("data: {\"error\":{\"message\":\"\(message)\"}}\n\n".utf8))

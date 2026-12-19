@@ -190,6 +190,15 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(body?.versions.map(\.engineID), ["llamacpp", "lmstudio"])
         expectEqual(body?.versions.first?.installed, "1.2.0")
     }),
+    ("requests: a tool that hangs up is cancelled, not failed; an engine error still is", {
+        func rec(_ status: Int) -> RequestRecord {
+            RequestRecord(time: Date(), model: "m", engine: "e", tool: "OpenCode", api: "openai", promptTokens: nil, completionTokens: nil,
+                          seconds: 35, timeToFirstToken: nil, status: status)
+        }
+        expect(rec(499).cancelledByClient && !rec(499).failed, "499 is a cancel")
+        expect(rec(0).failed && rec(500).failed && !rec(200).failed, "errors fail, success does not")
+        expect(!rec(200).cancelledByClient, "200 is not a cancel")
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))

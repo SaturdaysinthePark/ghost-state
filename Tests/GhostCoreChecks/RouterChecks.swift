@@ -155,6 +155,23 @@ func makeRouterChecks() -> [Check] { [
         var tts = HubModel(id: "mlx-community/Kokoro-82M-bf16", pipelineTag: "text-to-speech"); tts.libraryName = "mlx"
         expect(tts.runnable == .mlx, "voice models download as MLX")
     }),
+    ("router: a tool that hangs up mid-answer is recorded as cancelled, not as a success", {
+        try await RouterHarness.with(fakeArguments: ["--gen-seconds", "6"]) { r in
+            let url = URL(string: "http://127.0.0.1:\(r.port)/v1/chat/completions")!
+            let body: JSONValue = ["model": "Tiny-Q4_K_M", "stream": true, "messages": [["role": "user", "content": "long"]]]
+            for try await line in HTTPClient.streamLines(url, json: body, timeout: 30, headers: ["User-Agent": "opencode/1.0"]) {
+                if line.contains("tok0") { break }   // leaving the loop closes the connection
+            }
+            var rows: [RequestRecord] = []
+            for _ in 0..<60 where rows.isEmpty {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                rows = await r.h.service.requests(hours: 1)
+            }
+            expectEqual(rows.first?.status, RequestRecord.clientClosed)
+            expectEqual(rows.first?.tool, "OpenCode")
+            expect(rows.first?.failed == false, "a cancel is not a failure")
+        }
+    }),
     ("router: a request for another model waits for the running model's answer, and shows as waiting", {
         try await RouterHarness.with(fakeArguments: ["--gen-seconds", "2"]) { r in
             let first = Task { try await r.stream("/v1/chat/completions", ["model": "Tiny-Q4_K_M", "stream": true,

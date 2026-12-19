@@ -14,7 +14,7 @@ public struct RequestRecord: Codable, Sendable, Hashable {
     public var completionTokens: Int?
     public var seconds: Double
     public var timeToFirstToken: Double?
-    /// HTTP status the engine answered with (0: no answer).
+    /// HTTP status the engine answered with (0: no answer; 499: the tool closed the connection first).
     public var status: Int
 
     public init(time: Date, model: String, engine: String, tool: String, api: String, promptTokens: Int?, completionTokens: Int?,
@@ -23,6 +23,13 @@ public struct RequestRecord: Codable, Sendable, Hashable {
         self.promptTokens = promptTokens; self.completionTokens = completionTokens; self.seconds = seconds
         self.timeToFirstToken = timeToFirstToken; self.status = status
     }
+
+    /// Status stored when the tool hung up before the answer finished (the usual nginx code).
+    public static let clientClosed = 499
+    /// True when the tool gave up or was stopped by the person: normal traffic, not a failure.
+    public var cancelledByClient: Bool { status == Self.clientClosed }
+    /// True when something went wrong that nobody asked for: the engine did not answer or returned an error.
+    public var failed: Bool { status != 200 && !cancelledByClient }
 
     /// Generation speed, when it can be worked out.
     ///
