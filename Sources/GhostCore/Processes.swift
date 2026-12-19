@@ -64,6 +64,20 @@ public enum Processes {
         return rc == 0 ? info.ri_phys_footprint : nil
     }
 
+    /// Resident and compressed bytes (compressed counted at their uncompressed size), from the
+    /// task's VM info. Nil when macOS won't say.
+    public static func vmInfo(_ pid: Int32) -> (footprint: UInt64, resident: UInt64, compressed: UInt64)? {
+        var port: mach_port_name_t = 0
+        guard task_name_for_pid(mach_task_self_, pid, &port) == KERN_SUCCESS else { return nil }
+        defer { mach_port_deallocate(mach_task_self_, port) }
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let rc = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(port, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return rc == KERN_SUCCESS ? (info.phys_footprint, info.resident_size, info.compressed) : nil
+    }
+
     /// The process's arguments, read with KERN_PROCARGS2.
     public static func commandLine(_ pid: Int32) -> String? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]

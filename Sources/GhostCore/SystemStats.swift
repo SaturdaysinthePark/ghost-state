@@ -71,3 +71,17 @@ public enum SystemStats {
         return sysctlbyname(name, &value, &size, nil, 0) == 0 ? value : nil
     }
 }
+
+extension SystemStats {
+    /// How small the compressor makes memory: the pages it occupies over the pages it holds
+    /// (0.25 when it holds none).
+    public static func compressionRatio() -> Double {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let rc = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
+        }
+        guard rc == KERN_SUCCESS, stats.total_uncompressed_pages_in_compressor > 0 else { return 0.25 }
+        return min(1, Double(stats.compressor_page_count) / Double(stats.total_uncompressed_pages_in_compressor))
+    }
+}

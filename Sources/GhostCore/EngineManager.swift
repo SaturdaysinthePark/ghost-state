@@ -551,11 +551,21 @@ public enum PortOwner {
 
 extension Processes {
     /// Combined memory footprint of a process group (an engine and its helper processes).
-    public static func footprintOfGroup(_ pgid: Int32) -> UInt64? {
+    /// A footprint larger than the Mac's whole memory can't all be in memory: PyTorch's Metal
+    /// allocator (FLiTo) reserves GPU memory it mostly leaves empty, and macOS counts it, and
+    /// compressed pages, at full size. Then what it really takes is its resident memory plus its
+    /// compressed memory at the size the compressor stores it.
+    public static func footprintOfGroup(_ pgid: Int32, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> UInt64? {
         var total: UInt64 = 0
         var found = false
         for p in all() where getpgid(p.pid) == pgid {
-            if let f = footprint(p.pid) { total += f; found = true }
+            guard let f = footprint(p.pid) else { continue }
+            found = true
+            if f > physicalMemory, let vm = vmInfo(p.pid) {
+                total += min(f, vm.resident + UInt64(Double(vm.compressed) * SystemStats.compressionRatio()))
+            } else {
+                total += f
+            }
         }
         return found ? total : nil
     }
