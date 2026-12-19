@@ -419,14 +419,16 @@ final class AppModel {
     }
 
     /// Whether `model` fits right now with these options, counting what stopping the running model frees.
-    func fit(_ model: ModelRecord, context: Int, options: LaunchOptions) -> FitEstimate? {
+    /// `engineID`: the engine it would start on (by default, the one Ghost State would choose).
+    func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, engineID: String? = nil) -> FitEstimate? {
         guard let s = state else { return nil }
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
         // Audio models keep no conversation in memory: no context to count.
         let context = model.kind == .speech || model.kind == .voice ? 0 : context
         return FitEstimate.estimate(model: model, contextTokens: context, options: options, draft: draft,
-                                    memory: fitMemory ?? s.system, freedByStopping: freed, measured: measurements)
+                                    memory: fitMemory ?? s.system, freedByStopping: freed, measured: measurements,
+                                    streamsWeights: (engineID ?? preferredEngine(model)) == "splash")
     }
 
     func refreshBenchmarks() async {
@@ -451,7 +453,7 @@ final class AppModel {
 
     /// What starting `model` would do now.
     func impact(_ model: ModelRecord, engineID: String, options: LaunchOptions) -> StartImpact? {
-        guard let fit = fit(model, context: options.contextTokens ?? 32768, options: options) else { return nil }
+        guard let fit = fit(model, context: options.contextTokens ?? 32768, options: options, engineID: engineID) else { return nil }
         let other = runningEngine.flatMap { e -> (name: String, bytes: Int64)? in
             guard let r = e.run, r.modelID != model.id else { return nil }
             return (r.modelName, Int64(e.footprintBytes ?? 0))

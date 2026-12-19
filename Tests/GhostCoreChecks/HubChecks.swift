@@ -52,6 +52,12 @@ final class FakeHub: @unchecked Sendable {
 }
 
 func makeHubChecks() -> [Check] { [
+    ("hub: README summaries leave out code blocks and empty links", {
+        let md = "This model was converted to MLX format from [small](), a speech recognition model by OpenAI.\n\n```\ngit clone https://github.com/ml-explore/mlx-examples.git\npip install -r requirements.txt\n```\n"
+        let s = Hub.summary(of: md)
+        expect(s.hasPrefix("This model was converted to MLX format from small,"), s)
+        expect(!s.contains("git clone") && !s.contains("[small]"), s)
+    }),
     ("hub: an original Transformers release says so, and its base name finds its GGUF and MLX versions", {
         var orig = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B", pipelineTag: "image-text-to-text", tags: ["transformers", "safetensors"])
         orig.libraryName = "transformers"

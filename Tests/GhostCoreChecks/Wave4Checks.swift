@@ -201,6 +201,20 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("fit: Splash holds at most its budget and reads the rest from disk, so a big model is tight, not too big", {
+        var m = fakeModel("Big-Q4_K_M"); m.sizeBytes = 30_000_000_000
+        let mem = MemoryInfo(totalBytes: 36_000_000_000, availableBytes: 10_000_000_000, wiredBytes: 0, compressedBytes: 0,
+                             swapUsedBytes: 0, swapTotalBytes: 0, pressure: .normal)
+        let held = FitEstimate.estimate(model: m, contextTokens: 16384, memory: mem, freedByStopping: 0)
+        expectEqual(held.verdict, .tooBig)                         // llama.cpp holds it all: more than is free
+        let streamed = FitEstimate.estimate(model: m, contextTokens: 16384, memory: mem, freedByStopping: 0, streamsWeights: true)
+        expectEqual(streamed.verdict, .tight)                      // Splash: macOS squeezes others, the rest from disk
+        expectEqual(streamed.totalBytes, 27_000_000_000)           // three quarters of memory
+        expect((streamed.streamedBytes ?? 0) > 0 && streamed.message.contains("from disk"), "says what it reads from disk")
+        var capped = LaunchOptions(contextTokens: 16384); capped.memoryLimitGB = 8
+        let c = FitEstimate.estimate(model: m, contextTokens: 16384, options: capped, memory: mem, freedByStopping: 0, streamsWeights: true)
+        expectEqual(c.verdict, .fits); expectEqual(c.totalBytes, 8_000_000_000)
+    }),
     ("helper: outdated when its program file changed since it started, not otherwise", {
         let exe = tempDir() + "/ghoststated"
         try Data("v1".utf8).write(to: URL(fileURLWithPath: exe))

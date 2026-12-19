@@ -88,13 +88,15 @@ extension Hub {
         // HTML comments (often TODO notes) and tags never belong in a summary.
         text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        // Code blocks (install commands) are instructions, not a description.
+        text = text.replacingOccurrences(of: #"```[\s\S]*?```"#, with: "", options: .regularExpression)
         var paragraphs: [String] = []
         for block in text.components(separatedBy: "\n\n") {
             let lines = block.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.hasPrefix("#") && !$0.hasPrefix("<") && !$0.hasPrefix("![") && !$0.hasPrefix("[![") && !$0.hasPrefix("|")
                     && !$0.hasPrefix("```") && !$0.hasPrefix(">") && !$0.isEmpty && !$0.hasPrefix("- ") && !$0.hasPrefix("* ") }
             var p = lines.joined(separator: " ")
-            p = p.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+            p = p.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
             p = p.replacingOccurrences(of: #"[*_`]{1,3}"#, with: "", options: .regularExpression)
             p = p.trimmingCharacters(in: .whitespaces)
             // Rows of links ("Paper · Project page · Code") are navigation, not a description: a

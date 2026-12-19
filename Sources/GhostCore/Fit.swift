@@ -72,9 +72,13 @@ public struct FitEstimate: Codable, Sendable, Hashable {
     /// Whether the context figure comes from the model's own layout (false: a rough guess).
     public var contextKnown: Bool
     public var message: String
+    /// For an engine that streams weights from the SSD (Splash): the part it reads from disk
+    /// instead of holding in memory. Nil or zero when everything is held.
+    public var streamedBytes: Int64?
 
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
-                                draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64) -> FitEstimate {
+                                draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
+                                streamsWeights: Bool = false) -> FitEstimate {
         // Per-layer embedding tables (engram) are read a row at a time: count a small share of them.
         let sparseShare: (Int64) -> Int64 = { $0 / 20 }
         var weights = model.sizeBytes - (model.sparseBytes ?? 0) + sparseShare(model.sparseBytes ?? 0)
@@ -85,19 +89,31 @@ public struct FitEstimate: Codable, Sendable, Hashable {
             ?? Int64(contextTokens) * 128 * 1024   // unknown layout: assume a dense 7–8B-class cache
         let overhead = Int64(1 << 30) + weights / 50
         var total = weights + context + overhead
-        // A memory cap (Splash streams weights from disk) bounds what the engine takes.
-        if let cap = options.memoryLimitGB, cap > 0 { total = min(total, Int64(cap * 1e9)) }
         let budget = Int64(memory.availableBytes) + max(0, freedByStopping)
         let ram = Int64(memory.totalBytes)
+        // An engine that streams weights from the SSD (Splash) holds at most its memory budget: the
+        // cap when one is set, else its automatic one (about the GPU's working set, three quarters
+        // of memory). The rest is read from disk as it is needed: slower, but it runs.
+        var streamed: Int64 = 0
+        if streamsWeights {
+            let cap = options.memoryLimitGB.flatMap { $0 > 0 ? Int64($0 * 1e9) : nil } ?? ram * 3 / 4
+            streamed = max(0, total - cap)
+            total = min(total, cap)
+        } else if let cap = options.memoryLimitGB, cap > 0 {
+            total = min(total, Int64(cap * 1e9))
+        }
         let verdict: Verdict
-        if total > ram * 85 / 100 { verdict = .tooBig }
+        if streamsWeights {
+            // It never runs out: macOS compresses other apps' memory first, then Splash reads more from disk.
+            verdict = total + (3 << 29) <= budget ? .fits : .tight
+        } else if total > ram * 85 / 100 { verdict = .tooBig }
         else if total + (3 << 29) <= budget { verdict = .fits }               // 1.5 GB to spare
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
         // Memory in the units Activity Monitor and About This Mac use (1 GB = 2^30 bytes).
         let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
         let need = "Needs about \(gb(total)) (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))"
-        let message: String
+        var message: String
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."
         case .tight: message = "\(need) but only \(gb(budget)) is free: macOS will compress or swap other apps' memory, and the first answers may be slow. Closing apps or a shorter context helps."
@@ -105,7 +121,14 @@ public struct FitEstimate: Codable, Sendable, Hashable {
             ? "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
             : "\(need) but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
         }
+        if streamed > 0 {
+            message = "Splash holds about \(gb(total)) in memory and reads the other \(gb(streamed)) of the model from disk as it runs, so it answers more slowly than if all of it fitted. "
+                + (verdict == .fits ? "\(gb(budget)) is free." : "Only \(gb(budget)) is free, so macOS compresses other apps' memory first.")
+        } else if streamsWeights, verdict == .tight {
+            message = "\(need) but only \(gb(budget)) is free: macOS will compress other apps' memory, and Splash reads from disk what doesn't fit."
+        }
         return FitEstimate(weightsBytes: weights, contextBytes: context, overheadBytes: overhead, totalBytes: total,
-                           budgetBytes: budget, verdict: verdict, contextKnown: model.contextMemory != nil, message: message)
+                           budgetBytes: budget, verdict: verdict, contextKnown: model.contextMemory != nil, message: message,
+                           streamedBytes: streamed > 0 ? streamed : nil)
     }
 }

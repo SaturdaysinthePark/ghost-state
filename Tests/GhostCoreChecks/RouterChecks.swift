@@ -146,6 +146,9 @@ func makeRouterChecks() -> [Check] { [
         expectEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), whisper.path)
         var kokoro = whisper; kokoro.kind = .voice; kokoro.path = root + "/Kokoro-82M-bf16"
         expectEqual((MLXAudioAdapter.served(kokoro, linksIn: links) as NSString).lastPathComponent, "tts-Kokoro-82M-bf16")
+        // Older MLX speech models (weights.npz, no tokenizer) don't load in today's mlx-audio: not offered.
+        expectEqual(Hub.variants(from: [HubFile(path: "config.json", size: 1), HubFile(path: "weights.npz", size: 480_000_000)],
+                                 repo: "mlx-community/whisper-small-mlx").count, 0)
         expectEqual(Hub.localPath("voices/af_heart.safetensors"), "voices/af_heart.safetensors")   // kept in its folder
         expectEqual(Hub.localPath("Q4_K_M/model-00001-of-00002.gguf"), "model-00001-of-00002.gguf") // GGUF goes flat
         expectEqual(Hub.localPath("../../etc/x"), "etc/x")                                          // never outside

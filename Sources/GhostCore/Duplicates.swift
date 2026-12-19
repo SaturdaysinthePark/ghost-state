@@ -87,9 +87,10 @@ extension FitEstimate {
     /// (adjusted for a different context size with the model's own cache layout).
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
-                                measured: [MemoryMeasurement]) -> FitEstimate {
-        var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory, freedByStopping: freedByStopping)
-        guard draft == nil, options.memoryLimitGB == nil,
+                                measured: [MemoryMeasurement], streamsWeights: Bool = false) -> FitEstimate {
+        var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory,
+                         freedByStopping: freedByStopping, streamsWeights: streamsWeights)
+        guard draft == nil, options.memoryLimitGB == nil, !streamsWeights,
               let m = measured.filter({ $0.modelID == model.id }).min(by: { abs($0.contextTokens - contextTokens) < abs($1.contextTokens - contextTokens) })
         else { return e }
         let ctx = { (n: Int) in model.contextMemory?.bytes(context: n) ?? Int64(n) * 128 * 1024 }

@@ -444,12 +444,14 @@ struct ModelCard: View {
     /// GGUF and MLX versions of a model this Mac can't run as published: same base name, the
     /// publisher's own first, then the most downloaded.
     private func findCopies() async {
-        guard case .no = model.runnable else { return }
         lookingForCopies = true
         defer { lookingForCopies = false }
         let base = model.baseName
-        async let gguf = app.hubSearch(base, limit: 12)
-        async let mlx = app.hubSearch(base, limit: 8, mlx: true)
+        // Speech and voice models: look among MLX models of the same kind (MLX search keeps to text otherwise).
+        let task = ["automatic-speech-recognition", "text-to-speech"].contains(model.pipelineTag ?? "") ? model.pipelineTag
+            : AudioKinds.isSpeech(model.id) ? "automatic-speech-recognition" : AudioKinds.isVoice(model.id) ? "text-to-speech" : nil
+        async let gguf = task == nil ? app.hubSearch(base, limit: 12) : []
+        async let mlx = app.hubSearch(base, limit: 8, mlx: true, task: task)
         let owner = model.id.split(separator: "/").first.map(String.init)
         let found = (await gguf + mlx).filter { c in
             c.id != model.id && (c.runnable == .gguf || c.runnable == .mlx)
@@ -507,7 +509,7 @@ struct ModelCard: View {
                 } else if loading && choices.isEmpty {
                     HStack { ProgressView().controlSize(.small); Text("Listing downloads…").foregroundStyle(.secondary) }
                 } else if choices.isEmpty {
-                    Text(model.runnable == .mlx ? "This repository has no MLX model files." : "No GGUF files in this repository.").foregroundStyle(.secondary)
+                    cannotRun   // says why, and lists versions that do work
                 } else {
                     picker
                     allChoices
@@ -535,9 +537,9 @@ struct ModelCard: View {
         return VStack(alignment: .leading, spacing: 10) {
             switch model.runnable {
             case .mlx:
-                Label("No MLX model folder found in this repository", systemImage: "info.circle")
+                Label("Nothing here that Ghost State can load", systemImage: "info.circle")
                     .font(.callout.weight(.semibold))
-                Text("It is tagged MLX, but has no config.json with safetensors weights for Ghost State to download. Look for another version below, or download it with `hf download \(model.id)`.")
+                Text("It is tagged MLX, but Ghost State needs a config.json with safetensors weights (and, for speech models, their tokenizer). Older MLX uploads such as weights.npz don't load in today's engines. Versions that do are listed below, when there are any.")
                     .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             case .no(let why):
                 Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)

@@ -64,7 +64,8 @@ public struct MLXAdapter: EngineAdapter {
     public func compatibility(with model: ModelRecord) -> Compatibility {
         if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
         guard model.format == .safetensors, Files.isDirectory(atPath: model.path),
-              Files.isFile(atPath: model.path + "/config.json") else {
+              Files.isFile(atPath: model.path + "/config.json"),
+              Files.walkFiles(model.path).contains(where: { $0.hasSuffix(".safetensors") }) else {
             return .incompatible("MLX runs model folders with safetensors weights and a config.json; use llama.cpp for GGUF files.")
         }
         return .compatible

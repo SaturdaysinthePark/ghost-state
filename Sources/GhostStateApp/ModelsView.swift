@@ -408,7 +408,7 @@ struct ModelInspector: View {
                 Label("Running on \(app.engineName(app.engines.first { $0.run?.modelID == model.id }?.id ?? engineID))", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
             } else {
-                if let fit = app.fit(model, context: context, options: launchOptions) {
+                if let fit = app.fit(model, context: context, options: launchOptions, engineID: engineID) {
                     FitMeter(fit: fit, totalBytes: Int64(app.totalMemoryGB * 1_073_741_824))
                     if let need = app.shortfall(fit) { CompactQuitSuggestion(need: need) }
                 }
@@ -665,6 +665,11 @@ struct FitMeter: View {
             Text(["Model \(gib(fit.weightsBytes))", fit.contextBytes > 0 ? "context \(gib(fit.contextBytes))" : nil, "working \(gib(fit.overheadBytes))"]
                     .compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(Spectral.inkTertiary)
+            if let streamed = fit.streamedBytes, streamed > 0 {
+                Label("Holds \(gib(fit.totalBytes)) and reads \(gib(streamed)) from disk as it runs: slower, but it runs.",
+                      systemImage: "internaldrive")
+                    .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .help(fit.message)
         .accessibilityElement(children: .combine)
