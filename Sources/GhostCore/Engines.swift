@@ -221,7 +221,7 @@ public enum EngineError: Error, LocalizedError, Sendable {
         case .portInUse(let port, let by): return "Port \(port) is already used by another program (\(by))."
         case .exitedDuringStartup(let e, let code, let log):
             return (Self.hint(log: log, engine: e).map { $0 + "\n\n" } ?? "")
-                + "\(e) exited during startup (code \(code)); the engine stopped, not Ghost State."
+                + "\(e) exited during startup (code \(code))."
                 + (Self.keyLine(log: log).map { "\nIts error: \($0)" } ?? "") + "\n\n\(log)"
         case .startupTimedOut(let e, let s, let log):
             return (Self.hint(log: log, engine: e).map { $0 + "\n\n" } ?? "")

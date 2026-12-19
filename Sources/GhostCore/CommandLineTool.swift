@@ -77,7 +77,7 @@ public enum CommandLineTool {
         case occupied(String)
         public var errorDescription: String? {
             switch self {
-            case .occupied(let what): return "\(what) is not Ghost State's command; it was left alone. Remove or rename it first."
+            case .occupied(let what): return "\(what) belongs to another program, so it was left alone. Remove or rename it first."
             }
         }
     }

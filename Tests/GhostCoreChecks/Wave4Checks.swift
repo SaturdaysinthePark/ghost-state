@@ -168,7 +168,7 @@ func makeLinkChecks() -> [Check] { [
         expect(EngineError.hint(log: proj, engine: "llama.cpp")?.contains("vision") == true, "projector")
         expectEqual(EngineError.keyLine(log: proj)?.contains("unknown projector type"), true)
         let pe = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: proj).localizedDescription
-        expect(pe.contains("the engine stopped, not Ghost State") && pe.contains("Its error: E mtmd_init"), "context: \(pe)")
+        expect(pe.contains("exited during startup (code 1).") && pe.contains("Its error: E mtmd_init"), "context: \(pe)")
         expectEqual(EngineError.reason(log: proj), .visionPartUnsupported)
         expectEqual(EngineError.reason(log: "unknown model architecture: 'x'"), .engineTooOld)
         expectEqual(EngineError.reason(log: "out of memory"), .outOfMemory)

@@ -761,7 +761,7 @@ public struct EngineCrash: Error, LocalizedError, JobFailureCarrying, Sendable {
         switch code {
         case 137?: return "macOS ended \(engineName), most likely because memory ran out"
         case 134?, 138?, 139?, 132?: return "\(engineName) crashed (signal \(code! - 128))"
-        case 143?, 130?: return "something other than Ghost State told \(engineName) to quit"
+        case 143?, 130?: return "\(engineName) received a quit signal"
         case let c?: return "\(engineName) exited with code \(c)"
         case nil: return "\(engineName)'s process is gone"
         }
