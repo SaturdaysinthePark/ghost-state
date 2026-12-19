@@ -30,10 +30,10 @@ struct DriveCapacity: View {
                 Image(systemName: "internaldrive").foregroundStyle(Spectral.inkTertiary)
                 Text(volume.name).foregroundStyle(Spectral.ink).lineLimit(1)
                 Spacer()
-                Text(adding > 0 ? "\(Fmt.bytes(max(0, after))) free after" : "\(Fmt.bytes(volume.freeBytes)) free")
+                Text(adding > 0 ? "\(Fmt.disk(max(0, after))) free after" : "\(Fmt.disk(volume.freeBytes)) free")
                     .font(compact ? .caption.weight(.medium) : Spectral.number(15)).monospacedDigit()
                     .foregroundStyle(tooBig ? Spectral.danger : Spectral.ink)
-                Text("of \(Fmt.bytes(volume.totalBytes))").font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
+                Text("of \(Fmt.disk(volume.totalBytes))").font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
             }
             .font(compact ? .caption : .callout)
             HalftoneBar(segments: [.init(fraction: Double(models) / Double(total), color: Spectral.cobalt),
@@ -41,23 +41,23 @@ struct DriveCapacity: View {
                                    .init(fraction: Double(other) / Double(total), color: Spectral.inkTertiary)],
                         height: compact ? 6 : 8)
             if compact {
-                Text("Models \(Fmt.bytes(models)) · everything else \(Fmt.bytes(other))")
+                Text("Models \(Fmt.disk(models)) · everything else \(Fmt.disk(other))")
                     .font(.caption2).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
             } else {
                 FlowRow(spacing: 14) {
-                    LegendItem(name: "Models", value: Fmt.bytes(models), color: Spectral.cobalt)
-                    if adding > 0 { LegendItem(name: "This download", value: Fmt.bytes(adding), color: Spectral.mint) }
-                    LegendItem(name: "Everything else", value: Fmt.bytes(other), color: Spectral.inkTertiary)
-                    LegendItem(name: "Free", value: Fmt.bytes(max(0, adding > 0 ? after : volume.freeBytes)), color: Spectral.hairline)
+                    LegendItem(name: "Models", value: Fmt.disk(models), color: Spectral.cobalt)
+                    if adding > 0 { LegendItem(name: "This download", value: Fmt.disk(adding), color: Spectral.mint) }
+                    LegendItem(name: "Everything else", value: Fmt.disk(other), color: Spectral.inkTertiary)
+                    LegendItem(name: "Free", value: Fmt.disk(max(0, adding > 0 ? after : volume.freeBytes)), color: Spectral.hairline)
                 }
             }
             if tooBig {
-                Text(after < 0 ? "Not enough space: \(Fmt.bytes(-after)) more is needed." : "This leaves less than 1 GB free on \(volume.name).")
+                Text(after < 0 ? "Not enough space: \(Fmt.disk(-after)) more is needed." : "This leaves less than 1 GB free on \(volume.name).")
                     .font(.caption).foregroundStyle(Spectral.danger)
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(volume.name): \(Fmt.bytes(volume.freeBytes)) free of \(Fmt.bytes(volume.totalBytes)). Models \(Fmt.bytes(models)), everything else \(Fmt.bytes(other))"
-                            + (adding > 0 ? ". This download \(Fmt.bytes(adding)) leaves \(Fmt.bytes(max(0, after))) free." : "."))
+        .accessibilityLabel("\(volume.name): \(Fmt.disk(volume.freeBytes)) free of \(Fmt.disk(volume.totalBytes)). Models \(Fmt.disk(models)), everything else \(Fmt.disk(other))"
+                            + (adding > 0 ? ". This download \(Fmt.disk(adding)) leaves \(Fmt.disk(max(0, after))) free." : "."))
     }
 }

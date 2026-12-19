@@ -60,7 +60,7 @@ struct LiveCard: View {
                 }
                 HStack(spacing: 14) {
                     Label(engine.name, systemImage: "gearshape.2")
-                    if let f = engine.footprintBytes { Label(Fmt.bytes(f), systemImage: "memorychip") }
+                    if let f = engine.footprintBytes { Label(Fmt.memory(f), systemImage: "memorychip") }
                     Label(tools.isEmpty ? "No tools in the last hour" : tools.joined(separator: ", "), systemImage: "point.3.filled.connected.trianglepath.dotted")
                     if let m = app.idleMinutes { Label("Stops after \(m) min idle", systemImage: "moon.zzz") }
                 }
@@ -140,7 +140,7 @@ struct MemoryFlow: View {
                                                               options: LaunchOptions(contextTokens: app.router.routerContextTokens ?? 32768)) {
             let w = Double(fit.weightsBytes), k = Double(fit.contextBytes + fit.overheadBytes)
             let left = total - system - w - k
-            let note = left < 0 ? String(format: "Needs %.1f GB more: macOS would swap", -left / gib) : String(format: "%.1f GB would be left", left / gib)
+            let note = left < 0 ? "Needs \(Fmt.memory(Int64(-left))) more: macOS would swap" : "\(Fmt.memory(Int64(left))) would be left"
             return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
                      Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary),
                      Stage(title: "\(m.name) weights", bytes: w, color: Spectral.cobalt),
@@ -169,7 +169,7 @@ struct MemoryFlow: View {
                 ForEach(Array(st.stages.enumerated()), id: \.offset) { i, s in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(s.title).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
-                        Text(String(format: "%.1f GB", s.bytes / gib)).font(Spectral.number(17))
+                        Text(Fmt.memory(Int64(s.bytes))).font(Spectral.number(17))
                             .foregroundStyle(i == st.stages.count - 1 ? s.color : Spectral.ink)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -4,15 +4,12 @@ import SwiftUI
 // MARK: formatting
 
 enum Fmt {
-    static func bytes(_ b: Int64) -> String {
-        let gb = Double(b) / 1e9
-        if gb >= 1000 { return String(format: "%.2f TB", gb / 1000) }
-        if gb >= 100 { return String(format: "%.0f GB", gb) }
-        if gb >= 1 { return String(format: "%.1f GB", gb) }
-        return String(format: "%.0f MB", Double(b) / 1e6)
-    }
-    static func bytes(_ b: UInt64) -> String { bytes(Int64(clamping: b)) }
-    static func gb(_ v: Double) -> String { String(format: "%.1f GB", v) }
+    /// Memory, as Activity Monitor counts it (see ByteFormat).
+    static func memory(_ b: Int64) -> String { ByteFormat.memory(b) }
+    static func memory(_ b: UInt64) -> String { ByteFormat.memory(b) }
+    /// Disk and download sizes, as Finder counts them (see ByteFormat).
+    static func disk(_ b: Int64) -> String { ByteFormat.disk(b) }
+    static func disk(_ b: UInt64) -> String { ByteFormat.disk(b) }
     static func tokens(_ n: Int) -> String {
         n >= 1_048_576 && n % 1_048_576 == 0 ? "\(n / 1_048_576)M" : n >= 1024 ? "\(n / 1024)K" : "\(n)"
     }
@@ -28,11 +25,6 @@ enum Fmt {
         return "\(Int(t) / 3600) h \(Int(t) % 3600 / 60) min"
     }
     static func tps(_ v: Double) -> String { String(format: "%.0f tok/s", v) }
-    /// Memory as Activity Monitor shows it (1 GB = 2^30 bytes).
-    static func gibibytes(_ b: UInt64) -> String {
-        let g = Double(b) / 1_073_741_824
-        return g >= 1 ? String(format: "%.1f GB", g) : String(format: "%.0f MB", Double(b) / 1_048_576)
-    }
 }
 
 // MARK: glass
@@ -168,7 +160,7 @@ struct MemoryBar: View {
     var body: some View {
         HalftoneBar(segments: MemoryBar.segments(memory), height: height)
             .accessibilityElement()
-            .accessibilityLabel("Memory: \(Fmt.gb(memory.availableGB)) available of \(Fmt.gb(memory.totalGB))")
+            .accessibilityLabel("Memory: \(Fmt.memory(memory.availableBytes)) available of \(ByteFormat.macMemory(memory.totalBytes))")
     }
     static func segments(_ m: MemoryInfo) -> [HalftoneBar.Segment] {
         let total = max(Double(m.totalBytes), 1)

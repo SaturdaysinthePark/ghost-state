@@ -22,6 +22,35 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("units: every size goes through one formatter, memory binary and disk decimal (MEM-04, CLI-05, COPY-06)", {
+        // Sizes shown anywhere (app, helper messages, command line) are formatted in ByteFormat only,
+        // so the same bytes never print as two numbers both called "GB".
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources").path
+        let patterns = [#""%\.[0-9]f [GMT]B""#, #"%\.[0-9]f GB"#, "Fmt.bytes(", "Fmt.gb(", "Fmt.gibibytes("]
+        var offenders: [String] = []
+        for file in Files.walkFiles(sources) where file.hasSuffix(".swift") && !file.hasSuffix("/ByteFormat.swift") {
+            let lines = ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").components(separatedBy: "\n")
+            for (i, line) in lines.enumerated() where patterns.contains(where: { p in
+                p.hasPrefix("Fmt") ? line.contains(p) : line.range(of: p, options: .regularExpression) != nil }) {
+                offenders.append("\((file as NSString).lastPathComponent):\(i + 1)")
+            }
+        }
+        expect(offenders.isEmpty, "\(offenders.count) sizes formatted outside ByteFormat: " + offenders.prefix(12).joined(separator: ", "))
+        // Memory as Activity Monitor counts it, files as Finder does: the Qwen3.6 file is 22.4 GB on
+        // disk and 20.9 GB in memory, and each matches the Mac's own screen.
+        expectEqual(ByteFormat.memory(Int64(36) << 30), "36.0 GB")
+        expectEqual(ByteFormat.macMemory(38_654_705_664), "36 GB")
+        expectEqual(ByteFormat.disk(Int64(22_400_000_000)), "22.4 GB")
+        expectEqual(ByteFormat.memory(Int64(22_400_000_000)), "20.9 GB")
+        // One sub-gigabyte rule: megabytes below 1000, never "0.6 GB" or "1017 MB" beside "1.0 GB".
+        expectEqual(ByteFormat.memory(Int64(640) << 20), "640 MB")
+        expectEqual(ByteFormat.memory(Int64(1017) << 20), "1.0 GB")
+        expectEqual(ByteFormat.disk(Int64(999_400_000)), "999 MB")
+        expectEqual(ByteFormat.disk(Int64(150_000_000_000)), "150 GB")
+        expectEqual(ByteFormat.disk(Int64(2_500_000_000_000)), "2.50 TB")
+        expectEqual(ByteFormat.memory(-(Int64(3) << 30)), "-3.0 GB")
+    }),
     ("memory: what a model really used is kept honest before it decides a fit (MEM-03)", {
         let gib: Int64 = 1 << 30
         var model = ModelRecord(id: "2bbb4423", name: "Qwen4-35B-A3B-merged", path: "/x.gguf", sizeBytes: 31_220 * gib / 1000, format: .gguf,

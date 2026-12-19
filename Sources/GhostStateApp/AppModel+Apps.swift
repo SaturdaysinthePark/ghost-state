@@ -112,7 +112,7 @@ extension AppModel {
         pressureNotifiedAt = Date()
         let content = UNMutableNotificationContent()
         content.title = "Memory is short while \(notice.model) runs"
-        content.body = "Quitting \(Self.names(notice.apps)) would free about \(Fmt.gibibytes(notice.freesBytes)). Open Ghost State to choose."
+        content.body = "Quitting \(Self.names(notice.apps)) would free about \(Fmt.memory(notice.freesBytes)). Open Ghost State to choose."
         if !AppModel.isTooling { UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "memory-pressure", content: content, trigger: nil)) }
     }
 

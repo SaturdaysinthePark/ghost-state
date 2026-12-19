@@ -109,7 +109,7 @@ struct RecipePanel: View {
         return "Opens its own page in your browser"
     }
 
-    private func size(_ file: String) -> String? { sizes[file].map { Fmt.bytes($0) } }
+    private func size(_ file: String) -> String? { sizes[file].map { Fmt.disk($0) } }
 
     // MARK: layout
 

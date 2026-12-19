@@ -26,7 +26,7 @@ struct WelcomeView: View {
 
             step(1, "Your models", systemImage: "shippingbox") {
                 if let lib = app.library {
-                    Text("Found \(lib.modelCount) models (\(Fmt.bytes(lib.totalBytes))) in the Hugging Face cache, LM Studio, Ollama, ComfyUI and Ghost State's own folder.")
+                    Text("Found \(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) in the Hugging Face cache, LM Studio, Ollama, ComfyUI and Ghost State's own folder.")
                 } else {
                     Text("Looking for models…")
                 }

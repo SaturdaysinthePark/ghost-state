@@ -29,7 +29,7 @@ struct StartPreview: View {
             } else if let i = impact {
                 VStack(spacing: 0) {
                     row("memorychip", "Memory", value: "Uses about \(gib(i.fit.totalBytes))",
-                        detail: "Model \(gib(i.fit.weightsBytes)), context \(gib(i.fit.contextBytes)), working \(gib(i.fit.overheadBytes))")
+                        detail: "Model \(gib(i.fit.weightsBytes)) in memory, context \(gib(i.fit.contextBytes)), working \(gib(i.fit.overheadBytes))")
                     divider
                     afterRow(i)
                     if let s = i.stops {
@@ -40,7 +40,7 @@ struct StartPreview: View {
                     speedRow(i)
                     divider
                     row("clock", "Loading", value: "About \(Int(i.loadSeconds.rounded())) seconds",
-                        detail: i.loadMeasured ? "As long as it took last time" : "Reading \(gib(i.fit.weightsBytes)) from disk; quicker if it ran recently")
+                        detail: i.loadMeasured ? "As long as it took last time" : "Reading \(Fmt.disk(i.fit.weightsBytes)) from disk; quicker if it ran recently")
                 }
                 .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
                 if let need = app.shortfall(i.fit) { QuitSuggestion(need: need) }
@@ -123,5 +123,5 @@ struct StartPreview: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func gib(_ b: Int64) -> String { Fmt.gibibytes(UInt64(max(0, b))) }
+    private func gib(_ b: Int64) -> String { Fmt.memory(UInt64(max(0, b))) }
 }

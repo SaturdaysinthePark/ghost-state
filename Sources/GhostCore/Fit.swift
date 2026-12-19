@@ -122,15 +122,14 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         else if total + (3 << 29) <= budget { verdict = .fits }               // 1.5 GB to spare
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
-        // Memory in the units Activity Monitor and About This Mac use (1 GB = 2^30 bytes).
-        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
-        let need = "Needs about \(gb(total)) (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))"
+        let gb = { (b: Int64) in ByteFormat.memory(b) }
+        let need = "Needs about \(gb(total)) in memory (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))"
         var message: String
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."
         case .tight: message = "\(need) but only \(gb(budget)) is free: macOS will compress or swap other apps' memory, and the first answers may be slow. Closing apps or a shorter context helps."
         case .tooBig: message = !macCanHold(total, ramBytes: ram)
-            ? "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
+            ? "\(need), more than this Mac's \(ByteFormat.macMemory(UInt64(ram))) can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
             : "\(need) but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
         }
         if streamed > 0 {

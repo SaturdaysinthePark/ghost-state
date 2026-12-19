@@ -204,8 +204,8 @@ final class AppModel {
         guard Self.isBundled else { return }
         let content = UNMutableNotificationContent()
         content.title = "\(n.model) has been idle for \(n.minutes) minutes"
-        content.body = String(format: "It is holding %.1f GB of memory%@. Stop it to free that up; the router starts it again on the next request.",
-                              n.gigabytes, n.pressure ? " while your Mac is short of memory" : "")
+        content.body = "It is holding \(Fmt.memory(Int64(n.gigabytes * 1_073_741_824))) of memory\(n.pressure ? " while your Mac is short of memory" : ""). "
+            + "Stop it to free that up; the router starts it again on the next request."
         content.categoryIdentifier = "idle"
         content.userInfo = ["engine": n.engineID]
         if !AppModel.isTooling { UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "idle-" + n.engineID, content: content, trigger: nil)) }

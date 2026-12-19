@@ -69,7 +69,7 @@ struct EngineDetail: View {
                     .buttonStyle(.borderedProminent)
             }
             if let run = engine.run {
-                Text("\(run.modelName) · port \(String(run.port))\(engine.footprintBytes.map { " · " + Fmt.bytes($0) } ?? "")")
+                Text("\(run.modelName) · port \(String(run.port))\(engine.footprintBytes.map { " · " + Fmt.memory($0) + " in memory" } ?? "")")
                     .foregroundStyle(.secondary)
             }
             if let why = engine.lastExit {

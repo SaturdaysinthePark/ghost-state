@@ -98,7 +98,7 @@ struct ConnectView: View {
 
             Step(number: 2, title: "Pick a model") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Dropdown(models.map { ($0.name, "\($0.name)  ·  \(Fmt.bytes($0.sizeBytes))") }, selection: $modelName, placeholder: "Choose a model")
+                    Dropdown(models.map { ($0.name, "\($0.name)  ·  \(Fmt.disk($0.sizeBytes))") }, selection: $modelName, placeholder: "Choose a model")
                         .frame(maxWidth: 440)
                     if let m = models.first(where: { $0.name == modelName }),
                        let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {

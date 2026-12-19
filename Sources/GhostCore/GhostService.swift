@@ -119,13 +119,13 @@ public struct HubChoice: Codable, Sendable, Hashable {
                                 source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
         var fit = FitEstimate.estimate(model: model, contextTokens: FitEstimate.discoverContext, memory: memory, freedByStopping: freedByStopping)
         let ram = Int64(memory.totalBytes)
-        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+        let gb = { (b: Int64) in ByteFormat.memory(b) }
         switch fit.verdict {
         case .fits:
             fit.message = "Fits this Mac: " + fit.message.prefix(1).lowercased() + fit.message.dropFirst()
         case .tight, .tooBig where FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram):
             fit.verdict = .tight
-            fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB, "
+            fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(ByteFormat.macMemory(UInt64(ram))), "
                 + "and \(gb(fit.budgetBytes)) is free right now. Close other apps or stop the running model before you start it."
         default:
             break

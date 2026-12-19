@@ -31,7 +31,7 @@ struct HeaderQuickStart: View {
                     let models = app.textModels.sorted { $0.sizeBytes < $1.sizeBytes }
                     ForEach(models) { m in
                         Button { if let engine = app.preferredEngine(m) { app.requestStart(m, on: engine) } } label: {
-                            Label("\(m.name) · \(Fmt.bytes(m.sizeBytes))", systemImage: fitSymbol(m))
+                            Label("\(m.name) · \(Fmt.disk(m.sizeBytes))", systemImage: fitSymbol(m))
                         }
                     }
                     if models.isEmpty { Text("No runnable models yet") }

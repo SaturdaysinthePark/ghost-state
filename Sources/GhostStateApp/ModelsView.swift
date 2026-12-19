@@ -60,7 +60,7 @@ struct ModelsView: View {
         .sheet(isPresented: $showUnused) { UnusedSheet() }
         .alert(item: $pendingTrash) { m in
             Alert(title: Text("Move “\(m.name)” to the Trash?"),
-                  message: Text("\(Fmt.bytes(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
+                  message: Text("\(Fmt.disk(m.sizeBytes)) at \(Library.trashTarget(for: m))\n\nYou can put it back from the Trash until you empty it."),
                   primaryButton: .destructive(Text("Move to Trash")) { app.trash(m) },
                   secondaryButton: .cancel())
         }
@@ -74,7 +74,7 @@ struct ModelsView: View {
                 let total = app.duplicates.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
                 HStack(spacing: 10) {
                     Image(systemName: "square.on.square").foregroundStyle(Spectral.amber)
-                    Text("\(app.duplicates.count) model\(app.duplicates.count == 1 ? " is" : "s are") stored more than once. Removing the extra copies frees \(Fmt.bytes(total)).")
+                    Text("\(app.duplicates.count) model\(app.duplicates.count == 1 ? " is" : "s are") stored more than once. Removing the extra copies frees \(Fmt.disk(total)).")
                         .font(.callout)
                     Spacer()
                     Button("Review Copies") { showDuplicates = true }
@@ -86,7 +86,7 @@ struct ModelsView: View {
             if unused.count >= 2 {
                 HStack(spacing: 10) {
                     Image(systemName: "moon.zzz").foregroundStyle(Spectral.lilac)
-                    Text("\(unused.count) models haven't been used in 30 days · \(Fmt.bytes(unused.reduce(Int64(0)) { $0 + $1.sizeBytes }))")
+                    Text("\(unused.count) models haven't been used in 30 days · \(Fmt.disk(unused.reduce(Int64(0)) { $0 + $1.sizeBytes }))")
                         .font(.callout)
                     Spacer()
                     Button("Review") { showUnused = true }
@@ -313,11 +313,11 @@ struct ModelInspector: View {
                     HStack {
                         Text(s.name).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(Fmt.bytes(s.sizeBytes)).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+                        Text(Fmt.disk(s.sizeBytes)).monospacedDigit().foregroundStyle(Spectral.inkSecondary)
                     }
                     .font(.callout)
                 }
-                Text("Keeping just one frees \(Fmt.bytes(sibs.reduce(0) { $0 + $1.sizeBytes })).")
+                Text("Keeping just one frees \(Fmt.disk(sibs.reduce(0) { $0 + $1.sizeBytes })).")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary)
             }
         }
@@ -415,7 +415,7 @@ struct ModelInspector: View {
                 if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
                     settingRow("Draft") {
                         Dropdown([("", app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in" : "None")]
-                                    + drafts.map { ($0.id, "\($0.name) · \(Fmt.bytes($0.sizeBytes))") }, selection: $draftID)
+                                    + drafts.map { ($0.id, "\($0.name) · \(Fmt.disk($0.sizeBytes))") }, selection: $draftID)
                             .help("A small model of the same family drafts tokens that the big one checks: same answers, often much faster.")
                     }
                 }
@@ -526,7 +526,7 @@ struct ModelInspector: View {
             } else if let job = app.runningJob(kind: "join", about: model) {
                 ProgressView(value: job.progress ?? 0) { Text("Making a one-file copy…") }
             } else {
-                Text("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy (\(Fmt.bytes(model.sizeBytes + extra)) of disk space); the original stays as it is.")
+                Text("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy (\(Fmt.disk(model.sizeBytes + extra)) of disk space); the original stays as it is.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Make a one-file copy") { app.join(model) }
                     .disabled(app.runningJobs.contains { $0.kind == "join" })
@@ -576,7 +576,7 @@ struct DuplicatesSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(app.duplicates) { g in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("\(app.model(id: g.modelIDs[0])?.name ?? "Model") · \(Fmt.bytes(g.sizeBytes)) each · frees \(Fmt.bytes(g.reclaimableBytes))")
+                            Text("\(app.model(id: g.modelIDs[0])?.name ?? "Model") · \(Fmt.disk(g.sizeBytes)) each · frees \(Fmt.disk(g.reclaimableBytes))")
                                 .font(.headline)
                             ForEach(Array(g.modelIDs.enumerated()), id: \.element) { i, id in
                                 HStack(spacing: 10) {
@@ -641,7 +641,7 @@ struct UnusedSheet: View {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(m.name).lineLimit(1).truncationMode(.middle)
-                                Text([Fmt.bytes(m.sizeBytes), m.sourceKind == .lmstudio ? "LM Studio" : m.sourceKind == .huggingface ? "Hugging Face cache" : "Folder"]
+                                Text([Fmt.disk(m.sizeBytes), m.sourceKind == .lmstudio ? "LM Studio" : m.sourceKind == .huggingface ? "Hugging Face cache" : "Folder"]
                                     .joined(separator: " · ")).font(.caption).foregroundStyle(Spectral.inkSecondary)
                             }
                             Spacer()
@@ -666,7 +666,7 @@ struct FitMeter: View {
 
     var body: some View {
         let color: Color = fit.verdict == .fits ? Spectral.ok : fit.verdict == .tight ? Spectral.amber : Spectral.danger
-        let gib = { (b: Int64) in Fmt.gibibytes(UInt64(max(0, b))) }
+        let gib = { (b: Int64) in Fmt.memory(UInt64(max(0, b))) }
         VStack(alignment: .leading, spacing: 6) {
             let icon = Image(systemName: fit.verdict == .fits ? "checkmark.circle.fill" : fit.verdict == .tight ? "exclamationmark.triangle.fill" : "xmark.octagon.fill")
             let title = Text(verdict).font(.callout.weight(.semibold)).foregroundStyle(color)
@@ -692,7 +692,7 @@ struct FitMeter: View {
             HalftoneBar(segments: [.init(fraction: Double(min(fit.totalBytes, fit.budgetBytes)) / Double(max(totalBytes, 1)), color: color),
                                    .init(fraction: Double(max(0, fit.totalBytes - fit.budgetBytes)) / Double(max(totalBytes, 1)), color: Spectral.danger)],
                         height: 8)
-            Text(["Model \(gib(fit.weightsBytes))", fit.contextBytes > 0 ? "context \(gib(fit.contextBytes))" : nil, "working \(gib(fit.overheadBytes))"]
+            Text(["Model \(gib(fit.weightsBytes)) in memory", fit.contextBytes > 0 ? "context \(gib(fit.contextBytes))" : nil, "working \(gib(fit.overheadBytes))"]
                     .compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(Spectral.inkTertiary)
             if let streamed = fit.streamedBytes, streamed > 0 {
@@ -706,7 +706,7 @@ struct FitMeter: View {
     }
 
     private var verdict: String {
-        let short = Fmt.gibibytes(UInt64(max(0, fit.totalBytes - fit.budgetBytes)))
+        let short = Fmt.memory(UInt64(max(0, fit.totalBytes - fit.budgetBytes)))
         switch fit.verdict {
         case .fits: return "Fits"
         case .tight: return "Tight: other apps get squeezed"
@@ -730,7 +730,7 @@ struct CompactQuitSuggestion: View {
                     HStack(spacing: 6) {
                         Image(systemName: "lightbulb").foregroundStyle(Spectral.amber)
                         Text(frees >= need ? "Quit \(apps.count) idle app\(apps.count == 1 ? "" : "s") to make room"
-                                           : "Quitting \(apps.count) idle app\(apps.count == 1 ? "" : "s") frees \(Fmt.gibibytes(frees))")
+                                           : "Quitting \(apps.count) idle app\(apps.count == 1 ? "" : "s") frees \(Fmt.memory(frees))")
                             .foregroundStyle(Spectral.ink)
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
@@ -764,7 +764,7 @@ extension ModelRecord {
         case .other: return path.hasSuffix(".bin") || Files.isFile(atPath: path + "/model.bin") ? "CTranslate2" : "Other"
         }
     }
-    var sizeLabel: String { path.hasPrefix("apple://") ? "Built in" : Fmt.bytes(sizeBytes) }
+    var sizeLabel: String { path.hasPrefix("apple://") ? "Built in" : Fmt.disk(sizeBytes) }
     /// Why nothing runs it, in a word or two.
     var notRunReason: String {
         switch kind {

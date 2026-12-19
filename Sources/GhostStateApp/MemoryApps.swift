@@ -25,9 +25,9 @@ struct AppsMemoryCard: View {
             } else {
                 HalftoneBar(segments: segments(cats))
                 FlowRow(spacing: 14) {
-                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.gibibytes(b), color: Self.color(c)) }
+                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c)) }
                     if let models = modelsBytes, models > 0 {
-                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.gibibytes(models), color: Spectral.lilac)
+                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac)
                     }
                 }
                 VStack(spacing: 0) {
@@ -115,11 +115,11 @@ struct AppRow: View {
                 }
             }
             Spacer()
-            Text(Fmt.gibibytes(usage.bytes)).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
+            Text(Fmt.memory(usage.bytes)).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
             if canQuit {
                 Button("Quit") { app.quit(usage) }
                     .controlSize(.small)
-                    .help("Asks \(usage.name) to quit, as its own Quit command does: it can ask you to save first. Frees about \(Fmt.gibibytes(app.reclaimable(usage))).")
+                    .help("Asks \(usage.name) to quit, as its own Quit command does: it can ask you to save first. Frees about \(Fmt.memory(app.reclaimable(usage))).")
             }
         }
         .font(.callout)
@@ -160,8 +160,8 @@ struct QuitSuggestion: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label {
                     Text(frees >= need
-                         ? "Quitting \(AppModel.names(apps)) would free about \(Fmt.gibibytes(frees)), enough to fit."
-                         : "Quitting \(AppModel.names(apps)) would free about \(Fmt.gibibytes(frees)) of the \(Fmt.gibibytes(need)) needed.")
+                         ? "Quitting \(AppModel.names(apps)) would free about \(Fmt.memory(frees)), enough to fit."
+                         : "Quitting \(AppModel.names(apps)) would free about \(Fmt.memory(frees)) of the \(Fmt.memory(need)) needed.")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: { Image(systemName: "lightbulb").foregroundStyle(Spectral.amber) }
                 .font(.callout)
@@ -204,7 +204,7 @@ struct PressureBanner: View {
                 Image(systemName: "gauge.with.dots.needle.67percent").foregroundStyle(Spectral.danger).font(.title3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Memory is short while \(notice.model) runs").font(.callout.weight(.semibold))
-                    Text("macOS is compressing and swapping, which slows the model. Quitting apps you are not using would free about \(Fmt.gibibytes(notice.freesBytes)).")
+                    Text("macOS is compressing and swapping, which slows the model. Quitting apps you are not using would free about \(Fmt.memory(notice.freesBytes)).")
                         .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

@@ -56,8 +56,8 @@ struct IdleBanner: View {
             Image(systemName: "moon.zzz.fill").foregroundStyle(Spectral.amber).font(.title3)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(notice.model) has been idle for \(notice.minutes) minutes").font(.callout.weight(.semibold))
-                Text(String(format: "It holds %.1f GB%@. The router starts it again on the next request.", notice.gigabytes,
-                            notice.pressure ? " while memory is short" : "")).font(.caption).foregroundStyle(Spectral.inkSecondary)
+                Text("It holds \(Fmt.memory(Int64(notice.gigabytes * 1_073_741_824)))\(notice.pressure ? " while memory is short" : ""). The router starts it again on the next request.")
+                    .font(.caption).foregroundStyle(Spectral.inkSecondary)
             }
             Spacer()
             Button("Stop Model") { app.stop(notice.engineID) }.buttonStyle(.borderedProminent).tint(Spectral.amber)
@@ -107,10 +107,10 @@ struct MemoryCard: View {
             MemoryBar(memory: memory)
             FlowRow(spacing: 14) {
                 // A running model's weights are held by the GPU, which macOS counts as wired.
-                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.gb(memory.wiredGB), color: Spectral.lilac)
-                LegendItem(name: "Compressed", value: Fmt.bytes(memory.compressedBytes), color: Spectral.amber)
-                LegendItem(name: "Apps", value: Fmt.gb(appsGB), color: Spectral.cobalt)
-                LegendItem(name: "Free", value: Fmt.gb(memory.availableGB), color: Spectral.hairline)
+                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac)
+                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.amber)
+                LegendItem(name: "Apps", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt)
+                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
             }
             Spacer(minLength: 0)
             SwapLine(memory: memory)
@@ -136,7 +136,7 @@ struct SwapLine: View {
                 Text("Swap").font(.callout.weight(.semibold))
                 Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 Spacer()
-                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.gb(gb)) of \(Fmt.gb(memory.swapTotalGB))")
+                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.memory(memory.swapUsedBytes)) of \(Fmt.memory(memory.swapTotalBytes))")
                     .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
             }
             if memory.swapTotalBytes > 0 {
@@ -164,7 +164,7 @@ struct LibraryCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("\(lib.modelCount)").font(Spectral.number(36))
                     Text(lib.modelCount == 1 ? "model" : "models").foregroundStyle(Spectral.inkSecondary)
-                    Text("· \(Fmt.bytes(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
+                    Text("· \(Fmt.disk(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
                 }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
                 Spacer(minLength: 0)
@@ -192,7 +192,7 @@ struct KindBar: View {
         VStack(alignment: .leading, spacing: 10) {
             HalftoneBar(segments: parts.map { .init(fraction: Double($0.1) / Double(max(total, 1)), color: $0.0.tint) })
             FlowRow(spacing: 14) {
-                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.bytes(b), color: k.tint) }
+                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.disk(b), color: k.tint) }
             }
         }
     }
@@ -240,9 +240,9 @@ struct RunningEngineCard: View {
                         GridRow {
                             Text("Memory").foregroundStyle(.secondary)
                             if let w = engine.weightsBytes, let k = engine.workingBytes, f > k {
-                                Text("\(Fmt.bytes(f)) (model \(Fmt.bytes(w)), working \(Fmt.bytes(k)))").monospacedDigit()
+                                Text("\(Fmt.memory(f)) (model \(Fmt.memory(w)), working \(Fmt.memory(k)))").monospacedDigit()
                             } else {
-                                Text(Fmt.bytes(f)).monospacedDigit()
+                                Text(Fmt.memory(f)).monospacedDigit()
                             }
                         }
                     }
@@ -297,7 +297,7 @@ struct QuickStartCard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.name).lineLimit(1)
-                        Text([m.parameters, m.quant, Fmt.bytes(m.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text([m.parameters, m.quant, Fmt.disk(m.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()

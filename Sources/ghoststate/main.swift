@@ -48,8 +48,8 @@ MODELS AND SYSTEM
 func die(_ message: String, code: Int32 = 1) -> Never {
     FileHandle.standardError.write(Data("ghoststate: \(message)\n".utf8)); exit(code)
 }
-func gb(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1e9) }
-func gib(_ v: Double) -> String { String(format: "%.1f GB", v) }
+/// File and download sizes as Finder counts them; memory goes through ByteFormat.memory (see ByteFormat).
+func disk(_ bytes: Int64) -> String { ByteFormat.disk(bytes) }
 func printJSON<T: Encodable>(_ value: T) {
     print(String(decoding: (try? GhostJSON.encoder(pretty: true).encode(value)) ?? Data("null".utf8), as: UTF8.self))
 }
@@ -72,7 +72,7 @@ func client() async -> GhostClient {
 
 func memoryLine(_ m: MemoryInfo) -> String {
     let swapPct = m.swapTotalBytes > 0 ? Int(Double(m.swapUsedBytes) / Double(m.swapTotalBytes) * 100) : 0
-    return "Memory  \(gib(m.availableGB)) free of \(gib(m.totalGB)) · swap \(gib(m.swapUsedGB)) of \(gib(m.swapTotalGB)) (\(swapPct)%) · pressure \(m.pressure.rawValue)"
+    return "Memory  \(ByteFormat.memory(m.availableBytes)) free of \(ByteFormat.macMemory(m.totalBytes)) · swap \(ByteFormat.memory(m.swapUsedBytes)) of \(ByteFormat.memory(m.swapTotalBytes)) (\(swapPct)%) · pressure \(m.pressure.rawValue)"
 }
 
 /// Waits for a job and prints its outcome. Exits non-zero on failure.
@@ -143,7 +143,7 @@ case "status":
     for e in s.engines {
         var line = "\(e.name.rightPad(10)) \(e.installed ? e.status.rawValue : "not installed")"
         if let r = e.run { line += " · \(r.modelName) · port \(r.port)" }
-        if let f = e.footprintBytes { line += " · \(gb(Int64(f))) in use" }
+        if let f = e.footprintBytes { line += " · \(ByteFormat.memory(f)) in use" }
         if e.status == .external { line += " · started outside Ghost State" }
         print(line)
         if let why = e.lastExit { print("           \(why)") }
@@ -233,21 +233,21 @@ case "models":
         for m in group {
             let name = m.name.count > width ? String(m.name.prefix(width - 1)) + "…" : m.name.rightPad(width)
             let details = [m.parameters, m.architecture].filter { !$0.isEmpty }.joined(separator: " · ")
-            print("  \(name)  \(gb(m.sizeBytes).leftPad(8))  \(m.format.rawValue.rightPad(11)) \(m.quant.rightPad(8)) \((m.engines.isEmpty ? "–" : m.engines.joined(separator: ",")).rightPad(26)) \(details)")
+            print("  \(name)  \(disk(m.sizeBytes).leftPad(8))  \(m.format.rawValue.rightPad(11)) \(m.quant.rightPad(8)) \((m.engines.isEmpty ? "–" : m.engines.joined(separator: ",")).rightPad(26)) \(details)")
         }
     }
-    print("\(models.count) models, \(gb(models.reduce(0) { $0 + $1.sizeBytes })) total")
+    print("\(models.count) models, \(disk(models.reduce(0) { $0 + $1.sizeBytes })) total")
 
 case "library":
     let c = await client()
     let lib: LibrarySummary
     do { lib = try await c.library() } catch { die(error.localizedDescription) }
     if json { printJSON(lib); break }
-    print("\(lib.modelCount) models, \(gb(lib.totalBytes))")
-    for kind in ModelKind.allCases { if let b = lib.bytesByKind[kind.rawValue] { print("  \(kind.label.rightPad(10)) \(gb(b).leftPad(9))") } }
+    print("\(lib.modelCount) models, \(disk(lib.totalBytes))")
+    for kind in ModelKind.allCases { if let b = lib.bytesByKind[kind.rawValue] { print("  \(kind.label.rightPad(10)) \(disk(b).leftPad(9))") } }
     print("")
     for v in lib.volumes {
-        print("\(v.name): \(gb(v.freeBytes)) free of \(gb(v.totalBytes)) · models use \(gb(v.modelBytes))")
+        print("\(v.name): \(disk(v.freeBytes)) free of \(disk(v.totalBytes)) · models use \(disk(v.modelBytes))")
     }
 
 case "reveal":
@@ -264,14 +264,14 @@ case "trash":
     let model = await findModel(args[1], with: c)
     let target = Library.trashTarget(for: model)
     print("Move to the Trash: \(target)")
-    print("  \(model.name) · \(gb(model.sizeBytes)) · you can put it back from the Trash")
+    print("  \(model.name) · \(disk(model.sizeBytes)) · you can put it back from the Trash")
     if !args.contains("--yes") {
         print("Type the model name to confirm: ", terminator: "")
         guard readLine(strippingNewline: true) == model.name else { die("not confirmed; nothing was moved") }
     }
     do {
         let r = try await c.trash(modelID: model.id, confirmName: model.name)
-        print("✓ Moved to the Trash (\(gb(r.freedBytes)) freed once the Trash is emptied)")
+        print("✓ Moved to the Trash (\(disk(r.freedBytes)) freed once the Trash is emptied)")
     } catch { die(error.localizedDescription) }
 
 case "fit":
@@ -309,9 +309,9 @@ case "history":
     print("time     free      swap    pressure  engine     speed")
     for s in samples {
         let p = s.pressure >= 4 ? "critical" : s.pressure >= 2 ? "warning" : "normal"
-        let engine = s.engineBytes.map { gb(Int64($0)) } ?? "–"
+        let engine = s.engineBytes.map { ByteFormat.memory($0) } ?? "–"
         let speed = s.tokensPerSecond.map { $0 > 0 ? String(format: "%.0f tok/s", $0) : "idle" } ?? ""
-        print("\(fmt.string(from: s.time).rightPad(8)) \(gb(Int64(s.availableBytes)).leftPad(8))  \(gb(Int64(s.swapUsedBytes)).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
+        print("\(fmt.string(from: s.time).rightPad(8)) \(ByteFormat.memory(s.availableBytes).leftPad(8))  \(ByteFormat.memory(s.swapUsedBytes).leftPad(8))  \(p.rightPad(8))  \(engine.rightPad(9))  \(speed)")
     }
 
 case "test":
@@ -383,7 +383,7 @@ case "files":
     if choices.isEmpty { print("\(args[1]) has no GGUF files."); break }
     for ch in choices {
         let mark = ch.downloaded ? "downloaded" : ch.fit.verdict == .fits ? "fits" : ch.fit.verdict == .tight ? "fits if you close apps" : "too big for this Mac"
-        print("\(ch.variant.name.rightPad(48)) \(gb(ch.variant.totalBytes).leftPad(9))  \(mark)\(ch.variant.files.count > 1 ? "  (\(ch.variant.files.count) files)" : "")")
+        print("\(ch.variant.name.rightPad(48)) \(disk(ch.variant.totalBytes).leftPad(9))  \(mark)\(ch.variant.files.count > 1 ? "  (\(ch.variant.files.count) files)" : "")")
     }
     print("\nDownload with: ghoststate download \(args[1]) NAME")
 
@@ -463,9 +463,9 @@ case "apps":
     let apps = AppMemory.snapshot(excluding: Set(engines))
     if args.contains("--json") { printJSON(apps); break }
     let mem = SystemStats.memory()
-    let gib = { (b: UInt64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+    let gib = { (b: UInt64) in ByteFormat.memory(b) }
     let share = QuitAdvice.reclaimShare(memory: mem, apps: apps)
-    print("In use \(gib(mem.totalBytes - mem.availableBytes)) of \(gib(mem.totalBytes)). App figures are Activity Monitor's (they include compressed")
+    print("In use \(gib(mem.totalBytes - mem.availableBytes)) of \(ByteFormat.macMemory(mem.totalBytes)). App figures are Activity Monitor's (they include compressed")
     print("and swapped memory); quitting an app frees about \(Int(share * 100))% of its figure right now.\n")
     for (c, b) in AppMemory.byCategory(apps) { print(c.title.rightPad(24) + gib(b).leftPad(9)) }
     print("")
@@ -496,7 +496,7 @@ case "join":
     let model = await findModel(args[1], with: c)
     let job: JobRecord
     do { job = try await c.join(modelID: model.id) } catch { die(error.localizedDescription) }
-    print("Joining \(model.name) into one file (\(gb(model.sizeBytes + (model.companions.engram.map { Int64(Files.size(atPath: $0)) } ?? 0))))…")
+    print("Joining \(model.name) into one file (\(disk(model.sizeBytes + (model.companions.engram.map { Int64(Files.size(atPath: $0)) } ?? 0))))…")
     while true {
         guard let j = try? await c.job(job.id) else { break }
         if j.status != .running { break }
@@ -533,7 +533,7 @@ case "ps":
     let matches = Processes.all().filter { pids.contains($0.pid) }
     if json { printJSON(matches); break }
     for p in matches {
-        print("\(String(p.pid).leftPad(7))  \((Processes.footprint(p.pid).map { gb(Int64($0)) } ?? "?").leftPad(8))  \(p.commandLine.prefix(120))")
+        print("\(String(p.pid).leftPad(7))  \((Processes.footprint(p.pid).map { ByteFormat.memory($0) } ?? "?").leftPad(8))  \(p.commandLine.prefix(120))")
     }
     if matches.isEmpty { print("No matching processes.") }
 

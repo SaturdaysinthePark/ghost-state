@@ -21,7 +21,7 @@ public enum GGUFMerge {
             case .duplicateTensor(let n): return "Both files contain the tensor “\(n)”, so they cannot be joined."
             case .alignmentMismatch(let p): return "\((p as NSString).lastPathComponent) uses a different data alignment and cannot be joined."
             case .notEnoughSpace(let need, let free):
-                return String(format: "Joining needs %.1f GB of free disk space; %.1f GB is free.", Double(need) / 1e9, Double(free) / 1e9)
+                return "Joining needs \(ByteFormat.disk(need)) of free disk space; \(ByteFormat.disk(free)) is free."
             case .outputExists(let p): return "\(p) already exists."
             case .io(let why): return why
             }

@@ -623,7 +623,7 @@ struct ModelCard: View {
                     .lineLimit(1).truncationMode(.middle)
                 if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
                 Spacer()
-                Text(Fmt.bytes(ch.variant.totalBytes)).font(Spectral.number(17))
+                Text(Fmt.disk(ch.variant.totalBytes)).font(Spectral.number(17))
             }
             QualitySlider(stops: choices.map(\.variant.label),
                           selection: $index, recommended: recommended,
@@ -673,7 +673,7 @@ struct ModelCard: View {
                         if i == recommended { Text("Recommended").font(.caption).foregroundStyle(Spectral.mint) }
                         Spacer()
                         if ch.downloaded { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok) }
-                        Text(Fmt.bytes(ch.variant.totalBytes) + (ch.variant.files.count > 1 ? " · \(ch.variant.files.count) files" : ""))
+                        Text(Fmt.disk(ch.variant.totalBytes) + (ch.variant.files.count > 1 ? " · \(ch.variant.files.count) files" : ""))
                             .foregroundStyle(.secondary).monospacedDigit()
                     }
                     .padding(.vertical, 7).padding(.horizontal, 10)

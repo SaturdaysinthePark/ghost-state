@@ -184,7 +184,7 @@ public enum HubError: Error, LocalizedError, Equatable {
         case .checksumMismatch(let f): return "\(f) did not match its published checksum; the download was discarded. Try again."
         case .incomplete(let f): return "\(f) stopped part way; downloading it again picks up where it left off."
         case .notEnoughSpace(let need, let free):
-            return String(format: "The download needs %.1f GB of free disk space; %.1f GB is free.", Double(need) / 1e9, Double(free) / 1e9)
+            return "The download needs \(ByteFormat.disk(need)) of free disk space; \(ByteFormat.disk(free)) is free."
         case .cancelled: return "Cancelled."
         }
     }

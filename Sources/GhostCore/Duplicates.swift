@@ -119,14 +119,14 @@ extension FitEstimate {
         else if total + (3 << 29) <= budget { e.verdict = .fits }
         else if total <= budget + total / 4 { e.verdict = .tight }
         else { e.verdict = .tooBig }
-        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+        let gb = { (b: Int64) in ByteFormat.memory(b) }
         let need = "Used \(gb(m.bytes)) when it last ran at \(m.contextTokens / 1024)K context; about \(gb(total)) at this context"
         switch e.verdict {
         case .fits: e.message = "\(need). \(gb(budget)) is free."
         case .tight: e.message = "\(need), but only \(gb(budget)) is free: macOS will compress or swap other apps' memory."
         case .tooBig: e.message = FitEstimate.macCanHold(total, ramBytes: ram)
             ? "\(need), but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
-            : "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a shorter context or a smaller model."
+            : "\(need), more than this Mac's \(ByteFormat.macMemory(UInt64(ram))) can hold. Choose a shorter context or a smaller model."
         }
         return e
     }
