@@ -85,11 +85,21 @@ public struct HelperInfo: Codable, Sendable, Hashable {
         self.executable = executable; self.executableModified = executableModified
     }
 
-    /// True when this helper runs `path` and that file has changed since it started (a newer build).
-    public func isOutdated(comparedWith path: String) -> Bool {
-        guard let exe = executable, let started = executableModified,
-              Files.realPath(exe) == Files.realPath(path) else { return false }
-        return abs(Files.modificationTime(atPath: path) - started) > 0.5
+    /// True when a caller whose own helper program is `path`, at `version`, should replace this
+    /// helper: its program is gone (the app moved or was deleted); it is the same file, changed
+    /// since it started (rebuilt or updated in place); or it is another copy (the app moved from
+    /// Downloads, or run from a translocated path) that is a newer version, or the same version
+    /// built later. An older copy never replaces a newer helper.
+    public func isOutdated(comparedWith path: String, version callerVersion: String = ghostStateVersion) -> Bool {
+        guard let exe = executable, let started = executableModified else { return false }
+        if !Files.isFile(atPath: exe) { return true }
+        let theirs = Files.modificationTime(atPath: path)
+        if Files.realPath(exe) == Files.realPath(path) { return abs(theirs - started) > 0.5 }
+        // Another copy replaces it only with a helper that is really there.
+        guard Files.isFile(atPath: path) else { return false }
+        if UpdateCheck.isNewer(callerVersion, than: version) { return true }
+        if UpdateCheck.isNewer(version, than: callerVersion) { return false }
+        return theirs > started + 1
     }
 
     /// Asks an outdated helper to stop (models keep running; the next helper takes them back) and
@@ -97,7 +107,7 @@ public struct HelperInfo: Codable, Sendable, Hashable {
     public static func retireOutdated(stateDirectory: URL = GhostPaths.defaultStateDirectory, helper path: String) async -> Bool {
         guard let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("helper.json")),
               let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data),
-              Processes.isAlive(info.pid), info.isOutdated(comparedWith: path) else { return false }
+              Processes.isAlive(info.pid), info.isOutdated(comparedWith: path, version: ghostStateVersion) else { return false }
         // Not in the middle of a start, download or install: that would leave an engine loading with
         // nobody watching it, or cut a download. The old helper keeps serving; it is replaced next time.
         let busyKinds: Set<String> = ["start", "download", "join", "install", "update"]

@@ -68,7 +68,10 @@ extension String {
 let stateDir = GhostPaths.defaultStateDirectory
 func client() async -> GhostClient {
     // From this program's real file, never from argv[0] (a bare name when run through PATH).
-    do { return try await GhostClient.connect(stateDirectory: stateDir, launching: HelperLocator.find()) }
+    let helper = HelperLocator.find()
+    // An older helper (or one whose app was moved or deleted) is replaced, as the app does.
+    if let helper, await HelperInfo.retireOutdated(stateDirectory: stateDir, helper: helper) { try? await Task.sleep(nanoseconds: 300_000_000) }
+    do { return try await GhostClient.connect(stateDirectory: stateDir, launching: helper) }
     catch { die(error.localizedDescription) }
 }
 

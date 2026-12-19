@@ -138,6 +138,29 @@ func makeServiceChecks() -> [Check] { [
         }
     }),
 
+    ("helper: an older or vanished helper is replaced, from another copy too, never a newer one (LIFE-11)", {
+        let d = tempDir()
+        let downloads = d + "/Downloads/Ghost State.app/Contents/MacOS/ghoststated"
+        let applications = d + "/Applications/Ghost State.app/Contents/MacOS/ghoststated"
+        writeFile(downloads, bytes: 10); writeFile(applications, bytes: 10)
+        func set(_ path: String, _ t: Double) { try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: t)], ofItemAtPath: path) }
+        set(downloads, 1_000); set(applications, 2_000)
+        // Running from Downloads; the app was then copied to Applications with a newer build.
+        let running = HelperInfo(port: 1, pid: 1, version: "0.1.0", executable: downloads, executableModified: 1_000)
+        expect(running.isOutdated(comparedWith: applications, version: "0.1.0"), "a later build of the same version, elsewhere")
+        expect(running.isOutdated(comparedWith: applications, version: "0.2.0"), "a newer version, elsewhere")
+        // An older copy never replaces a newer helper.
+        let newer = HelperInfo(port: 1, pid: 1, version: "0.2.0", executable: applications, executableModified: 2_000)
+        expect(!newer.isOutdated(comparedWith: downloads, version: "0.1.0"), "an older version replaced a newer helper")
+        expect(!running.isOutdated(comparedWith: downloads, version: "0.1.0"), "itself, unchanged")
+        // The same path, rebuilt: as before.
+        set(downloads, 1_500)
+        expect(running.isOutdated(comparedWith: downloads, version: "0.1.0"), "rebuilt in place")
+        // Its program is gone (the app moved to the Trash): replaced by any caller.
+        try FileManager.default.removeItem(atPath: downloads)
+        expect(running.isOutdated(comparedWith: applications, version: "0.1.0"), "its program no longer exists")
+    }),
+
     ("cli: the helper is found beside the tool's real file, never in the current folder (CLI-02)", {
         // An install puts a symlink to the app's ghoststate on PATH; argv[0] is then just "ghoststate".
         let app = tempDir(), bin = tempDir(), work = tempDir()
