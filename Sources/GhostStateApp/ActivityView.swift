@@ -47,9 +47,34 @@ struct ActivityView: View {
         return out.sorted { $0.time > $1.time }
     }
 
+    /// The same failure repeated back to back (a tool retrying a model that will not start) shows as one
+    /// row with a count, not a screenful of identical rows (ACT-02).
+    private static func failureKey(_ e: Entry) -> String? {
+        switch e {
+        case .job(let j) where j.status == .failed:
+            return "j|\(j.label)|\(j.error?.split(separator: "\n").first ?? "")"
+        case .request(let r) where r.failed:
+            return "r|\(r.tool)|\(r.model)|\(r.status)|\(r.error?.split(separator: "\n").first ?? "")"
+        default: return nil
+        }
+    }
+
+    private var collapsed: (entries: [Entry], repeats: [String: Int]) {
+        var out: [Entry] = [], repeats: [String: Int] = [:], lastKey: String?
+        for e in entries.prefix(1500) {
+            let key = Self.failureKey(e)
+            if let key, key == lastKey, let kept = out.last {
+                repeats[kept.id, default: 1] += 1
+                continue
+            }
+            out.append(e); lastKey = key
+        }
+        return (out, repeats)
+    }
+
     private var days: [(day: Date, entries: [Entry])] {
         let cal = Calendar.current
-        let groups = Dictionary(grouping: entries.prefix(1500)) { cal.startOfDay(for: $0.time) }
+        let groups = Dictionary(grouping: collapsed.entries) { cal.startOfDay(for: $0.time) }
         return groups.keys.sorted(by: >).map { ($0, groups[$0]!.sorted { $0.time > $1.time }) }
     }
 
@@ -68,12 +93,13 @@ struct ActivityView: View {
                                message: "Starts, stops, downloads and every request sent through the router show up here.")
                         .frame(maxWidth: .infinity, minHeight: 200)
                 }
+                let repeats = collapsed.repeats
                 ForEach(days, id: \.day) { group in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(dayTitle(group.day)).font(.headline)
                         VStack(spacing: 0) {
                             ForEach(group.entries) { e in
-                                row(e).padding(.vertical, 7).padding(.horizontal, 12)
+                                row(e, repeats: repeats).padding(.vertical, 7).padding(.horizontal, 12)
                                 if e.id != group.entries.last?.id { Divider().opacity(0.5) }
                             }
                         }
@@ -87,10 +113,18 @@ struct ActivityView: View {
         .task { await app.refreshActivity() }
     }
 
-    @ViewBuilder private func row(_ e: Entry) -> some View {
-        switch e {
-        case .job(let j): JobRow(job: j)
-        case .request(let r): RequestRow(request: r)
+    @ViewBuilder private func row(_ e: Entry, repeats: [String: Int]) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            switch e {
+            case .job(let j): JobRow(job: j)
+            case .request(let r): RequestRow(request: r)
+            }
+            if let n = repeats[e.id], n > 1 {
+                Text("×\(n)").font(.caption.weight(.semibold)).monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Spectral.inset, in: Capsule())
+                    .help("The same failure \(n) times in a row; the newest is shown.")
+            }
         }
     }
 
