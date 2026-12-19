@@ -22,6 +22,26 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("llama.cpp: its prompt cache is bounded and counted in the fit (MEM-05)", {
+        // Measured 2026-12-19 with llama-server 1.2.0 and Qwen3-0.6B at 16K: started as Ghost State
+        // started it, each new prompt added about 386 MB (2.0 GB loaded, 4.0 GB after six prompts),
+        // toward its default 8 GB prompt cache; with --cache-ram 0 it stayed at 2.0 GB.
+        let ram: UInt64 = 36 << 30
+        let cache = LlamaCppAdapter.promptCacheMiB(totalBytes: ram)
+        expectEqual(cache, 1843)                                                  // 5% of 36 GB, under 2 GB
+        expectEqual(LlamaCppAdapter.promptCacheMiB(totalBytes: 128 << 30), 2048)
+        let model = fakeModel("Small-Q8_0")
+        let args = try LlamaCppAdapter().launchSpec(for: model, port: 8091, options: LaunchOptions(contextTokens: 16384)).arguments
+        guard let i = args.firstIndex(of: "--cache-ram") else { expect(false, "no --cache-ram in \(args)"); return }
+        expectEqual(args[i + 1], String(LlamaCppAdapter.promptCacheMiB(totalBytes: SystemStats.memory().totalBytes)))
+        // The fit counts it on llama.cpp, so the preview matches what the engine grows to.
+        let mac = MemoryInfo(totalBytes: ram, availableBytes: 20 << 30)
+        let plain = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mac, freedByStopping: 0)
+        let llama = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mac, freedByStopping: 0,
+                                         promptCacheBytes: Int64(cache) << 20)
+        expectEqual(llama.totalBytes - plain.totalBytes, Int64(cache) << 20)
+        expectEqual(llama.overheadBytes - plain.overheadBytes, Int64(cache) << 20)
+    }),
     ("fit: a memory limit counts only on Splash, the engine that keeps to one (CLI-03)", {
         let gib: Int64 = 1 << 30
         let model = ModelRecord(id: "q", name: "Qwen3.6-35B-A3B-UD-Q4_K_XL", path: "", sizeBytes: 22_400_000_000, format: .gguf, quant: "Q4_K_XL",
@@ -113,8 +133,10 @@ func makeMetricsChecks() -> [Check] { [
         // inflated running figure, though the same run answered requests at 75 tokens a second.
         let bad = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: 40_135_186_856, date: when)
         let formula = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0)
+        // On llama.cpp the formula also counts its prompt cache (MEM-05).
+        let onLlama = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [], engineID: "llamacpp")
         let withBad = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [bad], engineID: "llamacpp")
-        expectEqual(withBad.totalBytes, formula.totalBytes)                       // more than the Mac has: not a measurement
+        expectEqual(withBad.totalBytes, onLlama.totalBytes)                       // more than the Mac has: not a measurement
         expect(withBad.verdict != .tooBig, withBad.message)
         expect(!MemoryMeasurement.plausible(bad, totalBytes: mac.totalBytes), "dropped when loaded")
         // A real one, in parts: its working memory, with the weights as the formula counts them now.
@@ -129,7 +151,7 @@ func makeMetricsChecks() -> [Check] { [
         // Far above the formula (more than half again): not trusted either.
         let wild = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: formula.totalBytes * 16 / 10, date: when)
         expectEqual(FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [wild], engineID: "llamacpp").totalBytes,
-                     formula.totalBytes)
+                     onLlama.totalBytes)
         // A believable measurement past what the Mac can hold says so in the same words as the formula.
         let big = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: 32 * gib, date: when,
                                     workingBytes: 32 * gib - formula.weightsBytes, weightsBytes: formula.weightsBytes)

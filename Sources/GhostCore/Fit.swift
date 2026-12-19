@@ -100,14 +100,15 @@ public struct FitEstimate: Codable, Sendable, Hashable {
 
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
-                                streamsWeights: Bool = false) -> FitEstimate {
+                                streamsWeights: Bool = false, promptCacheBytes: Int64 = 0) -> FitEstimate {
         // The same rule the running engine's figure uses.
         let weights = EngineMemory.heldWeights(model, engram: model.companions.engram,
                                                projector: options.vision ?? true ? model.companions.visionProjector : nil,
                                                draftBytes: draft?.sizeBytes ?? 0)
         let context = model.contextMemory?.bytes(context: contextTokens)
             ?? Int64(contextTokens) * 128 * 1024   // unknown layout: assume a dense 7–8B-class cache
-        let overhead = Int64(1 << 30) + weights / 50
+        // The engine's own working memory, plus its prompt cache where it keeps one (llama.cpp).
+        let overhead = Int64(1 << 30) + weights / 50 + max(0, promptCacheBytes)
         var total = weights + context + overhead
         // Free now plus what stopping the running model frees, never more than the Mac has.
         let budget = min(Int64(memory.availableBytes) + max(0, freedByStopping), Int64(memory.totalBytes))

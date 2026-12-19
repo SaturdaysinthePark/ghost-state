@@ -101,8 +101,10 @@ extension FitEstimate {
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
                                 measured: [MemoryMeasurement], engineID: String? = nil, streamsWeights: Bool = false) -> FitEstimate {
+        // llama.cpp keeps a prompt cache beside the model (see LlamaCppAdapter.promptCacheMiB).
+        let cache = engineID == "llamacpp" ? Int64(LlamaCppAdapter.promptCacheMiB(totalBytes: memory.totalBytes)) << 20 : 0
         var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory,
-                         freedByStopping: freedByStopping, streamsWeights: streamsWeights)
+                         freedByStopping: freedByStopping, streamsWeights: streamsWeights, promptCacheBytes: cache)
         guard draft == nil, !streamsWeights, let engineID,
               let m = measured.filter({ $0.modelID == model.id && $0.engineID == engineID && MemoryMeasurement.plausible($0, totalBytes: memory.totalBytes) })
                 .min(by: { abs($0.contextTokens - contextTokens) < abs($1.contextTokens - contextTokens) })

@@ -338,10 +338,18 @@ public struct LlamaCppAdapter: EngineAdapter {
     /// llama.cpp drafts are small GGUF models (Splash's DFlash folders do not apply).
     public func acceptsDraft(_ draft: ModelRecord) -> Bool { draft.format == .gguf && Files.isFile(atPath: draft.path) }
 
+    /// The prompt cache llama-server may keep, in MiB: the smaller of 2 GB and 5% of memory. Left
+    /// to itself it keeps up to 8 GB: each new prompt adds its state (about 386 MB a prompt for
+    /// Qwen3-0.6B at 16K, measured), so a coding tool grows it by gigabytes in minutes.
+    public static func promptCacheMiB(totalBytes: UInt64) -> Int {
+        min(2048, Int((totalBytes / 20) >> 20))
+    }
+
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
         var args = ["-m", model.path, "--host", "127.0.0.1", "--port", String(port),
                     "--alias", servedModelName(for: model), "-ngl", "999", "--jinja", "--metrics",
-                    "-c", String(options.contextTokens ?? 16384)]
+                    "-c", String(options.contextTokens ?? 16384),
+                    "--cache-ram", String(Self.promptCacheMiB(totalBytes: SystemStats.memory().totalBytes))]
         // Qwen4-style models ship their per-layer embedding ("engram") table as a separate file.
         if let engram = model.companions.engram {
             args += ["--ple", engram, "-ot", "per_layer_token_embd=CPU"]
