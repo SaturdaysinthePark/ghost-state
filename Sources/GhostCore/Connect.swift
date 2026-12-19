@@ -370,9 +370,15 @@ public enum RouterChat {
         public var seconds: Double
         /// Generation speed after the first token.
         public var tokensPerSecond: Double?
+        /// The engine stopped because it reached the token limit, not because the answer was finished.
+        public var stoppedAtLimit: Bool?
     }
 
-    public static func stream(model: String, messages: [Message], maxTokens: Int = 2048, temperature: Double? = nil,
+    /// The most a chat answer may run to. Engines differ when none is sent (mlx_lm.server stops at 512),
+    /// so a high cap is sent instead; an engine still stops at the end of its context.
+    public static let answerTokenLimit = 32768
+
+    public static func stream(model: String, messages: [Message], maxTokens: Int = answerTokenLimit, temperature: Double? = nil,
                               port: Int = ModelRouter.defaultPort, client: String = "Ghost State Chat") -> AsyncThrowingStream<Event, Error> {
         var body: [String: JSONValue] = [
             "model": .string(model), "stream": true, "max_tokens": .number(Double(maxTokens)),
@@ -388,6 +394,7 @@ public enum RouterChat {
                 var first: Date?
                 var chunks = 0
                 var usage: (Int?, Int?) = (nil, nil)
+                var stoppedAtLimit = false
                 do {
                     for try await line in HTTPClient.streamLines(url, json: request, timeout: 3600, headers: ["X-GhostState-Client": client]) {
                         if line.hasPrefix("status: ") {
@@ -409,7 +416,9 @@ public enum RouterChat {
                         if let u = chunk["usage"], u != .null {
                             usage = (u["prompt_tokens"]?.numberValue.map { Int($0) }, u["completion_tokens"]?.numberValue.map { Int($0) })
                         }
-                        guard case .array(let choices)? = chunk["choices"], let delta = choices.first?["delta"] else { continue }
+                        guard case .array(let choices)? = chunk["choices"], let choice = choices.first else { continue }
+                        if choice["finish_reason"]?.stringValue == "length" { stoppedAtLimit = true }
+                        guard let delta = choice["delta"] else { continue }
                         for key in ["reasoning_content", "reasoning"] {
                             if let r = delta[key]?.stringValue, !r.isEmpty {
                                 if first == nil { first = Date() }
@@ -429,7 +438,8 @@ public enum RouterChat {
                     continuation.yield(.done(Stats(promptTokens: usage.0, completionTokens: tokens,
                                                    timeToFirstToken: first.map { $0.timeIntervalSince(t0) },
                                                    seconds: end.timeIntervalSince(t0),
-                                                   tokensPerSecond: decode > 0 ? Double(max(0, tokens - 1)) / decode : nil)))
+                                                   tokensPerSecond: decode > 0 ? Double(max(0, tokens - 1)) / decode : nil,
+                                                   stoppedAtLimit: stoppedAtLimit ? true : nil)))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

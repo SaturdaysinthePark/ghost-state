@@ -256,6 +256,10 @@ struct TurnView: View {
                 }
             }
             if let e = turn.error { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(Spectral.danger).textSelection(.enabled) }
+            if turn.stats?.stoppedAtLimit == true {
+                Label("Stopped at the length limit: the model may not have finished.", systemImage: "scissors")
+                    .font(.caption).foregroundStyle(Spectral.amber)
+            }
             if let s = turn.stats { StatsLine(stats: s) }
         }
         .padding(12)

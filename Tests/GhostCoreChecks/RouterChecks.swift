@@ -60,6 +60,31 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("chat: answers are not capped at 2,048 tokens, and a cut-off answer says so (UIC-05)", {
+        let sent = LockedBox<JSONValue?>(nil)
+        let server = HTTPServer(port: 0) { req in
+            sent.update { $0 = try? JSONDecoder().decode(JSONValue.self, from: req.body) }
+            let lines = [
+                #"data: {"choices":[{"index":0,"delta":{"content":"Once upon"},"finish_reason":null}]}"#,
+                #"data: {"choices":[{"index":0,"delta":{"content":" a time"},"finish_reason":"length"}]}"#,
+                #"data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}"#,
+                "data: [DONE]", ""]
+            return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream"],
+                                body: .data(Data(lines.joined(separator: "\n\n").utf8)))
+        }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        var stats: RouterChat.Stats?
+        var text = ""
+        for try await e in RouterChat.stream(model: "m", messages: [.init(role: "user", content: "story")], port: port) {
+            if case .text(let t) = e { text += t }
+            if case .done(let s) = e { stats = s }
+        }
+        let cap = sent.get()?["max_tokens"]?.numberValue ?? .infinity
+        expect(cap > 2048, "Chat asks for at most \(cap) tokens")
+        expect(text == "Once upon a time", text)
+        expect(stats?.stoppedAtLimit == true, "a reply cut at the length limit is not marked: \(String(describing: stats))")
+    }),
     ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
         for tool in ConnectGuide.Tool.allCases {
             let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)
