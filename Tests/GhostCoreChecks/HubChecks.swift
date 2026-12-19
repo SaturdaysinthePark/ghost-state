@@ -52,6 +52,19 @@ final class FakeHub: @unchecked Sendable {
 }
 
 func makeHubChecks() -> [Check] { [
+    ("hub: a dropped connection is tried again; other errors are not", {
+        let tries = LockedBox(0)
+        try await Hub.retryingDrops(tries: 3, isCancelled: { false }) {
+            tries.update { $0 += 1 }
+            if tries.get() < 2 { throw URLError(.networkConnectionLost) }
+        }
+        expectEqual(tries.get(), 2)
+        let other = LockedBox(0)
+        do {
+            try await Hub.retryingDrops(tries: 3, isCancelled: { false }) { other.update { $0 += 1 }; throw URLError(.badURL) }
+        } catch {}
+        expectEqual(other.get(), 1)
+    }),
     ("hub: README summaries leave out code blocks and empty links", {
         let md = "This model was converted to MLX format from [small](), a speech recognition model by OpenAI.\n\n```\ngit clone https://github.com/ml-explore/mlx-examples.git\npip install -r requirements.txt\n```\n"
         let s = Hub.summary(of: md)

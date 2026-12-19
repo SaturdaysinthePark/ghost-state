@@ -268,6 +268,21 @@ public enum Hub {
         .sorted { $0.totalBytes < $1.totalBytes }
     }
 
+    /// Runs `body` again after a network drop (lost connection, timeout, offline for a moment),
+    /// waiting 2, 4, 8, 16 s; other errors, and cancelling, end it at once.
+    public static func retryingDrops(tries: Int = 5, isCancelled: @Sendable () -> Bool, _ body: () async throws -> Void) async throws {
+        var attempt = 0
+        while true {
+            do { try await body(); return }
+            catch let e as URLError where Self.transient.contains(e.code) && attempt + 1 < tries && !isCancelled() {
+                attempt += 1
+                try? await Task.sleep(nanoseconds: UInt64(1 << attempt) * 1_000_000_000)
+            }
+        }
+    }
+    static let transient: Set<URLError.Code> = [.networkConnectionLost, .timedOut, .notConnectedToInternet,
+                                                 .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed]
+
     /// A draft model for speculative decoding, by its file name.
     static func isDraft(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
@@ -328,8 +343,11 @@ public enum Hub {
             let url = base.appendingPathComponent("\(repo)/resolve/main/\(file.path)")
             let before = done
             do {
-                try await FileDownload.run(url: url, to: dest, expectedSize: file.size, sha256: file.sha256, token: nil,
-                                           progress: { progress(before + $0, total) }, isCancelled: isCancelled)
+                // A dropped connection on a long download carries on from the partial file (up to 5 tries).
+                try await retryingDrops(isCancelled: isCancelled) {
+                    try await FileDownload.run(url: url, to: dest, expectedSize: file.size, sha256: file.sha256, token: nil,
+                                               progress: { progress(before + $0, total) }, isCancelled: isCancelled)
+                }
             } catch HubError.http(let status, _) where (status == 401 || status == 403) {
                 guard let token else { throw HubError.needsAccess(repo) }
                 do {

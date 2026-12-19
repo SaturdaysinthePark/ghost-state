@@ -41,14 +41,19 @@ func freePort() -> Int {
 }
 private let givenPorts = LockedBox<Set<Int>>([])
 
+/// A port that binds now, from 20000–39999: below the range macOS takes outgoing connections'
+/// local ports from (49152 and up), so a check's own client can't grab it before the engine binds.
 private func probePort() -> Int {
-    let fd = socket(AF_INET, SOCK_STREAM, 0)
-    defer { close(fd) }
-    var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-    _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-    var bound = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-    _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
-    return Int(UInt16(bigEndian: bound.sin_port))
+    for _ in 0..<200 {
+        let port = Int.random(in: 20000..<40000)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = in_port_t(UInt16(port).bigEndian)
+        let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        if ok == 0 { return port }
+    }
+    return Int.random(in: 20000..<40000)
 }
 
 func fakeModel(_ name: String = "Tiny-Q4_K_M", format: ModelFormat = .gguf) -> ModelRecord {
