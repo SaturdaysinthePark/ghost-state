@@ -27,7 +27,21 @@ struct FakeAdapter: EngineAdapter {
     }
 }
 
+/// A port no other part of this run has been given. macOS can hand the same free port out twice
+/// when nothing has bound it yet (a check asking for three before starting any engine), so the
+/// ports given out are remembered.
 func freePort() -> Int {
+    for _ in 0..<50 {
+        let p = probePort()
+        var fresh = false
+        givenPorts.update { fresh = $0.insert(p).inserted }
+        if fresh { return p }
+    }
+    return probePort()
+}
+private let givenPorts = LockedBox<Set<Int>>([])
+
+private func probePort() -> Int {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     defer { close(fd) }
     var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_addr.s_addr = inet_addr("127.0.0.1")
