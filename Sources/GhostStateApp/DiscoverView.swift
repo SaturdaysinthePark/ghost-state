@@ -21,6 +21,7 @@ struct DiscoverView: View {
     /// Which formats to look for: "both" (default), "gguf" or "mlx". MLX is usually fastest on Apple silicon.
     @AppStorage("discoverFormat") private var format = "both"
     @State private var size: SizeFilter = .any
+    @State private var download: DownloadFilter = .any
     @State private var capabilities: Set<HubFacts.Capability> = []
     @State private var publisher = ""
     /// Show results as a sortable table (with "Runs on", likes, dates…) instead of the compact list.
@@ -43,6 +44,23 @@ struct DiscoverView: View {
         }
     }
 
+    /// How much the usual download takes, worked out from the parameter count (unknown sizes only pass "any").
+    enum DownloadFilter: String, CaseIterable, Identifiable {
+        case any = "Any download size", small = "Under 5 GB", medium = "5–15 GB", large = "15–30 GB", huge = "Over 30 GB"
+        var id: String { rawValue }
+        func contains(_ bytes: Int64?) -> Bool {
+            guard let bytes else { return self == .any }
+            let gb = Double(bytes) / 1e9
+            switch self {
+            case .any: return true
+            case .small: return gb < 5
+            case .medium: return gb >= 5 && gb < 15
+            case .large: return gb >= 15 && gb <= 30
+            case .huge: return gb > 30
+            }
+        }
+    }
+
     private var memoryBytes: UInt64 { UInt64(app.totalMemoryGB * 1_073_741_824) }
     private var isBrowsing: Bool { query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -50,6 +68,7 @@ struct DiscoverView: View {
         let f = m.facts
         if fitsOnly, f.likelyFits(memoryBytes: memoryBytes) == false { return false }
         if !size.contains(f.billions) { return false }
+        if !download.contains(f.typicalBytes) { return false }
         if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
         if !publisher.isEmpty, f.publisher != publisher { return false }
         if !engine.isEmpty {
@@ -203,6 +222,7 @@ struct DiscoverView: View {
         if format != "both" { a.append(ActiveFilter(title: format == "gguf" ? "GGUF only" : format == "muse" ? "Muse only" : "MLX only") { format = "both" }) }
         if !engine.isEmpty { a.append(ActiveFilter(title: "Runs on " + engineTitle) { engine = "" }) }
         if size != .any { a.append(ActiveFilter(title: size.rawValue) { size = .any }) }
+        if download != .any { a.append(ActiveFilter(title: download.rawValue) { download = .any }) }
         for c in [HubFacts.Capability.coding, .vision, .reasoning] where capabilities.contains(c) {
             a.append(ActiveFilter(title: c.title) { capabilities.remove(c) })
         }
@@ -210,7 +230,7 @@ struct DiscoverView: View {
         return a
     }
 
-    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; capabilities = []; publisher = ""; engine = "" }
+    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; download = .any; capabilities = []; publisher = ""; engine = "" }
 
     private var engineTitle: String {
         engine == "installed" ? "an installed engine" : app.adapters.first { $0.id == engine }?.displayName ?? engine
@@ -219,34 +239,36 @@ struct DiscoverView: View {
     /// Engines that run downloads from Hugging Face, for the "Runs on" filter.
     private var downloadEngines: [any EngineAdapter] { app.adapters.filter { !$0.hubFormats.isEmpty } }
 
+    private var formatTitle: String {
+        switch format { case "gguf": "GGUF only"; case "mlx": "MLX only"; case "muse": "Muse only"; default: "Any format" }
+    }
+
+    /// One entry per filter, each a sub-menu that shows what it is set to, so the menu stays short.
     private var filterMenu: [MenuEntry] {
-        var m: [MenuEntry] = [
-            .item("Fits my Mac", checked: fitsOnly) { fitsOnly.toggle() },
-            .divider,
-            .header("Format"),
-            .item("GGUF and MLX", checked: format == "both") { format = "both" },
-            .item("GGUF only", checked: format == "gguf") { format = "gguf" },
-            .item("MLX only", checked: format == "mlx") { format = "mlx" },
-            .item("Muse only", checked: format == "muse") { format = "muse" },
-            .divider,
-            .submenu(engine.isEmpty ? "Runs on" : "Runs on: " + engineTitle,
-                     [.item("Any engine", checked: engine.isEmpty) { engine = "" },
-                      .item("An engine I have installed", checked: engine == "installed") { engine = "installed" }, .divider]
-                     + downloadEngines.map { a in .item(a.displayName, checked: engine == a.id) { engine = a.id } }),
-            .divider,
-            .header("Size"),
-        ]
-        m += SizeFilter.allCases.map { sz in .item(sz.rawValue, checked: size == sz) { size = sz } }
-        m += [.divider, .header("Good at")]
-        m += [HubFacts.Capability.coding, .vision, .reasoning].map { c in
+        func label(_ title: String, _ value: String?) -> String { value.map { title + ": " + $0 } ?? title }
+        let formats: [MenuEntry] = [("both", "Any format"), ("gguf", "GGUF only"), ("mlx", "MLX only"), ("muse", "Muse only")]
+            .map { f in .item(f.1, checked: format == f.0) { format = f.0 } }
+        let engines: [MenuEntry] = [.item("Any engine", checked: engine.isEmpty) { engine = "" },
+                                    .item("An engine I have installed", checked: engine == "installed") { engine = "installed" }, .divider]
+            + downloadEngines.map { a in .item(a.displayName, checked: engine == a.id) { engine = a.id } }
+        let goodAt: [MenuEntry] = [HubFacts.Capability.coding, .vision, .reasoning].map { c in
             .item(c.title, checked: capabilities.contains(c)) {
                 if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
             }
         }
+        var m: [MenuEntry] = [
+            .item("Fits my Mac", checked: fitsOnly) { fitsOnly.toggle() },
+            .divider,
+            .submenu(label("Format", format == "both" ? nil : formatTitle), formats),
+            .submenu(label("Runs on", engine.isEmpty ? nil : engineTitle), engines),
+            .submenu(label("Model size", size == .any ? nil : size.rawValue), SizeFilter.allCases.map { sz in .item(sz.rawValue, checked: size == sz) { size = sz } }),
+            .submenu(label("Download size", download == .any ? nil : download.rawValue), DownloadFilter.allCases.map { d in .item(d.rawValue, checked: download == d) { download = d } }),
+            .submenu(label("Good at", capabilities.isEmpty ? nil : capabilities.map(\.title).sorted().joined(separator: ", ")), goodAt),
+        ]
         if publishers.count > 1 {
-            m += [.divider, .submenu(publisher.isEmpty ? "Publisher" : "Publisher: " + publisher,
-                                     [.item("Any publisher", checked: publisher.isEmpty) { publisher = "" }, .divider]
-                                     + publishers.map { p in .item(p, checked: publisher == p) { publisher = p } })]
+            m.append(.submenu(label("Publisher", publisher.isEmpty ? nil : publisher),
+                              [.item("Any publisher", checked: publisher.isEmpty) { publisher = "" }, .divider]
+                              + publishers.map { p in .item(p, checked: publisher == p) { publisher = p } }))
         }
         return m
     }
