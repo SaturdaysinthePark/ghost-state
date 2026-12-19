@@ -31,10 +31,38 @@ public struct JobRecord: Codable, Sendable, Hashable, Identifiable {
         self.progress = progress
     }
 
+    /// Why this job failed, when the failure was one the app can offer a fix for.
+    public var failure: JobFailure? { status == .failed ? JobFailure(json: result) : nil }
+
     public func elapsed(now: Date = Date()) -> TimeInterval {
         (finished ?? now).timeIntervalSince(started)
     }
 }
+
+/// Why a job failed, with which engine and model, so the app can offer the fix without reading the message.
+/// Stored in the failed job's `result` under "failure".
+public struct JobFailure: Sendable, Hashable {
+    public var reason: FailureReason
+    public var engineID: String?
+    public var modelID: String?
+    public init(reason: FailureReason, engineID: String? = nil, modelID: String? = nil) {
+        self.reason = reason; self.engineID = engineID; self.modelID = modelID
+    }
+    var json: JSONValue {
+        // One-word keys: the app's snake-case decoder rewrites keys inside a job's result, and these must survive it.
+        var o: [String: JSONValue] = ["reason": .string(reason.rawValue)]
+        if let engineID { o["engine"] = .string(engineID) }
+        if let modelID { o["model"] = .string(modelID) }
+        return .object(["failure": .object(o)])
+    }
+    init?(json: JSONValue?) {
+        guard let f = json?["failure"], let raw = f["reason"]?.stringValue, let reason = FailureReason(rawValue: raw) else { return nil }
+        self.init(reason: reason, engineID: f["engine"]?.stringValue, modelID: f["model"]?.stringValue)
+    }
+}
+
+/// An error that knows why it happened, so the failed job it ends can carry that (see `JobFailure`).
+public protocol JobFailureCarrying: Error { var jobFailure: JobFailure? { get } }
 
 /// Raised when a job's exclusive group already has a running job.
 public struct JobGroupBusy: Error, LocalizedError, Sendable {
@@ -143,6 +171,7 @@ public actor JobManager {
         if let error {
             r.status = .failed
             r.error = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            if let f = (error as? JobFailureCarrying)?.jobFailure { r.result = f.json }
         } else if let value, value["ok"]?.boolValue == false {
             r.status = .failed
             r.result = value

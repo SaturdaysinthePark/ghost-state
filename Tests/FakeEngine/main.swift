@@ -7,6 +7,7 @@ import GhostCore
 //   --exit-after S      exit S seconds after start with --exit-code (simulates a crash)
 //   --exit-code C       exit code for --exit-after (default 1)
 //   --fail-at-start     print an error and exit 2 before listening (simulates a bad flag)
+//   --fail-message TEXT the line --fail-at-start prints (default: an unknown model format)
 //   --tokens N          completion_tokens reported by /v1/chat/completions (default 100)
 //   --gen-seconds S     time taken to "generate" (default 0.2)
 
@@ -22,7 +23,7 @@ let genSeconds = Double(arg("--gen-seconds") ?? "0.2") ?? 0.2
 let started = Date()
 
 if CommandLine.arguments.contains("--fail-at-start") {
-    print("fake-engine: error: unknown model format, cannot load")
+    print("fake-engine: error: " + (arg("--fail-message") ?? "unknown model format, cannot load"))
     exit(2)
 }
 if let s = arg("--exit-after").flatMap(Double.init) {

@@ -392,7 +392,8 @@ public actor GhostService {
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
                     guard let self else { throw CancellationError() }
-                    return try JSONValue.from(try await self.startFetchingDraft(engineID: engineID, model: model, options: options), ok: true)
+                    do { return try JSONValue.from(try await self.startFetchingDraft(engineID: engineID, model: model, options: options), ok: true) }
+                    catch let e as EngineError { throw StartFailure(underlying: e, engineID: engineID, modelID: model.id) }
                 }
             } catch is JobGroupBusy {
                 await jobs.waitForGroup("engine-control")
@@ -919,8 +920,10 @@ public actor GhostService {
                 let launch = options
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) on \(adapter.displayName)", group: "engine-control") { [weak self] in
                     guard let self else { throw CancellationError() }
-                    let outcome = try await self.startFetchingDraft(engineID: engineID, model: model, options: launch)
-                    return try JSONValue.from(outcome, ok: true)
+                    do {
+                        let outcome = try await self.startFetchingDraft(engineID: engineID, model: model, options: launch)
+                        return try JSONValue.from(outcome, ok: true)
+                    } catch let e as EngineError { throw StartFailure(underlying: e, engineID: engineID, modelID: model.id) }
                 }
             case "stop":
                 job = try await jobs.submit(kind: "stop", label: "Stop \(adapter.displayName)", group: "engine-control") {
@@ -1063,4 +1066,17 @@ extension JSONValue {
         if let ok, case .object(var o) = v { o["ok"] = .bool(ok); v = .object(o) }
         return v
     }
+}
+
+/// A failed start with the engine and model it was for, so the failed job can say why and offer a fix.
+/// Its message is the engine error's own.
+public struct StartFailure: LocalizedError, JobFailureCarrying {
+    public let underlying: EngineError
+    public let engineID: String
+    public let modelID: String
+    public init(underlying: EngineError, engineID: String, modelID: String) {
+        self.underlying = underlying; self.engineID = engineID; self.modelID = modelID
+    }
+    public var errorDescription: String? { underlying.errorDescription }
+    public var jobFailure: JobFailure? { underlying.failureReason.map { JobFailure(reason: $0, engineID: engineID, modelID: modelID) } }
 }

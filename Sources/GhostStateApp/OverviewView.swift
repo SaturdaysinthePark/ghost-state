@@ -386,9 +386,9 @@ struct JobRow: View {
                     .textSelection(.enabled)
                     .padding(.leading, 32)
                     .onTapGesture { expanded.toggle() }
-                if job.kind == "start", EngineError.suggestsEngineUpdate(e),
-                   let engine = app.engines.filter({ e.contains($0.name) }).max(by: { $0.name.count < $1.name.count }) {
-                    EngineFixRow(engine: engine, job: job, message: e).padding(.leading, 32)
+                if job.kind == "start", let failure = job.failure, failure.reason.offersEngineUpdate,
+                   let engine = app.engines.first(where: { $0.id == failure.engineID }) {
+                    EngineFixRow(engine: engine, failure: failure).padding(.leading, 32)
                 }
             }
         }
@@ -411,24 +411,21 @@ struct JobRow: View {
 struct EngineFixRow: View {
     @Environment(AppModel.self) private var app
     let engine: EngineState
-    let job: JobRecord
-    let message: String
+    let failure: JobFailure
     @State private var confirm = false
     @State private var checked = false
     @State private var updated = false
     @State private var startedWithoutVision = false
 
-    /// The model this job tried to start: its label reads "Start <model> on …" or "Start <model> for …".
-    private var model: ModelRecord? {
-        app.textModels.filter { job.label.hasPrefix("Start \($0.name) ") }.max { $0.name.count < $1.name.count }
-    }
+    /// The model that failed to start.
+    private var model: ModelRecord? { failure.modelID.flatMap(app.model(id:)) }
 
     var body: some View {
         let v = app.version(engine.id)
         let updating = app.runningJobs.contains { $0.kind == "update" && $0.label.hasSuffix(engine.name) }
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                if EngineError.suggestsVisionOff(message), let model {
+                if failure.reason.offersVisionOff, let model {
                     if startedWithoutVision {
                         Text("Starting \(model.name) without vision…").foregroundStyle(Spectral.inkSecondary)
                     } else {

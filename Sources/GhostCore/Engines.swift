@@ -223,13 +223,6 @@ public enum EngineError: Error, LocalizedError, Sendable {
         }
     }
 
-    /// True when an error message advises updating the engine (the hints that point to the Engines screen).
-    public static func suggestsEngineUpdate(_ message: String) -> Bool { message.contains("Engines screen") }
-
-    /// True when an error message says the vision (image) part is what the engine could not read,
-    /// so starting the model without vision is the way forward.
-    public static func suggestsVisionOff(_ message: String) -> Bool { message.contains("“Read images (vision)”") }
-
     /// The engine's own most telling error line: the first "error:" one, else its last error-level line.
     public static func keyLine(log: String) -> String? {
         let lines = log.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -238,25 +231,67 @@ public enum EngineError: Error, LocalizedError, Sendable {
         return nil
     }
 
-    /// What usually went wrong, in plain words, from the engine's own log; nil when nothing familiar.
-    public static func hint(log: String, engine: String? = nil) -> String? {
+    /// What went wrong, as the app can act on it, read from the engine's own log; nil when nothing familiar.
+    public static func reason(log: String) -> FailureReason? {
         let l = log.lowercased()
-        let name = engine ?? "The engine"
         if l.contains("unknown projector type") || l.contains("mmproj") && (l.contains("failed to load multimodal") || l.contains("failed to get memory usage")) {
-            return "\(name) cannot read this model's vision (image) part. Turn off “Read images (vision)” and start again, or update \(engine ?? "the engine") (Engines screen); a model newer than the installed engine often needs a newer one."
+            return .visionPartUnsupported
         }
         if l.contains("out of memory") || l.contains("failed to allocate") || l.contains("insufficient memory")
-            || l.contains("kiogpucommandbuffer") || l.contains("not enough memory") {
-            return "Not enough memory for this model with these settings. Try a shorter context, a smaller quantization, or close other apps."
-        }
-        if l.contains("address already in use") { return "Another program is using the engine's port. Quit it, or start the model again (Ghost State picks a free port)." }
+            || l.contains("kiogpucommandbuffer") || l.contains("not enough memory") { return .outOfMemory }
+        if l.contains("address already in use") { return .portInUse }
         if l.contains("unknown model architecture") || l.contains("unsupported model") || l.contains("architecture") && l.contains("not supported") {
-            return "This engine version cannot run this model's architecture yet. Update the engine (Engines screen), or try another engine."
+            return .engineTooOld
         }
-        if l.contains("no such file") || l.contains("failed to open") || l.contains("failed to load model") {
+        if l.contains("no such file") || l.contains("failed to open") || l.contains("failed to load model") { return .modelUnreadable }
+        return nil
+    }
+
+    /// The reason a failed start carries to the app (none for errors that are not about the engine's startup).
+    public var failureReason: FailureReason? {
+        switch self {
+        case .exitedDuringStartup(_, _, let log), .startupTimedOut(_, _, let log): return Self.reason(log: log)
+        case .portInUse: return .portInUse
+        default: return nil
+        }
+    }
+
+    /// What usually went wrong, in plain words, from the engine's own log; nil when nothing familiar.
+    public static func hint(log: String, engine: String? = nil) -> String? {
+        reason(log: log).map { $0.advice(engine: engine) }
+    }
+}
+
+/// Why starting a model failed, in terms the app can offer a fix for. The first of the engine's own
+/// log messages that matches decides it (see `EngineError.reason`).
+public enum FailureReason: String, Codable, Sendable {
+    case outOfMemory = "out_of_memory"
+    case portInUse = "port_in_use"
+    /// The engine does not know this model's architecture yet: a newer engine may.
+    case engineTooOld = "engine_too_old"
+    /// The engine cannot read the model's vision (image) part: start without it, or update the engine.
+    case visionPartUnsupported = "vision_part_unsupported"
+    case modelUnreadable = "model_unreadable"
+
+    /// An update of the engine may fix it.
+    public var offersEngineUpdate: Bool { self == .engineTooOld || self == .visionPartUnsupported }
+    /// Starting the model again without images is the way forward.
+    public var offersVisionOff: Bool { self == .visionPartUnsupported }
+
+    public func advice(engine: String? = nil) -> String {
+        let name = engine ?? "The engine"
+        switch self {
+        case .visionPartUnsupported:
+            return "\(name) cannot read this model's vision (image) part. Turn off “Read images (vision)” and start again, or update \(engine ?? "the engine") (Engines screen); a model newer than the installed engine often needs a newer one."
+        case .outOfMemory:
+            return "Not enough memory for this model with these settings. Try a shorter context, a smaller quantization, or close other apps."
+        case .portInUse:
+            return "Another program is using the engine's port. Quit it, or start the model again (Ghost State picks a free port)."
+        case .engineTooOld:
+            return "This engine version cannot run this model's architecture yet. Update the engine (Engines screen), or try another engine."
+        case .modelUnreadable:
             return "The engine could not read the model file. It may be incomplete or moved; rescan models, or download it again."
         }
-        return nil
     }
 }
 

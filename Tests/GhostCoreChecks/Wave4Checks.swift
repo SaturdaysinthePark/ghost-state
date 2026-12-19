@@ -169,11 +169,12 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(EngineError.keyLine(log: proj)?.contains("unknown projector type"), true)
         let pe = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: proj).localizedDescription
         expect(pe.contains("the engine stopped, not Ghost State") && pe.contains("Its error: E mtmd_init"), "context: \(pe)")
-        expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: proj, engine: "llama.cpp") ?? ""), "vision hint points to the update")
-        expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: "unknown model architecture: 'x'") ?? ""), "architecture hint points to the update")
-        expect(!EngineError.suggestsEngineUpdate(EngineError.hint(log: "out of memory") ?? ""), "memory hint does not")
-        expect(EngineError.suggestsVisionOff(EngineError.hint(log: proj, engine: "llama.cpp") ?? ""), "vision hint offers starting without it")
-        expect(!EngineError.suggestsVisionOff(EngineError.hint(log: "unknown model architecture: 'x'") ?? ""), "architecture hint does not")
+        expectEqual(EngineError.reason(log: proj), .visionPartUnsupported)
+        expectEqual(EngineError.reason(log: "unknown model architecture: 'x'"), .engineTooOld)
+        expectEqual(EngineError.reason(log: "out of memory"), .outOfMemory)
+        expect(FailureReason.visionPartUnsupported.offersVisionOff && FailureReason.visionPartUnsupported.offersEngineUpdate, "vision: both fixes")
+        expect(!FailureReason.engineTooOld.offersVisionOff && FailureReason.engineTooOld.offersEngineUpdate, "architecture: update only")
+        expect(!FailureReason.outOfMemory.offersEngineUpdate && !FailureReason.outOfMemory.offersVisionOff, "memory: neither")
         expectEqual(EngineError.hint(log: "all fine"), nil)
         let e = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: "out of memory")
         expect(e.localizedDescription.hasPrefix("Not enough memory"), "advice first: \(e.localizedDescription)")
@@ -189,6 +190,37 @@ func makeLinkChecks() -> [Check] { [
         let body = try? GhostJSON.decoder().decode(Body.self, from: Data(json.utf8))
         expectEqual(body?.versions.map(\.engineID), ["llamacpp", "lmstudio"])
         expectEqual(body?.versions.first?.installed, "1.2.0")
+    }),
+    ("jobs: a failed start carries why, which engine and which model; other failures carry nothing", {
+        let jobs = JobManager()
+        let log = "E mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5"
+        let failing = try await jobs.submit(kind: "start", label: "Start M on llama.cpp") {
+            throw StartFailure(underlying: .exitedDuringStartup(engine: "llama.cpp", code: 1, log: log), engineID: "llamacpp", modelID: "m1")
+        }
+        let done = await jobs.wait(for: failing.id)
+        expectEqual(done?.failure?.reason, .visionPartUnsupported)
+        expectEqual(done?.failure?.engineID, "llamacpp")
+        expectEqual(done?.failure?.modelID, "m1")
+        expect(done?.error?.contains("exited during startup") == true, "the message is the engine's own")
+        let plain = try await jobs.submit(kind: "start", label: "Start M") { throw EngineError.requestFailed("nope") }
+        let plainDone = await jobs.wait(for: plain.id)
+        expect(plainDone?.failure == nil, "no reason for an unrelated failure")
+        let fine = try await jobs.submit(kind: "start", label: "Start M") { ["ok": true] }
+        let fineDone = await jobs.wait(for: fine.id)
+        expect(fineDone?.failure == nil, "a job that worked has none")
+    }),
+    ("jobs: a failed start through the service reaches the client with its reason, engine and model", {
+        try await RouterHarness.with(fakeArguments: ["--fail-at-start", "--fail-message", "unknown projector type: muse-glimmer-9"]) { r in
+            let models = try await r.h.client.models()
+            guard let model = models.first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "no Tiny model"); return }
+            let started = try await r.h.client.start(engineID: "fa", modelID: model.id)
+            let done = try await r.h.client.job(started.id, wait: true)
+            expectEqual(done.status, .failed)
+            expectEqual(done.failure?.reason, .visionPartUnsupported)
+            expectEqual(done.failure?.engineID, "fa")
+            expectEqual(done.failure?.modelID, model.id)
+            expect(done.error?.contains("cannot read this model's vision") == true, done.error ?? "nil")
+        }
     }),
     ("requests: a tool that hangs up is cancelled, not failed; an engine error still is", {
         func rec(_ status: Int) -> RequestRecord {
