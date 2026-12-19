@@ -72,6 +72,8 @@ public enum ConnectGuide {
             switch self {
             case .roo: ["Roo Code", "Kilo Code"]
             case .vscode: ["VS Code"]
+            // The router records it as "Codex" (its User-Agent is codex_cli_rs/…), as stored history has it.
+            case .codex: ["Codex", "Codex CLI"]
             case .llm: ["llm"]
             default: [title]
             }

@@ -60,6 +60,21 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("connect: every tool's requests are recognised under the name its Connect tile looks for (UIC-01)", {
+        // Each tool's own User-Agent, as it sends it.
+        let agents: [ConnectGuide.Tool: String] = [
+            .claudeCode: "claude-cli/2.1.0 (external, cli)", .openCode: "opencode/0.9.4", .aider: "litellm/1.74.0",
+            .goose: "goose/1.8.0", .codex: "codex_cli_rs/0.46.0 (Mac OS 26.1.0; arm64) iTerm.app/3.6.1",
+            .xcode: "Xcode/26.1 (17B55)", .zed: "Zed/0.205.3 (macos; aarch64)", .vscode: "vscode/1.105.0 GitHubCopilotChat/0.32.0",
+            .continueDev: "continue/1.2.3", .cline: "Cline/3.32.0", .roo: "roo-code/3.28.0", .openWebUI: "open-webui/0.6.30",
+            .jan: "Jan/0.7.0", .raycast: "Raycast/1.103.0", .python: "OpenAI/Python 2.3.0", .llm: "llm/0.27.1", .curl: "curl/8.7.1",
+        ]
+        for tool in ConnectGuide.Tool.allCases {
+            guard let ua = agents[tool] else { expect(false, "no User-Agent for \(tool.title)"); continue }
+            let recorded = RequestRecord.tool(userAgent: ua, client: nil)
+            expect(tool.requestNames.contains(recorded), "\(tool.title): recorded as \"\(recorded)\", its tile looks for \(tool.requestNames.sorted())")
+        }
+    }),
     ("router: audio API reads aloud and transcribes on MLX Audio, alongside the language model", {
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
                                                          FakeAudioAdapter(defaultPort: freePort())])
