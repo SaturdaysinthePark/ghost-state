@@ -308,6 +308,10 @@ public enum Hub {
                 ?? Registry.stripExtension((f.path as NSString).lastPathComponent)
             groups[Key(folder: (f.path as NSString).deletingLastPathComponent, name: name), default: []].append(f)
         }
+        // A GGUF a hundredth the size of the repository's largest is a part, not a quality: a
+        // steering or ablation file (Pack-of-Pups' 321 KB pups-uncensor.gguf beside 17 GB).
+        let largest = groups.values.map { $0.reduce(Int64(0)) { $0 + $1.size } }.max() ?? 0
+        groups = groups.filter { $0.value.reduce(Int64(0)) { $0 + $1.size } * 100 >= largest }
         // The plain name goes to the top-level copy, or to the only copy; others carry their folder.
         let folders = Dictionary(grouping: groups.keys, by: \.name)
         return groups.map { key, files in

@@ -478,6 +478,25 @@ func makeHubChecks() -> [Check] { [
         expect(!s.contains("current GGUFs"), s)
         expect(s.hasPrefix("Dynamic GGUFs of Qwen4-35B-A3B Uncensored."), s)
     }),
+    ("hub: a tiny GGUF beside a model (a steering file) is not a choice, and sizes under 1 MB never read 0 MB", {
+        // mehmetmilly/Pack-of-Pups-Mac-GGUF, 2026-12-19: a 17.1 GB model and pups-uncensor.gguf, 321 KB,
+        // an "uncensor" direction applied with runtime/uncensor-ablation.patch. Discover offered it as
+        // the recommended quality, "0 MB", with "model 0 MB" in the fit.
+        let files = [HubFile(path: ".gitattributes", size: 1_635), HubFile(path: "README.md", size: 9_173), HubFile(path: "SHA256SUMS", size: 176),
+                     HubFile(path: "bin/pups", size: 9_869), HubFile(path: "bin/pupsd.py", size: 11_905), HubFile(path: "bin/xmltools.py", size: 4_596),
+                     HubFile(path: "pack-of-pups-PTQ1_S.gguf", size: 17_131_740_704), HubFile(path: "pups-uncensor.gguf", size: 321_376),
+                     HubFile(path: "runtime/mac-metal-neon-ptq1s.patch", size: 25_406), HubFile(path: "runtime/prism-llama-cpp-commit.txt", size: 41),
+                     HubFile(path: "runtime/uncensor-ablation.patch", size: 1_982), HubFile(path: "setup.sh", size: 3_017)]
+        let v = Hub.variants(from: files, repo: "mehmetmilly/Pack-of-Pups-Mac-GGUF")
+        expectEqual(v.map(\.name), ["pack-of-pups-PTQ1_S"])
+        // A repository of only small models keeps them: the rule is relative to the largest.
+        let tiny = Hub.variants(from: [HubFile(path: "stories15M-Q8_0.gguf", size: 16_000_000), HubFile(path: "stories15M-F16.gguf", size: 31_000_000)])
+        expectEqual(tiny.count, 2)
+        expectEqual(ByteFormat.disk(Int64(321_376)), "321 KB")
+        expectEqual(ByteFormat.memory(Int64(321_376)), "314 KB")
+        expectEqual(ByteFormat.disk(Int64(500)), "500 bytes")
+        expectEqual(ByteFormat.memory(Int64(0)), "0 MB")
+    }),
     ("updates: versions compare numerically, pre-releases sort lower", {
         expect(UpdateCheck.isNewer("v0.10.0", than: "0.9.1"), "0.10 > 0.9")
         expect(UpdateCheck.isNewer("0.1.0", than: "0.1.0-dev"), "release > dev")

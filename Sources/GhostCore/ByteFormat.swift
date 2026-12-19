@@ -24,11 +24,16 @@ public enum ByteFormat {
 
     /// Below 1000 MB in megabytes, whole; then gigabytes with one decimal up to 100, whole
     /// gigabytes up to 1000, then terabytes. One sub-gigabyte rule everywhere, so "640 MB" is
-    /// never "0.6 GB" on the next line, and "1017 MB" is never beside "1.0 GB".
+    /// never "0.6 GB" on the next line, and "1017 MB" is never beside "1.0 GB". Below a megabyte,
+    /// kilobytes, and below a kilobyte, bytes, so something small never reads "0 MB" (nothing does).
     static func format(_ bytes: Int64, unit: Double) -> String {
         let sign = bytes < 0 ? "-" : ""
         let b = Double(bytes.magnitude)
-        let mb = b / (unit / (unit == 1_073_741_824 ? 1024 : 1000))
+        let step: Double = unit == 1_073_741_824 ? 1024 : 1000
+        if bytes == 0 { return "0 MB" }
+        if b < step { return sign + "\(bytes.magnitude) bytes" }
+        if b / step < 999.5 && b < step * step { return sign + String(format: "%.0f KB", b / step) }
+        let mb = b / (unit / step)
         if mb < 999.5 { return sign + String(format: "%.0f MB", mb) }
         let gb = b / unit
         if gb < 99.95 { return sign + String(format: "%.1f GB", gb) }
