@@ -231,20 +231,21 @@ struct ModelsView: View {
                 }
                 .help(m.path)
             }
-            .width(min: 200, ideal: 300)
+            // The name takes whatever the other columns leave: they stop growing at their max (UI-05).
+            .width(min: 220, ideal: 420)
             // A table cell is built apart from the rest of the window: hand it the model explicitly.
             TableColumn(Text(Image(systemName: "star"))) { m in FavoriteStar(model: m).environment(app) }
                 .width(28)
             TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
-                .width(min: 90, ideal: 110)
+                .width(min: 90, ideal: 110, max: 130)
             TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
-                .width(min: 60, ideal: 80)
+                .width(min: 60, ideal: 70, max: 90)
             TableColumn("Quant", value: \.quant) { m in Text(m.quant).monospaced() }
-                .width(min: 60, ideal: 80)
+                .width(min: 60, ideal: 90, max: 120)
             TableColumn("Size", value: \.sizeBytes) { m in
                 Text(m.sizeLabel).monospacedDigit().foregroundStyle(m.sizeBytes == 0 ? .secondary : .primary)
             }
-                .width(min: 60, ideal: 80)
+                .width(min: 60, ideal: 80, max: 100)
             TableColumn("Runs on") { m in
                 let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
                 let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
@@ -254,8 +255,10 @@ struct ModelsView: View {
                     .help(m.enginesNotInstalled.isEmpty ? text
                           : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
             }
-            .width(min: 80, ideal: 120)
+            .width(min: 80, ideal: 140, max: 220)
         }
+        // No striped empty rows under the last model.
+        .alternatingRowBackgrounds(.disabled)
         // Delete: ask to move the selected model to the Trash (as its menu's Move to Trash does).
         .onDeleteCommand {
             if let id = selection, let m = app.models.first(where: { $0.id == id }), !app.isRunning(m), !m.path.hasPrefix("apple://") { pendingTrash = m }
