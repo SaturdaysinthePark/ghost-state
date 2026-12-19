@@ -98,6 +98,11 @@ public struct HelperInfo: Codable, Sendable, Hashable {
         guard let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("helper.json")),
               let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data),
               Processes.isAlive(info.pid), info.isOutdated(comparedWith: path) else { return false }
+        // Not in the middle of a start, download or install: that would leave an engine loading with
+        // nobody watching it, or cut a download. The old helper keeps serving; it is replaced next time.
+        let busyKinds: Set<String> = ["start", "download", "join", "install", "update"]
+        if let c = await GhostClient.existing(stateDirectory), let s = try? await c.state(),
+           s.jobs.contains(where: { $0.status == .running && busyKinds.contains($0.kind) }) { return false }
         kill(info.pid, SIGTERM)
         for _ in 0..<50 where Processes.isAlive(info.pid) { try? await Task.sleep(nanoseconds: 100_000_000) }
         return !Processes.isAlive(info.pid)

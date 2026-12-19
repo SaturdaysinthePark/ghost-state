@@ -186,6 +186,57 @@ func makeEngineChecks() -> [Check] { [
         }, "stop when nothing runs")
     }),
 
+    ("engines: a helper that stopped mid-start leaves nothing untracked (LIFE-02)", {
+        // A new helper (an app update) takes over the old one's state folder.
+        let slow = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), startupTimeout: 30, fakeArguments: ["--ready-after", "2"])
+        // 1. A start writes its run before the model has loaded, so a new helper knows what is loading.
+        let dir1 = URL(fileURLWithPath: tempDir())
+        let old = makeManager([slow], dir: dir1)
+        let starting = Task { try await old.start(engineID: "fa", model: fakeModel()) }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        let saved = (try? Data(contentsOf: dir1.appendingPathComponent("runs.json"))).flatMap { try? GhostJSON.decoder().decode([String: EngineRun].self, from: $0) }
+        expectEqual(saved?["fa"]?.ready, false)
+        _ = try await starting.value
+        let done = (try? Data(contentsOf: dir1.appendingPathComponent("runs.json"))).flatMap { try? GhostJSON.decoder().decode([String: EngineRun].self, from: $0) }
+        expect(done?["fa"]?.ready != false, "ready once it answers")
+        _ = try await old.stop(engineID: "fa")
+
+        // 2. The old helper went away while the model loaded: the new one finishes the start.
+        let dir2 = URL(fileURLWithPath: tempDir())
+        let sup = Supervisor(stateDirectory: dir2)
+        let port = freePort()
+        let p = try await sup.launch(key: "engine.fa", spec: LaunchSpec(executable: FakeAdapter.binary, arguments: ["--port", String(port), "--ready-after", "2"]))
+        var pending = EngineRun(engineID: "fa", modelID: "m", modelName: "Tiny-Q4_K_M", modelPath: "/x.gguf", port: port,
+                                servedModelName: "fake/Tiny", options: LaunchOptions(), pid: p.pid, startedAt: Date())
+        pending.ready = false
+        try Files.writeAtomically(try GhostJSON.encoder().encode(["fa": pending]), to: dir2.appendingPathComponent("runs.json"))
+        let new = makeManager([slow], dir: dir2)
+        await new.restore()
+        expectEqual(await state(new, "fa")?.status, .starting)
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        let taken = await state(new, "fa")
+        expectEqual(taken?.status, .running)
+        expectEqual(taken?.run?.pid, p.pid)
+        _ = try await new.stop(engineID: "fa")
+        expect(!Processes.isAlive(p.pid), "stopped by the new helper")
+
+        // 3. An engine process with no run at all (an older helper's): stopped, never left holding memory.
+        let dir3 = URL(fileURLWithPath: tempDir())
+        let orphan = try await Supervisor(stateDirectory: dir3).launch(key: "engine.fa", spec: LaunchSpec(executable: FakeAdapter.binary, arguments: ["--port", String(freePort())]))
+        let third = makeManager([slow], dir: dir3)
+        await third.restore()
+        // Its real parent, the old helper, is gone and macOS reaps it; here this program launched it, so it reaps.
+        var gone = false
+        for _ in 0..<20 where !gone {
+            try await Task.sleep(nanoseconds: 300_000_000)
+            var status: Int32 = 0
+            _ = waitpid(orphan.pid, &status, WNOHANG)
+            gone = !Processes.isAlive(orphan.pid)
+        }
+        expect(gone, "untracked engine \(orphan.pid) left running")
+        if Processes.isAlive(orphan.pid) { kill(orphan.pid, SIGKILL) }
+    }),
+
     ("engines: a crash after startup is detected and explained", {
         let a = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: ["--exit-after", "0.8", "--exit-code", "9"])
         let m = makeManager([a])

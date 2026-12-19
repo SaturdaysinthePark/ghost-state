@@ -13,6 +13,8 @@ public struct EngineRun: Codable, Sendable, Hashable {
     public var startedAt: Date
     /// Bytes of model files the engine loaded (model, engram, vision projector, draft).
     public var weightsBytes: Int64? = nil
+    /// False while the engine is still loading the model; nil or true once it answers.
+    public var ready: Bool? = nil
 
     public init(engineID: String, modelID: String, modelName: String, modelPath: String, port: Int,
                 servedModelName: String, options: LaunchOptions, pid: Int32, startedAt: Date) {
@@ -24,7 +26,7 @@ public struct EngineRun: Codable, Sendable, Hashable {
     // Key names that survive the snake_case round trip ("modelID" would come back as "modelId").
     enum CodingKeys: String, CodingKey {
         case engineID = "engineId", modelID = "modelId"
-        case modelName, modelPath, port, servedModelName, options, pid, startedAt, weightsBytes
+        case modelName, modelPath, port, servedModelName, options, pid, startedAt, weightsBytes, ready
     }
 }
 
@@ -99,6 +101,9 @@ public actor EngineManager {
     private let supervisor: Supervisor
     private let runsFile: URL
     private var runs: [String: EngineRun] = [:]
+    /// Engines launched but still loading their model. Saved with the runs, marked not ready, so
+    /// a new helper (an app update mid-start) finishes the start instead of losing the engine.
+    private var pending: [String: EngineRun] = [:]
     /// Each running engine's model files (real paths), to find their pages in its memory.
     private var weightFiles: [String: Set<String>] = [:]
     private var transitions: [String: EngineRunStatus] = [:]
@@ -151,7 +156,18 @@ public actor EngineManager {
         if let data = try? Data(contentsOf: runsFile),
            let saved = try? GhostJSON.decoder().decode([String: EngineRun].self, from: data) {
             // Process engines must still be running; server engines are checked against the server in `states`.
-            runs = saved.filter { adopted.contains(Self.key($0.key)) || adapter($0.key) is any ServiceEngineAdapter }
+            runs = saved.filter { $0.value.ready != false && (adopted.contains(Self.key($0.key)) || adapter($0.key) is any ServiceEngineAdapter) }
+            // Still loading when the last helper went away: wait for it here, as the start would have.
+            for (id, run) in saved where run.ready == false && adopted.contains(Self.key(id)) && adapter(id) != nil {
+                pending[id] = run
+                transitions[id] = .starting
+                Task { await self.finishPendingStart(id) }
+            }
+        }
+        // An engine process with no run at all (an older helper's) would hold memory nobody counts: stop it.
+        let known = Set((Array(runs.keys) + Array(pending.keys)).map(Self.key))
+        for key in adopted where key.hasPrefix("engine.") && !known.contains(key) {
+            Task { _ = await self.supervisor.stop(key: key, grace: 5) }
         }
         save()
     }
@@ -163,6 +179,52 @@ public actor EngineManager {
 
     /// The crashes seen since the last call, once each: the helper records them in Activity.
     public func takeCrashes() -> [EngineCrash] { defer { crashes = [] }; return crashes }
+
+    /// Waits for a launched engine to answer: ends it on cancellation, when it exits, or at `deadline`.
+    private func waitUntilReady(_ a: any EngineAdapter, port: Int, deadline: Date) async throws {
+        let key = Self.key(a.id)
+        let health = URL(string: "http://127.0.0.1:\(port)\(a.healthPath)")!
+        while true {
+            // Stopped or cancelled while loading (a big model started by mistake): end the engine now.
+            if Task.isCancelled {
+                _ = await supervisor.stop(key: key, grace: 3)
+                throw EngineError.startCancelled(engine: a.displayName)
+            }
+            if let code = await supervisor.exitCode(key) {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 1)
+                throw EngineError.exitedDuringStartup(engine: a.displayName, code: code, log: log)
+            }
+            if await HTTPClient.isHealthy(health, timeout: 2) { return }
+            if Date() > deadline {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 5)
+                throw EngineError.startupTimedOut(engine: a.displayName, seconds: Int(a.startupTimeout), log: log)
+            }
+            try? await Task.sleep(nanoseconds: healthInterval)
+        }
+    }
+
+    /// A start the previous helper left loading: wait for it, within its own time limit, then keep
+    /// it as a run, or end it and say why.
+    private func finishPendingStart(_ id: String) async {
+        guard var run = pending[id], let a = adapter(id) else { return }
+        defer { if transitions[id] == .starting { transitions[id] = nil } }
+        do {
+            try await waitUntilReady(a, port: run.port, deadline: run.startedAt.addingTimeInterval(a.startupTimeout))
+            guard pending[id] != nil else { return }   // stopped meanwhile
+            pending[id] = nil
+            run.ready = nil
+            run.startedAt = Date()
+            weightFiles[id] = EngineMemory.files(of: run.modelPath)
+            runs[id] = run
+        } catch {
+            guard pending[id] != nil else { return }   // stopped meanwhile: nothing to explain
+            pending[id] = nil
+            lastExit[id] = "\(run.modelName) did not finish starting: " + (error.localizedDescription.split(separator: "\n").first.map(String.init) ?? "")
+        }
+        save()
+    }
 
     /// Whether `id` is starting a model right now.
     public func isStarting(_ id: String) -> Bool { transitions[id] == .starting }
@@ -244,7 +306,7 @@ public actor EngineManager {
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
         // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
         var stopped: [String] = []
-        for (otherID, _) in runs where otherID == engineID || (!a.runsAlongside && adapter(otherID)?.runsAlongside != true) {
+        for otherID in Set(runs.keys).union(pending.keys) where otherID == engineID || (!a.runsAlongside && adapter(otherID)?.runsAlongside != true) {
             _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
             if otherID != engineID { stopped.append(adapter(otherID)?.displayName ?? otherID) }
         }
@@ -259,33 +321,18 @@ public actor EngineManager {
         let spec = try a.launchSpec(for: model, port: port, options: options)
         let key = Self.key(engineID)
         let proc = try await supervisor.launch(key: key, spec: spec)
-        let health = URL(string: "http://127.0.0.1:\(port)\(a.healthPath)")!
-
-        let deadline = Date().addingTimeInterval(a.startupTimeout)
-        while true {
-            // Stopped or cancelled while loading (a big model started by mistake): end the engine now.
-            if Task.isCancelled {
-                _ = await supervisor.stop(key: key, grace: 3)
-                throw EngineError.startCancelled(engine: a.displayName)
-            }
-            if let code = await supervisor.exitCode(key) {
-                let log = await supervisor.logTail(key, lines: 25)
-                _ = await supervisor.stop(key: key, grace: 1)
-                throw EngineError.exitedDuringStartup(engine: a.displayName, code: code, log: log)
-            }
-            if await HTTPClient.isHealthy(health, timeout: 2) { break }
-            if Date() > deadline {
-                let log = await supervisor.logTail(key, lines: 25)
-                _ = await supervisor.stop(key: key, grace: 5)
-                throw EngineError.startupTimedOut(engine: a.displayName, seconds: Int(a.startupTimeout), log: log)
-            }
-            try? await Task.sleep(nanoseconds: healthInterval)
-        }
-
         var run = EngineRun(engineID: engineID, modelID: model.id, modelName: model.name, modelPath: model.path,
                             port: port, servedModelName: a.servedModelName(for: model), options: options,
                             pid: proc.pid, startedAt: Date())
         run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        run.ready = false
+        pending[engineID] = run
+        save()
+        do { try await waitUntilReady(a, port: port, deadline: Date().addingTimeInterval(a.startupTimeout)) }
+        catch { pending[engineID] = nil; save(); throw error }
+        pending[engineID] = nil
+        run.ready = nil
+        run.startedAt = Date()
         // Its files: the model's (a folder's, or the file), and any other file on its command line.
         weightFiles[engineID] = EngineMemory.files(of: model.path)
             .union(spec.arguments.filter { $0.hasPrefix("/") && Files.isFile(atPath: $0) }.map { Files.realPath($0) })
@@ -348,11 +395,12 @@ public actor EngineManager {
     private func stop(engineID: String, keepTransition: Bool) async throws -> StopResult {
         guard adapter(engineID) != nil else { throw EngineError.unknownEngine(engineID) }
         let tracked = await supervisor.process(Self.key(engineID)) != nil
-        guard runs[engineID] != nil || tracked else {
+        guard runs[engineID] != nil || pending[engineID] != nil || tracked else {
             throw EngineError.notRunning(adapter(engineID)?.displayName ?? engineID)
         }
         if !keepTransition { transitions[engineID] = .stopping }
         defer { if !keepTransition { transitions[engineID] = nil } }
+        pending[engineID] = nil
         if let svc = adapter(engineID) as? any ServiceEngineAdapter, let run = runs[engineID] {
             // Unload the model; a server Ghost State started is stopped too, one the user runs is left alone.
             if Ports.isOpen(run.port) { try await svc.unload(servedName: run.servedModelName, port: run.port) }
@@ -542,7 +590,7 @@ public actor EngineManager {
     }
 
     private func save() {
-        if let data = try? GhostJSON.encoder(pretty: true).encode(runs) { try? Files.writeAtomically(data, to: runsFile) }
+        if let data = try? GhostJSON.encoder(pretty: true).encode(runs.merging(pending) { run, _ in run }) { try? Files.writeAtomically(data, to: runsFile) }
     }
 }
 
