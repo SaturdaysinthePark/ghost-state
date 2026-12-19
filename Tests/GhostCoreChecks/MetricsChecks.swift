@@ -22,6 +22,41 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("memory: what a model really used is kept honest before it decides a fit (MEM-03)", {
+        let gib: Int64 = 1 << 30
+        var model = ModelRecord(id: "2bbb4423", name: "Qwen4-35B-A3B-merged", path: "/x.gguf", sizeBytes: 31_220 * gib / 1000, format: .gguf,
+                                quant: "Q4_K_M", source: "", sourceKind: .local, engines: ["llamacpp", "lmstudio"], notes: "", kind: .text)
+        model.sparseBytes = 10_730 * gib / 1000
+        let mac = MemoryInfo(totalBytes: 38_654_705_664, availableBytes: UInt64(28 * gib))
+        let when = Date()
+        // The entry the audit found: 37.4 GiB "really used" at 32K on a 36 GiB Mac, saved from the
+        // inflated running figure, though the same run answered requests at 75 tokens a second.
+        let bad = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: 40_135_186_856, date: when)
+        let formula = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0)
+        let withBad = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [bad], engineID: "llamacpp")
+        expectEqual(withBad.totalBytes, formula.totalBytes)                       // more than the Mac has: not a measurement
+        expect(withBad.verdict != .tooBig, withBad.message)
+        expect(!MemoryMeasurement.plausible(bad, totalBytes: mac.totalBytes), "dropped when loaded")
+        // A real one, in parts: its working memory, with the weights as the formula counts them now.
+        let good = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: 26 * gib, date: when,
+                                     workingBytes: 4 * gib, weightsBytes: 22 * gib)
+        let used = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [good], engineID: "llamacpp")
+        expectEqual(used.totalBytes, 4 * gib + formula.weightsBytes)
+        expect(used.message.hasPrefix("Used "), used.message)
+        // Measured on llama.cpp: not applied to a start on LM Studio.
+        let other = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [good], engineID: "lmstudio")
+        expectEqual(other.totalBytes, formula.totalBytes)
+        // Far above the formula (more than half again): not trusted either.
+        let wild = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: formula.totalBytes * 16 / 10, date: when)
+        expectEqual(FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [wild], engineID: "llamacpp").totalBytes,
+                     formula.totalBytes)
+        // A believable measurement past what the Mac can hold says so in the same words as the formula.
+        let big = MemoryMeasurement(modelID: model.id, engineID: "llamacpp", contextTokens: 32768, bytes: 32 * gib, date: when,
+                                    workingBytes: 32 * gib - formula.weightsBytes, weightsBytes: formula.weightsBytes)
+        let tooBig = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mac, freedByStopping: 0, measured: [big], engineID: "llamacpp")
+        expectEqual(tooBig.verdict, .tooBig)
+        expect(tooBig.message.contains("more than this Mac's 36 GB can hold"), tooBig.message)
+    }),
     ("memory: a running model is counted once, as the fit counts it, and never past the Mac (MEM-02)", {
         let gib: Int64 = 1 << 30
         // The audit's run on 2026-12-17: the merged Qwen4 on llama.cpp, a 31.22 GiB file of which

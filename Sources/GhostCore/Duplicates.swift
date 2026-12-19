@@ -77,24 +77,41 @@ public struct MemoryMeasurement: Codable, Sendable, Hashable {
     public var contextTokens: Int
     public var bytes: Int64
     public var date: Date
-    public init(modelID: String, engineID: String, contextTokens: Int, bytes: Int64, date: Date) {
+    /// The engine's own memory and the weights' share of `bytes`, kept apart so the weights can
+    /// be counted with today's rule (`EngineMemory.heldWeights`). Nil in older entries.
+    public var workingBytes: Int64?
+    public var weightsBytes: Int64?
+    public init(modelID: String, engineID: String, contextTokens: Int, bytes: Int64, date: Date,
+                workingBytes: Int64? = nil, weightsBytes: Int64? = nil) {
         self.modelID = modelID; self.engineID = engineID; self.contextTokens = contextTokens; self.bytes = bytes; self.date = date
+        self.workingBytes = workingBytes; self.weightsBytes = weightsBytes
+    }
+    /// A measurement no Mac could have made (more than its memory) came from a miscounted
+    /// figure, not from the engine: it is dropped.
+    public static func plausible(_ m: MemoryMeasurement, totalBytes: UInt64) -> Bool {
+        m.bytes > 0 && UInt64(m.bytes) <= totalBytes
     }
 }
 
 extension FitEstimate {
-    /// The estimate, corrected by what the model really used last time when that is known
-    /// (adjusted for a different context size with the model's own cache layout).
+    /// The estimate, corrected by what the model really used last time on the same engine when
+    /// that is known (adjusted for a different context size with the model's own cache layout).
+    /// A measurement is not used when it is more than the Mac has, or more than half again the
+    /// formula; with `engineID` nil, none is (one engine's figure says little about another's).
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
-                                measured: [MemoryMeasurement], streamsWeights: Bool = false) -> FitEstimate {
+                                measured: [MemoryMeasurement], engineID: String? = nil, streamsWeights: Bool = false) -> FitEstimate {
         var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory,
                          freedByStopping: freedByStopping, streamsWeights: streamsWeights)
-        guard draft == nil, options.memoryLimitGB == nil, !streamsWeights,
-              let m = measured.filter({ $0.modelID == model.id }).min(by: { abs($0.contextTokens - contextTokens) < abs($1.contextTokens - contextTokens) })
+        guard draft == nil, options.memoryLimitGB == nil, !streamsWeights, let engineID,
+              let m = measured.filter({ $0.modelID == model.id && $0.engineID == engineID && MemoryMeasurement.plausible($0, totalBytes: memory.totalBytes) })
+                .min(by: { abs($0.contextTokens - contextTokens) < abs($1.contextTokens - contextTokens) })
         else { return e }
         let ctx = { (n: Int) in model.contextMemory?.bytes(context: n) ?? Int64(n) * 128 * 1024 }
-        let total = max(e.weightsBytes, m.bytes + ctx(contextTokens) - ctx(m.contextTokens))
+        // In parts: what the engine itself held, plus the weights as they are counted today.
+        let measuredHere = m.workingBytes.map { $0 + e.weightsBytes } ?? m.bytes
+        let total = max(e.weightsBytes, measuredHere + ctx(contextTokens) - ctx(m.contextTokens))
+        guard total * 2 <= e.totalBytes * 3 else { return e }
         let ram = Int64(memory.totalBytes), budget = e.budgetBytes
         e.overheadBytes = max(0, total - e.weightsBytes - e.contextBytes)
         e.totalBytes = total
@@ -107,7 +124,9 @@ extension FitEstimate {
         switch e.verdict {
         case .fits: e.message = "\(need). \(gb(budget)) is free."
         case .tight: e.message = "\(need), but only \(gb(budget)) is free: macOS will compress or swap other apps' memory."
-        case .tooBig: e.message = "\(need), more than can be freed (\(gb(budget))). Choose a shorter context or a smaller model."
+        case .tooBig: e.message = FitEstimate.macCanHold(total, ramBytes: ram)
+            ? "\(need), but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
+            : "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a shorter context or a smaller model."
         }
         return e
     }

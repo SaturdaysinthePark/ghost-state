@@ -224,7 +224,11 @@ public actor GhostService {
         if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("benchmarks.json")),
            let saved = try? GhostJSON.decoder().decode([BenchmarkResult].self, from: data) { benchmarks = saved }
         if let data = try? Data(contentsOf: stateDirectory.appendingPathComponent("measurements.json")),
-           let saved = try? GhostJSON.decoder().decode([MemoryMeasurement].self, from: data) { measurements = saved }
+           let saved = try? GhostJSON.decoder().decode([MemoryMeasurement].self, from: data) {
+            // Figures saved from a miscounted running figure (more than this Mac has) are dropped.
+            let total = SystemStats.memory().totalBytes
+            measurements = saved.filter { MemoryMeasurement.plausible($0, totalBytes: total) }
+        }
     }
 
     private let rootsOverride: ScanRoots?
@@ -242,13 +246,19 @@ public actor GhostService {
                   now.timeIntervalSince(run.startedAt) > 60 else { continue }
             let ctx = run.options.contextTokens ?? 0
             guard ctx > 0 else { continue }
+            // The engine's own memory and the weights' share, kept apart (see MemoryMeasurement).
+            let weights = e.weightsBytes.map { min(Int64($0), Int64(bytes)) }
+            let working = weights.map { Int64(bytes) - $0 }
             if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == e.id && $0.contextTokens == ctx }) {
                 let fresh = measurements[i].date < run.startedAt   // a new run replaces an older one's figure
                 if fresh || Int64(bytes) > measurements[i].bytes {
-                    measurements[i].bytes = fresh ? Int64(bytes) : max(measurements[i].bytes, Int64(bytes)); measurements[i].date = now; changed = true
+                    measurements[i].bytes = Int64(bytes); measurements[i].date = now
+                    measurements[i].workingBytes = working; measurements[i].weightsBytes = weights
+                    changed = true
                 }
             } else {
-                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: e.id, contextTokens: ctx, bytes: Int64(bytes), date: now))
+                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: e.id, contextTokens: ctx, bytes: Int64(bytes), date: now,
+                                                      workingBytes: working, weightsBytes: weights))
                 changed = true
             }
         }

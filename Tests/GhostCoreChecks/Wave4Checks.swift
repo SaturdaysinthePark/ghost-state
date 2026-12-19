@@ -33,16 +33,19 @@ func makeWave4Checks() -> [Check] { [
         let mem = MemoryInfo(totalBytes: 36 << 30, availableBytes: 30 << 30)
         let plain = FitEstimate.estimate(model: m, contextTokens: 16384, memory: mem, freedByStopping: 0, measured: [])
         let measured = FitEstimate.estimate(model: m, contextTokens: 16384, memory: mem, freedByStopping: 0,
-                                            measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 12 << 30, date: Date())])
+                                            measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 12 << 30, date: Date())], engineID: "e")
         expectEqual(plain.totalBytes == measured.totalBytes, false)
         expectEqual(measured.totalBytes, 12 << 30)
         expect(measured.message.hasPrefix("Used 12.0 GB"), measured.message)
         let bigger = FitEstimate.estimate(model: m, contextTokens: 32768, memory: mem, freedByStopping: 0,
-                                          measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 12 << 30, date: Date())])
+                                          measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 12 << 30, date: Date())], engineID: "e")
         expectEqual(bigger.totalBytes, (12 << 30) + Int64(16384) * 128 * 1024)   // unknown layout: the rough per-token figure
-        let tooBig = FitEstimate.estimate(model: m, contextTokens: 16384, memory: mem, freedByStopping: 0,
-                                          measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 33 << 30, date: Date())])
+        // Measured above the formula, with little free: too big for now.
+        let tooBig = FitEstimate.estimate(model: m, contextTokens: 16384, memory: MemoryInfo(totalBytes: 36 << 30, availableBytes: 10 << 30),
+                                          freedByStopping: 0,
+                                          measured: [MemoryMeasurement(modelID: "m", engineID: "e", contextTokens: 16384, bytes: 19 << 30, date: Date())], engineID: "e")
         expectEqual(tooBig.verdict, .tooBig)
+        expect(tooBig.message.hasPrefix("Used 19.0 GB"), tooBig.message)
     }),
 ] }
 
