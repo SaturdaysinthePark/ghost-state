@@ -60,6 +60,24 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
+        for tool in ConnectGuide.Tool.allCases {
+            let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)
+            guard let file = s.file else { expectEqual(s.stepTitle, "Paste this"); continue }
+            if tool == .codex {
+                // A profile in a file of its own: saving it is right.
+                expectEqual(s.stepTitle, "Save this as \(file)")
+            } else {
+                // Zed's settings.json, Continue's config.yaml, Raycast's providers.yaml, OpenCode's
+                // opencode.json: the person's own settings, which saving over would lose.
+                expectEqual(s.stepTitle, "Add this to \(file)")
+                expect(!s.instructions.lowercased().hasPrefix("save"), "\(tool.title): \(s.instructions)")
+            }
+        }
+        // Zed's is a fragment: it says where in the file it goes.
+        let zed = ConnectGuide.snippet(for: .zed, model: "Qwen3.6", port: 47821, contextTokens: 32768)
+        expect(zed.instructions.contains("inside the outer { }"), zed.instructions)
+    }),
     ("connect: Check it works counts only requests since setup, and says why one failed (UIC-03)", {
         // A refused request is recorded with the tool, the reason, and the model asked for.
         try await RouterHarness.with(fakeArguments: ["--fail-at-start"]) { r in

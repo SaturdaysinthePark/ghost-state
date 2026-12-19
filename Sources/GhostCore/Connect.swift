@@ -142,6 +142,14 @@ public enum ConnectGuide {
         public var text: String
         /// Where it goes (a file path), when it is a file.
         public var file: String?
+        /// A file of its own (Codex's profile), saved whole. Otherwise `file` is the person's own
+        /// settings, which this is added to: saving over it would lose them.
+        public var newFile = false
+        /// The bold step title over it.
+        public var stepTitle: String {
+            guard let file else { return "Paste this" }
+            return newFile ? "Save this as \(file)" : "Add this to \(file)"
+        }
     }
 
     public static func baseURL(port: Int) -> String { "http://127.0.0.1:\(port)" }
@@ -193,7 +201,7 @@ public enum ConnectGuide {
               }
             }
             """
-            return Snippet(instructions: "Save as ~/.config/opencode/opencode.json (if you already have one, add the \"ghoststate\" part to its \"provider\" section). Ghost State then appears in OpenCode's model picker, in the app and in Terminal, with every model listed; your default model stays as it is.",
+            return Snippet(instructions: "Add this to ~/.config/opencode/opencode.json: if you already have one, add just the \"ghoststate\" part to its \"provider\" section; if not, this is the whole file. Ghost State then appears in OpenCode's model picker, in the app and in Terminal, with every model listed; your default model stays as it is.",
                            text: json, file: "opencode.json")
         case .cline:
             return Snippet(
@@ -240,14 +248,14 @@ public enum ConnectGuide {
                 name = "Ghost State"
                 base_url = "\(base)/v1"
                 wire_api = "responses"
-                """, file: "ghoststate.config.toml")
+                """, file: "ghoststate.config.toml", newFile: true)
         case .xcode:
             return Snippet(
                 instructions: "In Xcode: Settings › Intelligence › Add a Chat Provider › Locally Hosted. Enter the port below and click Add, then choose \(model) from the coding assistant's model menu.",
                 text: "Port:  \(port)")
         case .zed:
             return Snippet(
-                instructions: "Add this to Zed's settings.json (Zed › Settings › Open Settings). When Zed asks for the provider's API key, enter ghoststate.",
+                instructions: "Add this to Zed's settings.json (Zed › Settings › Open Settings), inside the outer { } beside your other settings, with a comma after the setting before it. When Zed asks for the provider's API key, enter ghoststate.",
                 text: """
                 "language_models": {
                   "openai_compatible": {
@@ -271,7 +279,7 @@ public enum ConnectGuide {
                 """)
         case .continueDev:
             return Snippet(
-                instructions: "Add to Continue's config.yaml (in the Continue panel: settings › Open config).",
+                instructions: "Add this to Continue's config.yaml (in the Continue panel: settings › Open config). If it already has a models: list, add just the entry under it.",
                 text: """
                 models:
                   - name: \(model) (Ghost State)
@@ -298,7 +306,7 @@ public enum ConnectGuide {
                 """)
         case .raycast:
             return Snippet(
-                instructions: "Raycast Pro: Settings › AI › Reveal Providers Config, and add this to providers.yaml.",
+                instructions: "Raycast Pro: Settings › AI › Reveal Providers Config, and add this to providers.yaml. If it already has a providers: list, add just the entry under it.",
                 text: """
                 providers:
                   - id: ghoststate

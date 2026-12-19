@@ -123,7 +123,7 @@ struct ConnectView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-            Step(number: 3, title: tool == .openCode ? "Add it to OpenCode" : snip.file.map { "Save this as \($0)" } ?? "Paste this") {
+            Step(number: 3, title: tool == .openCode ? "Add it to OpenCode" : snip.stepTitle) {
                 VStack(alignment: .leading, spacing: 10) {
                     if tool == .openCode { OpenCodeSetup() }
                     Text(snip.instructions).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
