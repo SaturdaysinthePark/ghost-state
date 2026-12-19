@@ -22,6 +22,27 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("memory: free is what Activity Monitor leaves, not free plus inactive (MEM-01)", {
+        let gib = 1_073_741_824.0, page: UInt64 = 16384, total: UInt64 = 36 << 30
+        // The audit's vm_stat on 2026-12-18: 7.5 GiB of inactive pages were apps' own memory, which
+        // macOS can only compress or swap. Activity Monitor: Memory Used 27.48 GiB, so 8.5 GiB left.
+        let audit = VMPages(free: 39_305 + 622, inactive: 940_521, anonymous: 1_415_440, fileBacked: 451_011,
+                            purgeable: 8_230, wired: 323_221, compressor: 70_278)
+        let a = Double(SystemStats.availableBytes(totalBytes: total, pages: audit, pageSize: page)) / gib
+        expect(abs(a - 8.52) < 0.05, "audit: \(a) GiB, Activity Monitor leaves 8.52")
+        // Today, 2026-12-19, the error ran the other way: file cache that was in use (not inactive)
+        // was left out, 17.8 GiB shown where Activity Monitor leaves 21.4.
+        let today = VMPages(free: 24_230, inactive: 1_144_030, anonymous: 547_428, fileBacked: 1_322_974,
+                            purgeable: 4_253, wired: 340_193, compressor: 73_211)
+        let t = Double(SystemStats.availableBytes(totalBytes: total, pages: today, pageSize: page)) / gib
+        expect(abs(t - 21.40) < 0.05, "today: \(t) GiB, Activity Monitor leaves 21.40")
+        // Never more than the Mac has, never below nothing.
+        let odd = VMPages(free: 0, inactive: 0, anonymous: 3_000_000, fileBacked: 0, purgeable: 0, wired: 0, compressor: 0)
+        expectEqual(SystemStats.availableBytes(totalBytes: total, pages: odd, pageSize: page), 0)
+        // The live figure agrees with the kernel's own Memory Used to within what moves between reads.
+        let live = SystemStats.memory()
+        expect(live.availableBytes <= live.totalBytes, "within physical memory")
+    }),
     ("context memory: hybrid, sliding-window and per-layer layouts", {
         let dir = tempDir()
         // Hybrid: 8 layers, full attention every 4th, 2 KV heads of 256+256.

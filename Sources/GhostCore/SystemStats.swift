@@ -8,7 +8,8 @@ public enum MemoryPressure: String, Codable, Sendable {
 /// A snapshot of unified memory. Read straight from the kernel, not by parsing command output.
 public struct MemoryInfo: Codable, Sendable, Hashable {
     public var totalBytes: UInt64
-    /// Free plus inactive pages: what macOS can hand to a new process without swapping.
+    /// What Activity Monitor leaves: physical memory minus Memory Used (apps' own memory, wired
+    /// and compressed). File cache counts as free: macOS drops it as soon as something needs room.
     public var availableBytes: UInt64
     public var wiredBytes: UInt64
     public var compressedBytes: UInt64
@@ -30,10 +31,40 @@ public struct MemoryInfo: Codable, Sendable, Hashable {
     public var swapTotalGB: Double { Double(swapTotalBytes) / 1_073_741_824 }
 }
 
+/// The kernel's page counts that decide how much memory is free (vm_stat's names in comments).
+public struct VMPages: Sendable, Hashable {
+    /// "Pages free" plus "Pages speculative".
+    public var free: UInt64
+    public var inactive: UInt64
+    /// "Anonymous pages": apps' own memory.
+    public var anonymous: UInt64
+    /// "File-backed pages": file cache.
+    public var fileBacked: UInt64
+    public var purgeable: UInt64
+    public var wired: UInt64
+    /// "Pages occupied by compressor".
+    public var compressor: UInt64
+    public init(free: UInt64, inactive: UInt64, anonymous: UInt64, fileBacked: UInt64, purgeable: UInt64, wired: UInt64, compressor: UInt64) {
+        self.free = free; self.inactive = inactive; self.anonymous = anonymous; self.fileBacked = fileBacked
+        self.purgeable = purgeable; self.wired = wired; self.compressor = compressor
+    }
+}
+
 public enum SystemStats {
+    /// Free memory as Activity Monitor counts it: physical memory minus Memory Used, which is app
+    /// memory (anonymous pages less purgeable ones) plus wired plus what the compressor occupies.
+    /// Not "free + inactive": inactive pages are partly apps' own memory, which macOS can only
+    /// compress or swap, and file cache in use is left out of them, so that figure was off by
+    /// several GB either way depending on what was open.
+    public static func availableBytes(totalBytes: UInt64, pages: VMPages, pageSize: UInt64) -> UInt64 {
+        let appMemory = pages.anonymous - min(pages.purgeable, pages.anonymous)
+        let used = (appMemory + pages.wired + pages.compressor) * pageSize
+        return used >= totalBytes ? 0 : totalBytes - used
+    }
+
     public static func memory() -> MemoryInfo {
         let total: UInt64 = sysctlValue("hw.memsize") ?? 0
-        var free: UInt64 = 0, inactive: UInt64 = 0, wired: UInt64 = 0, compressed: UInt64 = 0
+        var available: UInt64 = 0, wired: UInt64 = 0, compressed: UInt64 = 0
 
         var pageSize: vm_size_t = 0
         host_page_size(mach_host_self(), &pageSize)
@@ -46,10 +77,14 @@ public enum SystemStats {
         }
         if kr == KERN_SUCCESS {
             let page = UInt64(pageSize)
-            free = UInt64(stats.free_count) * page          // includes speculative pages
-            inactive = UInt64(stats.inactive_count) * page
-            wired = UInt64(stats.wire_count) * page
-            compressed = UInt64(stats.compressor_page_count) * page
+            let pages = VMPages(free: UInt64(stats.free_count),      // includes speculative pages
+                                inactive: UInt64(stats.inactive_count),
+                                anonymous: UInt64(stats.internal_page_count), fileBacked: UInt64(stats.external_page_count),
+                                purgeable: UInt64(stats.purgeable_count), wired: UInt64(stats.wire_count),
+                                compressor: UInt64(stats.compressor_page_count))
+            available = availableBytes(totalBytes: total, pages: pages, pageSize: page)
+            wired = pages.wired * page
+            compressed = pages.compressor * page
         }
 
         var swap = xsw_usage()
@@ -59,7 +94,7 @@ public enum SystemStats {
         let level: Int32 = sysctlValue("kern.memorystatus_vm_pressure_level") ?? 0
         let pressure: MemoryPressure = level == 1 ? .normal : level == 2 ? .warning : level == 4 ? .critical : .unknown
 
-        return MemoryInfo(totalBytes: total, availableBytes: free + inactive, wiredBytes: wired,
+        return MemoryInfo(totalBytes: total, availableBytes: available, wiredBytes: wired,
                           compressedBytes: compressed,
                           swapUsedBytes: swapOK ? swap.xsu_used : 0, swapTotalBytes: swapOK ? swap.xsu_total : 0,
                           pressure: pressure)
