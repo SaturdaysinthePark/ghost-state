@@ -40,9 +40,9 @@ struct OverviewView: View {
                     ConnectionCard()
                 }
             }
-            .padding(20)
-            .frame(maxWidth: 980)
-            .frame(maxWidth: .infinity)
+            .padding(Spectral.pageInset)
+            .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("Overview")
     }

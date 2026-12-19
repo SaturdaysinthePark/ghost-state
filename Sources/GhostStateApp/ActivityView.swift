@@ -107,7 +107,9 @@ struct ActivityView: View {
                     }
                 }
             }
-            .padding(20)
+            .padding(Spectral.pageInset)
+            .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("Activity")
         .task { await app.refreshActivity() }

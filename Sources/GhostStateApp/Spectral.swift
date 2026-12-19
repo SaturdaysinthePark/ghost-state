@@ -7,6 +7,9 @@ import SwiftUI
 enum Spectral {
     /// Where a page's content starts from the left: lines up with the page title.
     static let pageInset: CGFloat = 20
+    /// The widest a page of cards and text grows (Overview, Connect, Activity). It stays against the
+    /// left edge, under the page title; tables (Models, Discover) use the whole window instead (UI-02).
+    static let readableWidth: CGFloat = 1200
     // MARK: colour
 
     /// A colour with a light and a dark value, resolved by the view's appearance.
