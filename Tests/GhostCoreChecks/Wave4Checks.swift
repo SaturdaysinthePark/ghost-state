@@ -169,6 +169,8 @@ func makeLinkChecks() -> [Check] { [
         expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: proj, engine: "llama.cpp") ?? ""), "vision hint points to the update")
         expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: "unknown model architecture: 'x'") ?? ""), "architecture hint points to the update")
         expect(!EngineError.suggestsEngineUpdate(EngineError.hint(log: "out of memory") ?? ""), "memory hint does not")
+        expect(EngineError.suggestsVisionOff(EngineError.hint(log: proj, engine: "llama.cpp") ?? ""), "vision hint offers starting without it")
+        expect(!EngineError.suggestsVisionOff(EngineError.hint(log: "unknown model architecture: 'x'") ?? ""), "architecture hint does not")
         expectEqual(EngineError.hint(log: "all fine"), nil)
         let e = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: "out of memory")
         expect(e.localizedDescription.hasPrefix("Not enough memory"), "advice first: \(e.localizedDescription)")

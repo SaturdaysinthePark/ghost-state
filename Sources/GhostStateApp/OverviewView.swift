@@ -388,7 +388,7 @@ struct JobRow: View {
                     .onTapGesture { expanded.toggle() }
                 if job.kind == "start", EngineError.suggestsEngineUpdate(e),
                    let engine = app.engines.filter({ e.contains($0.name) }).max(by: { $0.name.count < $1.name.count }) {
-                    EngineFixRow(engine: engine).padding(.leading, 32)
+                    EngineFixRow(engine: engine, job: job, message: e).padding(.leading, 32)
                 }
             }
         }
@@ -407,36 +407,58 @@ struct JobRow: View {
     }
 }
 
-/// Under a failed start the engine's age explains: check for a newer engine and update it from here.
+/// Under a failed start the engine's age explains: start without vision, or check for a newer engine and update it from here.
 struct EngineFixRow: View {
     @Environment(AppModel.self) private var app
     let engine: EngineState
+    let job: JobRecord
+    let message: String
     @State private var confirm = false
     @State private var checked = false
     @State private var updated = false
+    @State private var startedWithoutVision = false
+
+    /// The model this job tried to start: its label reads "Start <model> on …" or "Start <model> for …".
+    private var model: ModelRecord? {
+        app.textModels.filter { job.label.hasPrefix("Start \($0.name) ") }.max { $0.name.count < $1.name.count }
+    }
 
     var body: some View {
         let v = app.version(engine.id)
         let updating = app.runningJobs.contains { $0.kind == "update" && $0.label.hasSuffix(engine.name) }
-        HStack(spacing: 10) {
-            if updating {
-                ProgressView().controlSize(.small)
-                Text("Updating \(engine.name)…").foregroundStyle(Spectral.inkSecondary)
-            } else if v?.updateAvailable == true {
-                Button("Update \(engine.name) to \(v?.latest ?? "the latest")…") { confirm = true }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(engine.run != nil || app.isBusy)
-            } else if updated {
-                Text("\(engine.name) is updated. Start the model again.").foregroundStyle(Spectral.ok)
-            } else if checked, let installed = v?.installed {
-                Text("\(engine.name) \(installed) is already the latest, so it cannot run this part of the model yet. Start it without vision, or try another engine.")
-                    .foregroundStyle(Spectral.inkSecondary)
-            } else {
-                Button(app.checkingVersions ? "Checking…" : "Check for a \(engine.name) update") {
-                    Task { await app.refreshVersions(force: true); checked = true }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if EngineError.suggestsVisionOff(message), let model {
+                    if startedWithoutVision {
+                        Text("Starting \(model.name) without vision…").foregroundStyle(Spectral.inkSecondary)
+                    } else {
+                        Button("Start without vision") {
+                            startedWithoutVision = true
+                            app.start(model, on: engine.id, options: LaunchOptions(vision: false))
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(app.isBusy || engine.run != nil)
+                    }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small).disabled(app.checkingVersions)
+                if updating {
+                    ProgressView().controlSize(.small)
+                    Text("Updating \(engine.name)…").foregroundStyle(Spectral.inkSecondary)
+                } else if v?.updateAvailable == true {
+                    Button("Update \(engine.name) to \(v?.latest ?? "the latest")…") { confirm = true }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(engine.run != nil || app.isBusy)
+                } else if !updated && !(checked && v?.installed != nil) {
+                    Button(app.checkingVersions ? "Checking…" : "Check for a \(engine.name) update") {
+                        Task { await app.refreshVersions(force: true); checked = true }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small).disabled(app.checkingVersions)
+                }
+                Button("Open Engines") { app.linkScreen = .engines }.buttonStyle(.borderless).foregroundStyle(Spectral.cobalt)
             }
-            Button("Open Engines") { app.linkScreen = .engines }.buttonStyle(.borderless).foregroundStyle(Spectral.cobalt)
+            if updated && !updating && v?.updateAvailable != true {
+                Text("\(engine.name) is updated. Start the model again.").foregroundStyle(Spectral.ok)
+            } else if checked, !updating, v?.updateAvailable != true, let installed = v?.installed {
+                Text("\(engine.name) \(installed) is already the latest, so it cannot run this part of the model yet.")
+                    .foregroundStyle(Spectral.inkSecondary)
+            }
         }
         .font(.callout)
         .alert("Update \(engine.name) to \(v?.latest ?? "the latest version")?", isPresented: $confirm) {

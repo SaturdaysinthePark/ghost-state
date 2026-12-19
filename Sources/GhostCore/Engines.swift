@@ -226,6 +226,10 @@ public enum EngineError: Error, LocalizedError, Sendable {
     /// True when an error message advises updating the engine (the hints that point to the Engines screen).
     public static func suggestsEngineUpdate(_ message: String) -> Bool { message.contains("Engines screen") }
 
+    /// True when an error message says the vision (image) part is what the engine could not read,
+    /// so starting the model without vision is the way forward.
+    public static func suggestsVisionOff(_ message: String) -> Bool { message.contains("“Read images (vision)”") }
+
     /// The engine's own most telling error line: the first "error:" one, else its last error-level line.
     public static func keyLine(log: String) -> String? {
         let lines = log.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
