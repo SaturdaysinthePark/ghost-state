@@ -214,6 +214,29 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(run(context: 16384, prompt: 15951, completion: 400, finish: "stop")?.status, 200)     // finished by itself
         expect(run(context: 16384, prompt: 15951, completion: 437, finish: "length")?.failed == true, "context full is a problem")
     }),
+    ("muse inference: serves the .pte folder for what is wanted; refuses models without one; installs with uv", {
+        let dir = tempDir()
+        let text = dir + "/models--meta-models--Muse-Glimmer-1.5-30B-ExecuTorch/snapshots/abc/metal-int4-text"
+        let vision = dir + "/models--meta-models--Muse-Glimmer-1.5-30B-ExecuTorch/snapshots/abc/metal-int4-text-vision"
+        for d in [text, vision] {
+            try FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: URL(fileURLWithPath: d + "/model.pte"))
+        }
+        let snapshot = dir + "/models--meta-models--Muse-Glimmer-1.5-30B-ExecuTorch/snapshots/abc"
+        let model = ModelRecord(id: "m", name: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", path: snapshot, sizeBytes: 1, format: .other,
+                                quant: "", source: "", sourceKind: .huggingface, engines: [], notes: "", kind: .text)
+        let a = MuseInferenceAdapter()
+        expect(a.compatibility(with: model).isCompatible, "a .pte snapshot is compatible")
+        let withImages = try a.launchSpec(for: model, port: 8095, options: LaunchOptions(contextTokens: 32768, vision: true))
+        expectEqual(withImages.arguments, ["serve", "--model", vision, "--host", "127.0.0.1", "--port", "8095", "--context", "32768"])
+        let textOnly = try a.launchSpec(for: model, port: 8095, options: LaunchOptions(vision: false))
+        expect(textOnly.arguments.contains(text) && !textOnly.arguments.contains(vision), "vision off serves the text variant")
+        var gguf = model; gguf.path = tempDir(); gguf.format = .gguf
+        expect(!a.compatibility(with: gguf).isCompatible, "a GGUF is not for Muse Inference")
+        expectEqual(a.servedModelName(for: model), "glimmer_1_5")
+        expectEqual(a.install?.command ?? [], ["uv", "tool", "install", "muse-inference"])
+        expect(EngineManager.standardAdapters().contains { $0.id == "muse" }, "registered")
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))

@@ -79,6 +79,65 @@ public struct MLXAdapter: EngineAdapter {
     }
 }
 
+// MARK: - Muse Inference
+
+/// Meta's own engine for Muse models (`muse-inference`, a Python tool installed with uv). Its models are
+/// ExecuTorch exports: a `.pte` file in a folder per variant (text only, or text and vision), downloaded
+/// from Hugging Face into the usual cache, where Ghost State finds them. It serves the OpenAI API itself
+/// and uses its own draft model for speculative decoding when the export includes one.
+public struct MuseInferenceAdapter: EngineAdapter {
+    public let id = "muse"
+    public let displayName = "Muse Inference"
+    public let defaultPort = 8095
+    public let startupTimeout: Double = 600
+    public let healthPath = "/health"
+    public let install: InstallRecipe? = InstallRecipe(method: .uvTool, package: "muse-inference", url: "https://github.com/meta-models/muse-inference")
+    public var hasBuiltInDraft: Bool { true }
+    public init() {}
+
+    public func detect() -> EngineInstall {
+        let path = Supervisor.resolve("muse-inference", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
+        return EngineInstall(installed: path != nil, executablePath: path)
+    }
+
+    /// The folders under a downloaded model that hold a `.pte` file, one per variant ("metal-int4-text-vision").
+    static func variantFolders(in path: String) -> [String] {
+        guard Files.isDirectory(atPath: path) else { return [] }
+        let folders = Set(Files.walkFiles(path).filter { $0.hasSuffix(".pte") }.map { ($0 as NSString).deletingLastPathComponent })
+        return folders.sorted()
+    }
+
+    /// The variant to serve: one that reads images when `vision` is wanted, else a text-only one, else whatever there is.
+    static func chooseVariant(in path: String, vision: Bool) -> String? {
+        let folders = variantFolders(in: path)
+        func hasVision(_ f: String) -> Bool { (f as NSString).lastPathComponent.localizedCaseInsensitiveContains("vision") }
+        return folders.first { hasVision($0) == vision } ?? folders.first
+    }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
+        guard model.format == .other, !Self.variantFolders(in: model.path).isEmpty else {
+            return .incompatible("Muse Inference runs Muse models in its own ExecuTorch format (.pte files); this model is \(model.format.rawValue).")
+        }
+        return .compatible
+    }
+
+    /// The id the server lists; it answers whatever name a request carries.
+    public func servedModelName(for model: ModelRecord) -> String {
+        model.name.contains("1.5") ? "glimmer_1_5" : "muse-glimmer-30B"
+    }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        guard let folder = Self.chooseVariant(in: model.path, vision: options.vision ?? true) else {
+            throw EngineError.incompatible("No .pte file found in \(model.name).")
+        }
+        var args = ["serve", "--model", folder, "--host", "127.0.0.1", "--port", String(port)]
+        if let c = options.contextTokens { args += ["--context", String(c)] }
+        args += options.extraArguments
+        return LaunchSpec(executable: detect().executablePath ?? "muse-inference", arguments: args)
+    }
+}
+
 // MARK: - ComfyUI
 
 /// ComfyUI for image models. Starting an image model starts ComfyUI with Ghost State's model
