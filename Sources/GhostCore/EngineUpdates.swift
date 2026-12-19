@@ -11,6 +11,11 @@ public struct EngineVersion: Codable, Sendable, Hashable {
     /// For engines Ghost State does not update, or when the check failed: why, in plain words.
     public var note: String?
     public var checked: Date
+
+    /// The app's snake-case decoder reads `engine_id` as `engineId`, not `engineID`.
+    enum CodingKeys: String, CodingKey {
+        case engineID = "engineId", installed, latest, updateAvailable, method, note, checked
+    }
 }
 
 /// Finds engines' versions and updates them with the tool that installed them: Homebrew

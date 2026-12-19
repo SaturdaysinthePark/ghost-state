@@ -100,7 +100,7 @@ struct MemoryCard: View {
                     Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
                     Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary)
                 }
-                Text("Free is what nothing is using: room for a model or more apps.")
+                Text("Free is what Activity Monitor leaves: room for a model or more apps. It includes file cache, which macOS gives back as soon as something needs it.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary)
             }
             // One bar for all of it, in the legend's order; the empty dots are the free part.
@@ -361,6 +361,7 @@ struct RecentActivityCard: View {
 struct JobRow: View {
     let job: JobRecord
     @State private var expanded = false
+    @Environment(AppModel.self) private var app
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
@@ -385,6 +386,10 @@ struct JobRow: View {
                     .textSelection(.enabled)
                     .padding(.leading, 32)
                     .onTapGesture { expanded.toggle() }
+                if job.kind == "start", EngineError.suggestsEngineUpdate(e),
+                   let engine = app.engines.filter({ e.contains($0.name) }).max(by: { $0.name.count < $1.name.count }) {
+                    EngineFixRow(engine: engine).padding(.leading, 32)
+                }
             }
         }
         .font(.callout)
@@ -399,5 +404,46 @@ struct JobRow: View {
     private func glyph(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).font(.system(size: 10, weight: .heavy)).foregroundStyle(color)
             .frame(width: 22, height: 22).background(Circle().fill(color.opacity(0.14)))
+    }
+}
+
+/// Under a failed start the engine's age explains: check for a newer engine and update it from here.
+struct EngineFixRow: View {
+    @Environment(AppModel.self) private var app
+    let engine: EngineState
+    @State private var confirm = false
+    @State private var checked = false
+    @State private var updated = false
+
+    var body: some View {
+        let v = app.version(engine.id)
+        let updating = app.runningJobs.contains { $0.kind == "update" && $0.label.hasSuffix(engine.name) }
+        HStack(spacing: 10) {
+            if updating {
+                ProgressView().controlSize(.small)
+                Text("Updating \(engine.name)…").foregroundStyle(Spectral.inkSecondary)
+            } else if v?.updateAvailable == true {
+                Button("Update \(engine.name) to \(v?.latest ?? "the latest")…") { confirm = true }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(engine.run != nil || app.isBusy)
+            } else if updated {
+                Text("\(engine.name) is updated. Start the model again.").foregroundStyle(Spectral.ok)
+            } else if checked, let installed = v?.installed {
+                Text("\(engine.name) \(installed) is already the latest, so it cannot run this part of the model yet. Start it without vision, or try another engine.")
+                    .foregroundStyle(Spectral.inkSecondary)
+            } else {
+                Button(app.checkingVersions ? "Checking…" : "Check for a \(engine.name) update") {
+                    Task { await app.refreshVersions(force: true); checked = true }
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small).disabled(app.checkingVersions)
+            }
+            Button("Open Engines") { app.linkScreen = .engines }.buttonStyle(.borderless).foregroundStyle(Spectral.cobalt)
+        }
+        .font(.callout)
+        .alert("Update \(engine.name) to \(v?.latest ?? "the latest version")?", isPresented: $confirm) {
+            Button("Update") { updated = true; app.updateEngine(engine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ghost State will run:\n\(app.engineUpdateCommand(engine.id))\n\nIt downloads the new version from the same place it came from. Your models are not touched.")
+        }
     }
 }

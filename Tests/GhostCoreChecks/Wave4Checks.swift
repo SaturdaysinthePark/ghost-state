@@ -166,11 +166,24 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(EngineError.keyLine(log: proj)?.contains("unknown projector type"), true)
         let pe = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: proj).localizedDescription
         expect(pe.contains("the engine stopped, not Ghost State") && pe.contains("Its error: E mtmd_init"), "context: \(pe)")
+        expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: proj, engine: "llama.cpp") ?? ""), "vision hint points to the update")
+        expect(EngineError.suggestsEngineUpdate(EngineError.hint(log: "unknown model architecture: 'x'") ?? ""), "architecture hint points to the update")
+        expect(!EngineError.suggestsEngineUpdate(EngineError.hint(log: "out of memory") ?? ""), "memory hint does not")
         expectEqual(EngineError.hint(log: "all fine"), nil)
         let e = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: "out of memory")
         expect(e.localizedDescription.hasPrefix("Not enough memory"), "advice first: \(e.localizedDescription)")
         expect(HubError.http(429, "/x").localizedDescription.contains("limiting"), "429")
         expect(HubError.http(0, "/x").localizedDescription.contains("internet"), "offline")
+    }),
+    ("engine versions: the helper's payload decodes the way the app reads it", {
+        let json = """
+        {"versions":[{"checked":"2026-12-19T19:12:29.748Z","engine_id":"llamacpp","installed":"1.2.0","latest":"1.2.0","method":"homebrew","update_available":false},
+        {"checked":"2026-12-19T19:12:29.685Z","engine_id":"lmstudio","method":"self","note":"LM Studio updates itself.","update_available":false}]}
+        """
+        struct Body: Decodable { var versions: [EngineVersion] }
+        let body = try? GhostJSON.decoder().decode(Body.self, from: Data(json.utf8))
+        expectEqual(body?.versions.map(\.engineID), ["llamacpp", "lmstudio"])
+        expectEqual(body?.versions.first?.installed, "1.2.0")
     }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
