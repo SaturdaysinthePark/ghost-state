@@ -203,7 +203,7 @@ public actor EngineManager {
                                    footprintBytes: footprint,
                                    weightsBytes: run?.weightsBytes.map { UInt64(max(0, $0)) }, workingBytes: working,
                                    liveTokensPerSecond: run == nil ? nil : activity[a.id]?.tokensPerSecond,
-                                   lastActive: run == nil ? nil : [activity[a.id]?.lastActive, routedLast[a.id]].compactMap { $0 }.max(),
+                                   lastActive: run == nil ? nil : lastActive(a.id),
                                    reportsActivity: run == nil ? nil : activity[a.id] != nil || routedLast[a.id] != nil,
                                    lastExit: lastExit[a.id], install: a.install,
                                    api: a.api, isService: a is any ServiceEngineAdapter, webURL: web))
@@ -227,6 +227,7 @@ public actor EngineManager {
         transitions[engineID] = .starting
         defer { transitions[engineID] = nil }
         lastExit[engineID] = nil
+        forgetActivity(engineID)
 
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
         // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
@@ -340,6 +341,7 @@ public actor EngineManager {
             if Ports.isOpen(run.port) { try await svc.unload(servedName: run.servedModelName, port: run.port) }
             runs[engineID] = nil
             save()
+            forgetActivity(engineID)
             if tracked { return await supervisor.stop(key: Self.key(engineID), grace: 15) }
             if !keepTransition, serversStartedHere.remove(engineID) != nil { try? await svc.stopServer(port: run.port) }
             return StopResult(stopped: true, forced: false)
@@ -347,7 +349,22 @@ public actor EngineManager {
         let result = await supervisor.stop(key: Self.key(engineID), grace: 15)
         runs[engineID] = nil
         save()
+        forgetActivity(engineID)
         return result
+    }
+
+    /// A run's activity is its own: an earlier run's last request (hours ago, perhaps) must not
+    /// make a model just started by hand look idle. Requests still finishing keep their count.
+    private func forgetActivity(_ engineID: String) {
+        routedLast[engineID] = nil
+        activity[engineID] = nil
+    }
+
+    /// When the engine was last busy on this run: its own counters or the router's last request,
+    /// never earlier than the run's start. Nil when nothing reports activity for it.
+    private func lastActive(_ id: String) -> Date? {
+        guard let signal = [activity[id]?.lastActive, routedLast[id]].compactMap({ $0 }).max() else { return nil }
+        return max(signal, runs[id]?.startedAt ?? signal)
     }
 
     public func benchmark(engineID: String, maxTokens: Int = 400) async throws -> BenchmarkResult {
@@ -463,8 +480,7 @@ public actor EngineManager {
     public func idleEngines(minutes: Int, now: Date = Date()) -> [(engineID: String, idleSeconds: Double)] {
         runs.keys.compactMap { id in
             // Engines with neither their own counters nor routed requests give no signal: never "idle".
-            let last = [activity[id]?.lastActive, routedLast[id]].compactMap { $0 }.max()
-            guard let last else { return nil }
+            guard let last = lastActive(id) else { return nil }
             let busy = (activity[id]?.counters.activeRequests ?? 0) > 0 || (routedInFlight[id] ?? 0) > 0
             let idle = now.timeIntervalSince(last)
             return !busy && idle >= Double(minutes) * 60 ? (id, idle) : nil

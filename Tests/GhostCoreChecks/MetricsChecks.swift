@@ -336,6 +336,37 @@ func makeMetricsChecks() -> [Check] { [
         expect(idleUnknown.isEmpty, "unknown is not idle")
         _ = try await mgr.stop(engineID: "fa")
     }),
+    ("idle: a model started by hand is not idle from an earlier run's requests (LIFE-01)", {
+        // Splash and most engines report no activity of their own: the router's last request is
+        // the only signal. One from four hours ago, on an earlier run, must not count.
+        let mgr = makeManager([FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        _ = try await mgr.start(engineID: "fa", model: fakeModel())
+        let fourHoursAgo = Date().addingTimeInterval(-4 * 3600)
+        await mgr.routedRequest(engineID: "fa", started: true, now: fourHoursAgo)
+        await mgr.routedRequest(engineID: "fa", started: false, now: fourHoursAgo.addingTimeInterval(5))
+        _ = try await mgr.stop(engineID: "fa")
+        _ = try await mgr.start(engineID: "fa", model: fakeModel("Other-Q4_K_M"))   // by hand, now
+        let idle = await mgr.idleEngines(minutes: 30)
+        expect(idle.isEmpty, "idle for \(idle.first.map { Int($0.idleSeconds / 60) } ?? 0) minutes right after starting")
+        let state = await mgr.states().first { $0.id == "fa" }
+        if let started = state?.run?.startedAt, let last = state?.lastActive {
+            expect(last >= started.addingTimeInterval(-1), "last active \(last) is before the start \(started)")
+        }
+        // A request on this run still counts, and the engine becomes idle half an hour after it.
+        let now = Date()
+        await mgr.routedRequest(engineID: "fa", started: true, now: now)
+        await mgr.routedRequest(engineID: "fa", started: false, now: now.addingTimeInterval(2))
+        let at20 = await mgr.idleEngines(minutes: 30, now: now.addingTimeInterval(20 * 60))
+        expect(at20.isEmpty, "20 minutes is not 30")
+        expectEqual(await mgr.idleEngines(minutes: 30, now: now.addingTimeInterval(31 * 60)).map(\.engineID), ["fa"])
+        // Started by hand and never asked anything: no signal, so never "idle" (an engine with no
+        // counters of its own may be in use outside the router).
+        _ = try await mgr.stop(engineID: "fa")
+        _ = try await mgr.start(engineID: "fa", model: fakeModel())
+        let at10 = await mgr.idleEngines(minutes: 30, now: Date().addingTimeInterval(10 * 60))
+        expect(at10.isEmpty, "10 minutes after a start")
+        _ = try await mgr.stop(engineID: "fa")
+    }),
     ("engine memory: mapped weights are added to the footprint, copied ones are not", {
         expectEqual(EngineMemory.total(working: 2 * GiB, weights: Int64(18 * GiB)), 20 * GiB)
         expectEqual(EngineMemory.total(working: 19 * GiB, weights: Int64(18 * GiB)), 19 * GiB)
