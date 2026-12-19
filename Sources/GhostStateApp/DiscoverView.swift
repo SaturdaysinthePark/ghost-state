@@ -127,7 +127,7 @@ struct DiscoverView: View {
                 }
                 DownloadQueue()
             }
-            .frame(minWidth: asTable ? 560 : 400, idealWidth: asTable ? 760 : 400, maxWidth: asTable ? .infinity : 400)
+            .frame(minWidth: asTable ? 560 : 440, idealWidth: asTable ? 760 : 440, maxWidth: asTable ? .infinity : 440)
             Divider()
             Group {
                 if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
@@ -173,7 +173,7 @@ struct DiscoverView: View {
         }
         .padding(10)
         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous))
-        .padding([.horizontal, .top], 12)
+        .padding(.horizontal, Spectral.pageInset).padding(.top, 12)
     }
 
     /// Sort and Filters, each one menu; the filters that are on show below as chips, each removable.
@@ -211,7 +211,7 @@ struct DiscoverView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(.horizontal, Spectral.pageInset).padding(.vertical, 12)
     }
 
     private struct ActiveFilter { var title: String; var remove: () -> Void }
@@ -547,6 +547,7 @@ struct ModelCard: View {
     @State private var summary = ""
     @State private var index = 0
     @State private var startWhenDone = true
+    @State private var verifying = false
 
     private var recommended: Int? { Hub.recommended(choices).flatMap { r in choices.firstIndex { $0.variant.name == r } } }
 
@@ -603,9 +604,34 @@ struct ModelCard: View {
             if !isUnrunnable(model) { choices = await app.hubChoices(model.id) }
             loading = false
             index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0
+            // The list is up; now find out which files will run (reads their headers, a few seconds).
+            if !choices.isEmpty { await verify() }
             summary = await s
         }
-        .onChange(of: app.runningJobs.count) { Task { choices = await app.hubChoices(model.id) } }
+        .onChange(of: app.runningJobs.count) { Task { merge(await app.hubChoices(model.id)) } }
+    }
+
+    /// Adds the "will it run" verdicts to the list already on screen, keeping the person's choice.
+    private func verify() async {
+        verifying = true
+        defer { verifying = false }
+        let checked = await app.hubChoices(model.id, check: true)
+        guard !checked.isEmpty else { return }
+        let keep = choices.indices.contains(index) ? choices[index].variant.name : nil
+        choices = checked
+        if let keep, let i = choices.firstIndex(where: { $0.variant.name == keep }) { index = i }
+        else { index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0 }
+    }
+
+    /// A refreshed quick list (a download started or finished) without losing verdicts already learned.
+    private func merge(_ fresh: [HubChoice]) {
+        guard !fresh.isEmpty else { return }
+        let known = Dictionary(uniqueKeysWithValues: choices.map { ($0.variant.name, $0) })
+        choices = fresh.map { c in
+            var c = c
+            if let old = known[c.variant.name] { c.unsupported = old.unsupported; c.needsEngine = old.needsEngine }
+            return c
+        }
     }
 
     /// For a repository in a format nothing here runs: why, and what to do instead.
@@ -690,6 +716,24 @@ struct ModelCard: View {
             QualitySlider(stops: choices.map(\.variant.label),
                           selection: $index, recommended: recommended,
                           tint: { i in choices[i].unsupported != nil ? Spectral.danger : color(choices[i].fit.verdict) })
+            if verifying {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking that this will run…").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            if let engine = ch.needsEngine, !ch.downloaded {
+                HStack(spacing: 8) {
+                    Label("In PrismML's own format. It runs on the \(app.engineName(engine)) engine, which isn't installed yet.", systemImage: "info.circle.fill")
+                        .font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(app.engineName(engine)) }) {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Install Engine") { app.install(engine) }.controlSize(.small)
+                    }
+                }
+            }
             if let why = ch.unsupported {
                 Label(why, systemImage: "xmark.octagon.fill")
                     .font(.callout).foregroundStyle(Spectral.danger).fixedSize(horizontal: false, vertical: true)

@@ -6,6 +6,11 @@ struct ModelsView: View {
     @Environment(AppModel.self) private var app
     @State private var search = ""
     @State private var kind: ModelKind? = nil
+    @State private var engineFilter: String? = nil
+    @State private var sizeFilter: SizeBand? = nil
+    @State private var paramFilter: ParamBand? = nil
+    @State private var quantFilter: String? = nil
+    @State private var favoritesOnly = false
     @State private var selection: ModelRecord.ID?
     @State private var sortOrder = [KeyPathComparator(\ModelRecord.sizeBytes, order: .reverse)]
     @State private var showInspector = false
@@ -16,6 +21,11 @@ struct ModelsView: View {
     private var filtered: [ModelRecord] {
         app.models
             .filter { kind == nil || $0.kind == kind }
+            .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
+            .filter { sizeFilter == nil || sizeFilter!.contains($0.sizeBytes) }
+            .filter { paramFilter == nil || paramFilter!.contains(billions: Self.billions($0.parameters)) }
+            .filter { quantFilter == nil || $0.quant == quantFilter }
+            .filter { !favoritesOnly || app.isFavorite($0) }
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
                 || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
             .sorted(using: sortOrder)
@@ -69,8 +79,9 @@ struct ModelsView: View {
 
     private var list: some View {
         VStack(spacing: 0) {
-            kindFilter
-                .padding(.horizontal, 16).padding(.vertical, 10)
+            filterBar
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Spectral.pageInset).padding(.vertical, 10)
             if !app.duplicates.isEmpty {
                 let total = app.duplicates.reduce(Int64(0)) { $0 + $1.reclaimableBytes }
                 HStack(spacing: 10) {
@@ -80,7 +91,7 @@ struct ModelsView: View {
                     Spacer()
                     Button("Review Copies") { showDuplicates = true }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, Spectral.pageInset).padding(.vertical, 8)
                 .background(Spectral.amber.opacity(0.10))
             }
             let unused = app.unusedModels
@@ -92,7 +103,7 @@ struct ModelsView: View {
                     Spacer()
                     Button("Review") { showUnused = true }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, Spectral.pageInset).padding(.vertical, 8)
                 .background(Spectral.lilac.opacity(0.08))
             }
             Divider()
@@ -105,44 +116,104 @@ struct ModelsView: View {
                     ForEach(volumes, id: \.path) { v in DriveCapacity(volume: v, compact: true).frame(maxWidth: 420) }
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+                .padding(.horizontal, Spectral.pageInset).padding(.vertical, 10)
                 .background(.bar)
                 .overlay(alignment: .top) { Rectangle().fill(Spectral.hairline).frame(height: 1) }
             }
         }
     }
 
-    private var kindFilter: some View {
+    private var anyFilter: Bool {
+        kind != nil || engineFilter != nil || sizeFilter != nil || paramFilter != nil || quantFilter != nil || favoritesOnly || !search.isEmpty
+    }
+
+    /// One wrapping row: search, then a dropdown for each way to narrow the list.
+    private var filterBar: some View {
         let counts = Dictionary(grouping: app.models, by: \.kind).mapValues(\.count)
-        return HStack(spacing: 10) {
+        let engineIDs = Array(Set(app.models.flatMap(\.engines))).sorted { app.engineName($0) < app.engineName($1) }
+        let quants = Array(Set(app.models.map(\.quant).filter { !$0.isEmpty })).sorted()
+        return FlowRow(spacing: 8) {
             SearchField(text: $search, prompt: "Search models").frame(width: 220)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    chip("All", count: app.models.count, selected: kind == nil) { kind = nil }
-                    ForEach(ModelKind.allCases.filter { counts[$0] != nil }, id: \.self) { k in
-                        chip(k.label, symbol: k.symbol, count: counts[k] ?? 0, selected: kind == k) { kind = k }
-                    }
+            filterMenu("Type", value: kind.map(\.label)) {
+                Button("All types (\(app.models.count))") { kind = nil }
+                Divider()
+                ForEach(ModelKind.allCases.filter { counts[$0] != nil }, id: \.self) { k in
+                    Button { kind = k } label: { Label("\(k.label) (\(counts[k] ?? 0))", systemImage: k.symbol) }
                 }
             }
+            Button { favoritesOnly.toggle() } label: {
+                Label("Favorites", systemImage: favoritesOnly ? "star.fill" : "star")
+                    .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(favoritesOnly ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
+                    .overlay(Capsule().strokeBorder(favoritesOnly ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+                    .foregroundStyle(favoritesOnly ? Spectral.ink : Spectral.inkSecondary)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            filterMenu("Runs on", value: engineFilter.map(app.engineName)) {
+                Button("Any engine") { engineFilter = nil }
+                Divider()
+                ForEach(engineIDs, id: \.self) { e in Button(app.engineName(e)) { engineFilter = e } }
+            }
+            filterMenu("Size", value: sizeFilter?.label) {
+                Button("Any size") { sizeFilter = nil }
+                Divider()
+                ForEach(SizeBand.allCases) { b in Button(b.label) { sizeFilter = b } }
+            }
+            filterMenu("Params", value: paramFilter?.label) {
+                Button("Any size") { paramFilter = nil }
+                Divider()
+                ForEach(ParamBand.allCases) { b in Button(b.label) { paramFilter = b } }
+            }
+            filterMenu("Quant", value: quantFilter) {
+                Button("Any quantization") { quantFilter = nil }
+                Divider()
+                ForEach(quants, id: \.self) { q in Button(q) { quantFilter = q } }
+            }
+            if anyFilter {
+                Button("Clear") {
+                    kind = nil; engineFilter = nil; sizeFilter = nil; paramFilter = nil
+                    quantFilter = nil; favoritesOnly = false; search = ""
+                }
+                .buttonStyle(.link).font(.callout)
+            }
             if app.loadingModels { ProgressView().controlSize(.small) }
+            else if anyFilter { Text("\(filtered.count) of \(app.models.count)").font(.callout).foregroundStyle(.secondary).monospacedDigit() }
         }
     }
 
-    private func chip(_ title: String, symbol: String? = nil, count: Int, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let symbol { Image(systemName: symbol).imageScale(.small) }
-                Text(title)
-                Text("\(count)").foregroundStyle(.secondary).monospacedDigit()
+    private func filterMenu<Items: View>(_ title: String, value: String?, @ViewBuilder items: () -> Items) -> some View {
+        let on = value != nil
+        return Menu {
+            items()
+        } label: {
+            HStack(spacing: 4) {
+                Text(on ? "\(title): \(value!)" : title)
+                Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.secondary)
             }
             .font(.callout)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Capsule().fill(selected ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
-            .overlay(Capsule().strokeBorder(selected ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
-            .foregroundStyle(selected ? Spectral.ink : Spectral.inkSecondary)
+            .background(Capsule().fill(on ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
+            .overlay(Capsule().strokeBorder(on ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+            .foregroundStyle(on ? Spectral.ink : Spectral.inkSecondary)
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+    }
+
+    /// "35B-A3B" → 35, "270M" → 0.27: the first number in the label, in billions. Nil when it has none.
+    static func billions(_ label: String) -> Double? {
+        var digits = ""
+        var rest = Substring(label)
+        while let c = rest.first, c.isNumber || c == "." { digits.append(c); rest = rest.dropFirst() }
+        guard let n = Double(digits) else { return nil }
+        switch rest.first?.uppercased() {
+        case "T": return n * 1000
+        case "B": return n
+        case "M": return n / 1000
+        case "K": return n / 1_000_000
+        default: return nil
+        }
     }
 
     private var table: some View {
@@ -162,7 +233,7 @@ struct ModelsView: View {
             }
             .width(min: 200, ideal: 300)
             // A table cell is built apart from the rest of the window: hand it the model explicitly.
-            TableColumn("") { m in FavoriteStar(model: m).environment(app) }
+            TableColumn(Text(Image(systemName: "star"))) { m in FavoriteStar(model: m).environment(app) }
                 .width(28)
             TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
                 .width(min: 90, ideal: 110)
@@ -842,6 +913,53 @@ extension ModelRecord {
         case .speech, .voice: return format == .safetensors ? "Needs MLX Audio" : "Format not supported"
         case .unknown: return "Not recognised"
         default: return customQuantReason != nil ? "Custom quantization" : "No engine"
+        }
+    }
+}
+
+
+/// File-size bands for the Models filter.
+enum SizeBand: String, CaseIterable, Identifiable {
+    case under1, to5, to20, over20
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .under1: return "Under 1 GB"
+        case .to5: return "1–5 GB"
+        case .to20: return "5–20 GB"
+        case .over20: return "Over 20 GB"
+        }
+    }
+    func contains(_ bytes: Int64) -> Bool {
+        let gb = Double(bytes) / 1_000_000_000
+        switch self {
+        case .under1: return gb < 1
+        case .to5: return gb >= 1 && gb < 5
+        case .to20: return gb >= 5 && gb < 20
+        case .over20: return gb >= 20
+        }
+    }
+}
+
+/// Parameter-count bands for the Models filter.
+enum ParamBand: String, CaseIterable, Identifiable {
+    case under3, to9, to30, over30
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .under3: return "Under 3B"
+        case .to9: return "3–9B"
+        case .to30: return "10–30B"
+        case .over30: return "Over 30B"
+        }
+    }
+    func contains(billions b: Double?) -> Bool {
+        guard let b else { return false }
+        switch self {
+        case .under3: return b < 3
+        case .to9: return b >= 3 && b < 10
+        case .to30: return b >= 10 && b <= 30
+        case .over30: return b > 30
         }
     }
 }

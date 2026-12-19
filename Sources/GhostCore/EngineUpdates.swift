@@ -99,6 +99,13 @@ public enum EngineUpdates {
             return v(nil, nil, "self", note: adapter.id == "apple" ? "Updates with macOS." : "\(adapter.displayName) updates itself, from its own app.")
         case .recipe:
             return v(nil, nil, "git")
+        case .release:
+            let installed = PrismMLRelease.current(home: (adapter as? PrismMLAdapter)?.home ?? PrismMLRelease.defaultHome)?.tag
+            guard adapter.detect().installed else { return v(nil, nil, "release") }
+            let latest = try? await PrismMLRelease.latest().tag
+            var r = v(installed, latest, "release", note: latest == nil ? "Could not reach GitHub." : nil)
+            r.updateAvailable = installed != nil && latest != nil && installed != latest
+            return r
         }
     }
 
@@ -106,6 +113,7 @@ public enum EngineUpdates {
     public static func command(for adapter: any EngineAdapter) -> [String]? {
         if let app = adapter as? AppRecipeAdapter { return ["git", "pull", "(then \(app.recipe.setup.map { $0.joined(separator: " ") }.joined(separator: "; ")))"] }
         guard let r = adapter.install else { return nil }
+        if r.method == .release { return ["download", "the latest PrismML release for Apple Silicon from github.com/\(PrismMLRelease.repo)"] }
         switch r.method {
         case .homebrew: return ["brew", "upgrade", r.package]
         case .uvTool: return ["uv", "tool", "upgrade", r.toolName] + (r.arguments ?? []).filter { $0.hasPrefix("--prerelease") }
@@ -116,6 +124,10 @@ public enum EngineUpdates {
     /// Updates the engine, writing the tool's output to `log`. The engine must not be running.
     public static func update(_ adapter: any EngineAdapter, log: URL) async throws {
         if let app = adapter as? AppRecipeAdapter { try await app.runSetup(log: log); return }
+        if let prism = adapter as? PrismMLAdapter {
+            _ = try await PrismMLRelease.install(try await PrismMLRelease.latest(), home: prism.home, log: log)
+            return
+        }
         guard let cmd = command(for: adapter), let exe = tool(cmd[0]) else {
             throw EngineError.requestFailed("Ghost State does not update \(adapter.displayName); it updates itself.")
         }

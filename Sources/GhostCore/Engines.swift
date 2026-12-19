@@ -62,6 +62,8 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
         case download
         /// An app recipe: Ghost State clones its code and runs its setup (see AppRecipe).
         case recipe
+        /// A build the project publishes as a GitHub release archive: Ghost State downloads, checks and unpacks it.
+        case release
     }
     public var method: Method
     public var package: String
@@ -83,7 +85,7 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
         switch method {
         case .homebrew: return ["brew", "install", package]
         case .uvTool: return ["uv", "tool", "install", package] + (arguments ?? [])
-        case .download, .recipe: return nil
+        case .download, .recipe, .release: return nil
         }
     }
 }

@@ -139,6 +139,19 @@ struct InstallPanel: View {
                             Text("Installing…").foregroundStyle(.secondary)
                         }
                     }
+                } else if recipe.method == .release {
+                    Text("Ghost State downloads PrismML's latest build for Apple Silicon (about 13 MB) from GitHub, checks it and unpacks it into ~/.ghoststate/engines/prismml. Nothing is compiled, and nothing else on your Mac changes.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Install \(engine.name)…") { confirming = true }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(app.runningJobs.contains { $0.kind == "install" })
+                        if let url = URL(string: recipe.url) { Link("Releases", destination: url) }
+                        if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(engine.name) }) {
+                            ProgressView().controlSize(.small)
+                            Text("Installing…").foregroundStyle(.secondary)
+                        }
+                    }
                 } else if let url = URL(string: recipe.url) {
                     Text("\(engine.name) is a separate Mac app. Download it, open it once, and Ghost State finds it.")
                         .foregroundStyle(.secondary)
@@ -153,7 +166,11 @@ struct InstallPanel: View {
             Button("Install") { app.install(engine.id) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Ghost State will run:\n\(engine.install?.command?.joined(separator: " ") ?? "")\n\nThis downloads the engine from its official source and can take a few minutes.")
+            if engine.install?.method == .release {
+                Text("Ghost State will download the latest release from github.com/PrismML-Eng/llama.cpp, check its checksum, and unpack it. It runs only when you start a model that needs it.")
+            } else {
+                Text("Ghost State will run:\n\(engine.install?.command?.joined(separator: " ") ?? "")\n\nThis downloads the engine from its official source and can take a few minutes.")
+            }
         }
     }
 }

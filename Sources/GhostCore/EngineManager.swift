@@ -144,7 +144,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -566,6 +566,11 @@ public actor EngineManager {
         if let app = a as? AppRecipeAdapter {
             try await app.runSetup(log: supervisor.logURL(Self.key("install-" + engineID)))
             return app.detect().executablePath ?? ""
+        }
+        if let prism = a as? PrismMLAdapter {
+            let installed = try await PrismMLRelease.install(try await PrismMLRelease.latest(), home: prism.home,
+                                                             log: supervisor.logURL(Self.key("install-" + engineID)))
+            return installed.executable
         }
         guard let recipe = a.install, let command = recipe.command else {
             throw EngineError.requestFailed("\(a.displayName) is installed from its website: \(a.install?.url ?? "")")

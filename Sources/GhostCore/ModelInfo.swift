@@ -237,9 +237,15 @@ public enum GGUFHeader {
         return out
     }
 
-    /// The highest tensor type current llama.cpp accepts (it reports "should be in [0, 144)").
-    /// A file with a type above this was written by a fork's own quantizer, and standard engines refuse it.
-    public static let highestStandardTensorType: UInt32 = 143
+    /// Types above this are PrismML's own (or later forks'); the standard ggml types stop below it.
+    public static let highestStandardTensorType: UInt32 = 141
+
+    /// The fork types PrismML's build reads (see PrismMLAdapter), by name.
+    public static let prismMLTypes: [Int: String] = [142: "PQ2_0", 143: "PTQ1_0"]
+
+    /// Of a file's fork types, the ones stock llama.cpp and Splash refuse. PTQ1_0 (143) is left out:
+    /// current llama.cpp builds know it, so it is tried rather than turned away.
+    public static func stockRefuses(_ types: [Int]) -> [Int] { types.filter { $0 == 142 || $0 >= 144 } }
 
     /// Tensor types in the file that no standard engine reads, sorted (empty for an ordinary file).
     /// Nil when the header could not be read to its end (not GGUF, damaged, or cut short).
@@ -263,11 +269,17 @@ public enum GGUFHeader {
         return Array(found).sorted()
     }
 
-    /// The plain-words reason a file with these tensor types will not run, or nil for none.
+    /// The plain-words reason standard llama.cpp and Splash will not run a file with these tensor
+    /// types, or nil when they might. A PrismML format names the PrismML engine; anything else is a custom build.
     public static func customQuantReason(_ types: [Int]) -> String? {
-        guard !types.isEmpty else { return nil }
-        let list = types.map(String.init).joined(separator: ", ")
-        return "Custom quantization (tensor type \(list)): Splash and llama.cpp can't read it. It needs the fork it was made with, or a copy re-quantized to a standard type such as Q4_K_M."
+        let refused = stockRefuses(types)
+        guard !refused.isEmpty else { return nil }
+        if refused.allSatisfy({ prismMLTypes[$0] != nil }) {
+            let names = refused.compactMap { prismMLTypes[$0] }.joined(separator: ", ")
+            return "This file is in PrismML's \(names) format. llama.cpp and Splash can't read it; the PrismML engine can."
+        }
+        let list = refused.map(String.init).joined(separator: ", ")
+        return "Custom quantization (tensor type \(list)): no engine here can read it. It needs the patched build it was made with, or a copy re-quantized to a standard type such as Q4_K_M."
     }
 
     struct Reader {

@@ -126,8 +126,10 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var downloaded: Bool
     /// Why no engine here can run this download (read from the file's own header before downloading), or nil.
     public var unsupported: String?
-    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil) {
-        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported
+    /// An engine that is not installed yet but runs this download (its id), when the file is in its own format.
+    public var needsEngine: String?
+    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil) {
+        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine
     }
 
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
@@ -656,7 +658,7 @@ public actor GhostService {
             catch { return .error(502, "Could not read \(repo): \(error.localizedDescription)") }
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
-            do { return .json(["variants": try await hubVariants(repo: repo)]) }
+            do { return .json(["variants": try await hubVariants(repo: repo, check: req.query["check"] != "0")]) }
             catch { return .error(502, "Could not list \(repo): \(error.localizedDescription)") }
         case ("POST", ["hub", "download"]):
             return await hubDownload(body: req.body)
@@ -774,7 +776,7 @@ public actor GhostService {
     }
 
     /// A repository's download choices, each with a fit estimate for this Mac right now.
-    public func hubVariants(repo: String) async throws -> [HubChoice] {
+    public func hubVariants(repo: String, check: Bool = true) async throws -> [HubChoice] {
         let files = try await Hub.files(repo: repo, base: hubBase)
         let mem = SystemStats.memory()
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
@@ -782,29 +784,42 @@ public actor GhostService {
         let variants = Hub.variants(from: files, repo: repo)
         // Read each GGUF choice's header (a few MB each, all at once) to learn whether anything can run it.
         let token = Hub.storedToken()
-        var reasons: [String: String] = [:]
-        await withTaskGroup(of: (String, String?).self) { group in
-            for v in variants where v.format != "mlx" {
-                // Every shard has its own header, and a custom type can sit in any of them.
+        var typesByVariant: [String: [Int]] = [:]
+        await withTaskGroup(of: (String, [Int]).self) { group in
+            for v in variants where v.format != "mlx" && check {
+                // Every shard has its own header, and a fork's type can sit in any of them.
                 let ggufs = v.files.filter { $0.path.lowercased().hasSuffix(".gguf") && !($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
                 guard !ggufs.isEmpty else { continue }
                 group.addTask {
                     var all = Set<Int>()
                     for (i, file) in ggufs.prefix(12).enumerated() {
                         // The first file carries the tokenizer (a few MB more); the rest are tensor lists only.
-                        guard let types = await Hub.probeTensorTypes(repo: repo, file: file, base: self.hubBase, token: token,
-                                                                      bytes: i == 0 ? 24 << 20 : 6 << 20) else { continue }
+                        // A small read first; a longer one only when the header was longer than that.
+                        let sizes = i == 0 ? [6 << 20, 24 << 20] : [2 << 20, 8 << 20]
+                        var found: [Int]?
+                        for bytes in sizes {
+                            found = await Hub.probeTensorTypes(repo: repo, file: file, base: self.hubBase, token: token, bytes: bytes)
+                            if found != nil { break }
+                        }
+                        guard let types = found else { continue }
                         all.formUnion(types)
                     }
-                    return (v.name, GGUFHeader.customQuantReason(all.sorted()))
+                    return (v.name, all.sorted())
                 }
             }
-            for await (name, reason) in group { if let reason { reasons[name] = reason } }
+            for await (name, types) in group { typesByVariant[name] = types }
         }
+        let prismReady = engines.adapters.first { $0.id == "prismml" }?.detect().installed ?? false
+        let checked = check
         return variants.map { v in
             let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
-            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: reasons[v.name])
+            let types = typesByVariant[v.name] ?? []
+            let refused = GGUFHeader.stockRefuses(types)
+            // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).
+            let prismOnly = !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 }
+            if prismOnly { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: prismReady ? nil : "prismml") }
+            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: GGUFHeader.customQuantReason(types))
         }
     }
 
@@ -990,7 +1005,7 @@ public actor GhostService {
                     return try JSONValue.from(result, ok: true)
                 }
             case "update":
-                guard EngineUpdates.command(for: adapter) != nil else { return .error(409, "\(adapter.displayName) updates itself.") }
+                guard EngineUpdates.command(for: adapter) != nil || adapter.install?.method == .release else { return .error(409, "\(adapter.displayName) updates itself.") }
                 job = try await jobs.submit(kind: "update", label: "Update \(adapter.displayName)", group: "install") { [weak self] in
                     try await engines.update(engineID: engineID)
                     let v = await EngineUpdates.check(adapter)
@@ -999,7 +1014,7 @@ public actor GhostService {
                     return ["ok": true, "version": .string(v.installed ?? "")]
                 }
             case "install":
-                guard adapter.install?.command != nil || adapter.install?.method == .recipe else {
+                guard adapter.install?.command != nil || adapter.install?.method == .recipe || adapter.install?.method == .release else {
                     return .error(409, "\(adapter.displayName) is installed from its website: \(adapter.install?.url ?? "")")
                 }
                 job = try await jobs.submit(kind: "install", label: "Install \(adapter.displayName)", group: "install") { [weak self] in

@@ -170,8 +170,9 @@ public struct GhostClient: Sendable {
     public func moveDownload(_ id: String, to position: Int) async throws {
         _ = try await call("/downloads/\(id)/move", method: "POST", body: ["position": .number(Double(position))], as: JSONValue.self)
     }
-    public func hubVariants(repo: String) async throws -> [HubChoice] {
-        try await call("/hub/variants?repo=\(repo)", timeout: 30, as: HubChoices.self).variants
+    /// `check: false` answers at once, without reading the files' headers to see whether anything can run them.
+    public func hubVariants(repo: String, check: Bool = true) async throws -> [HubChoice] {
+        try await call("/hub/variants?repo=\(repo)\(check ? "" : "&check=0")", timeout: check ? 60 : 30, as: HubChoices.self).variants
     }
     public func hubDownload(repo: String, variant: String, startWhenDone: Bool = false) async throws -> JobRecord {
         try await call("/hub/download", method: "POST", body: ["repo": .string(repo), "variant": .string(variant),

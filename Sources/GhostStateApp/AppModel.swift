@@ -424,9 +424,11 @@ final class AppModel {
     var downloadQueue: [JobRecord] {
         runningJobs.filter { $0.kind == "download" }.sorted { ($0.position ?? .max, $0.started) < ($1.position ?? .max, $1.started) }
     }
-    func hubChoices(_ repo: String) async -> [HubChoice] {
+    /// A repository's download choices. `check: false` is the quick list; the full one also reads each
+    /// file's header to learn whether it will run, and quietly gives up (no alert) when that is slow or fails.
+    func hubChoices(_ repo: String, check: Bool = false) async -> [HubChoice] {
         guard let client else { return [] }
-        do { return try await client.hubVariants(repo: repo) } catch { report(error); return [] }
+        do { return try await client.hubVariants(repo: repo, check: check) } catch { if !check { report(error) }; return [] }
     }
     /// Named files of a repository (an app recipe's checkpoint), through the download queue.
     func downloadFiles(repo: String, files: [String]) {
