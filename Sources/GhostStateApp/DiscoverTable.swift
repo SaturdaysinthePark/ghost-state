@@ -60,6 +60,7 @@ struct DiscoverTable: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 4) {
                         Text(r.name).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(r.format == nil ? Spectral.inkTertiary : Spectral.ink)
                         if r.inLibrary {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(Spectral.ok).imageScale(.small)
                                 .help("You already have a version of this")

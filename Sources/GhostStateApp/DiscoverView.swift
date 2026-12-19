@@ -119,8 +119,9 @@ struct DiscoverView: View {
                 filters
                 Divider().opacity(0.5)
                 if asTable {
-                    DiscoverTable(models: shown, selection: $selected, memoryBytes: memoryBytes)
-                        .overlay { if shown.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
+                    // What Ghost State can't run is listed too (dimmed, "Nothing here runs it"), as in the list.
+                    DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes)
+                        .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
                 } else {
                     resultsList
                 }
