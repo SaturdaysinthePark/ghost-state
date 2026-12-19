@@ -121,7 +121,7 @@ public actor ModelRouter {
     /// A meter that stores the request in the history when it ends.
     nonisolated func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
         let service = self.service
-        return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api) { record in
+        return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api, contextTokens: run.options.contextTokens) { record in
             Task { await service.recordRequest(record) }
         }
     }

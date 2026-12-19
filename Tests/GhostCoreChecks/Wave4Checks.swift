@@ -199,6 +199,21 @@ func makeLinkChecks() -> [Check] { [
         expect(rec(0).failed && rec(500).failed && !rec(200).failed, "errors fail, success does not")
         expect(!rec(200).cancelledByClient, "200 is not a cancel")
     }),
+    ("requests: an answer cut off because the window filled is 'context full'; a set max_tokens is not", {
+        func run(context: Int?, prompt: Int, completion: Int, finish: String) -> RequestRecord? {
+            let box = LockedBox<RequestRecord?>(nil)
+            let m = RequestMeter(model: "m", engine: "llamacpp", tool: "OpenCode", api: "openai", contextTokens: context) { box.set($0) }
+            m.observe(line: #"data: {"choices":[{"delta":{"content":"a"}}]}"#)
+            m.observe(line: #"data: {"choices":[{"delta":{},"finish_reason":"\#(finish)"}],"usage":{"prompt_tokens":\#(prompt),"completion_tokens":\#(completion)}}"#)
+            m.finish(status: 200)
+            return box.get()
+        }
+        expectEqual(run(context: 16384, prompt: 15951, completion: 437, finish: "length")?.status, RequestRecord.contextFull)
+        expectEqual(run(context: 32768, prompt: 9000, completion: 4096, finish: "length")?.status, 200)   // hit max_tokens, window not full
+        expectEqual(run(context: nil, prompt: 15951, completion: 437, finish: "length")?.status, 200)     // window unknown: not claimed
+        expectEqual(run(context: 16384, prompt: 15951, completion: 400, finish: "stop")?.status, 200)     // finished by itself
+        expect(run(context: 16384, prompt: 15951, completion: 437, finish: "length")?.failed == true, "context full is a problem")
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))

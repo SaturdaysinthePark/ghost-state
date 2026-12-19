@@ -24,8 +24,13 @@ public struct RequestRecord: Codable, Sendable, Hashable {
         self.timeToFirstToken = timeToFirstToken; self.status = status
     }
 
-    /// Status stored when the tool hung up before the answer finished (the usual nginx code).
+    /// Ghost State's own codes, stored in place of the engine's 200 when the answer did not complete normally.
+    /// 499: the tool hung up before the answer finished (the usual nginx code).
     public static let clientClosed = 499
+    /// 413: the model's context window filled up, so the answer was cut off (prompt and answer together
+    /// did not fit). Tools report it as an "output token limit"; the fix is a larger context.
+    public static let contextFull = 413
+    public var ranOutOfContext: Bool { status == Self.contextFull }
     /// True when the tool gave up or was stopped by the person: normal traffic, not a failure.
     public var cancelledByClient: Bool { status == Self.clientClosed }
     /// True when something went wrong that nobody asked for: the engine did not answer or returned an error.
@@ -129,11 +134,16 @@ public final class RequestMeter: @unchecked Sendable {
     private var prompt: Int?
     private var completion: Int?
     private var done = false
+    private var cutOff = false
     let model: String, engine: String, tool: String, api: String
+    /// The context window the engine was started with, when known (to tell "context full" from a set max_tokens).
+    let contextTokens: Int?
     let store: @Sendable (RequestRecord) -> Void
 
-    public init(model: String, engine: String, tool: String, api: String, store: @escaping @Sendable (RequestRecord) -> Void) {
-        self.model = model; self.engine = engine; self.tool = tool; self.api = api; self.store = store
+    public init(model: String, engine: String, tool: String, api: String, contextTokens: Int? = nil,
+                store: @escaping @Sendable (RequestRecord) -> Void) {
+        self.model = model; self.engine = engine; self.tool = tool; self.api = api
+        self.contextTokens = contextTokens; self.store = store
     }
 
     /// Reads one OpenAI streamed chunk (decoded), or a whole non-streamed answer.
@@ -144,6 +154,7 @@ public final class RequestMeter: @unchecked Sendable {
             if let c = u["completion_tokens"]?.numberValue { completion = Int(c) }
         }
         if case .array(let choices)? = json["choices"], let c = choices.first {
+            if c["finish_reason"]?.stringValue == "length" { cutOff = true }
             let d = c["delta"] ?? c["message"]
             let text = d?["content"]?.stringValue ?? d?["reasoning_content"]?.stringValue ?? d?["reasoning"]?.stringValue ?? ""
             let calls: Bool = { if case .array(let a)? = d?["tool_calls"] { return !a.isEmpty }; return false }()
@@ -167,6 +178,11 @@ public final class RequestMeter: @unchecked Sendable {
         guard !done else { lock.unlock(); return }
         done = true
         let now = Date()
+        // Stopped for length with prompt and answer filling the window: the context ran out.
+        var status = status
+        if status == 200, cutOff, let window = contextTokens, let p = prompt, let c = completion, p + c + 16 >= window {
+            status = RequestRecord.contextFull
+        }
         let record = RequestRecord(time: started, model: model, engine: engine, tool: tool, api: api, promptTokens: prompt,
                                    completionTokens: completion ?? (pieces > 0 ? pieces : nil),
                                    seconds: now.timeIntervalSince(started),

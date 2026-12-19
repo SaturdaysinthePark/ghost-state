@@ -112,9 +112,14 @@ struct RequestRow: View {
             Text("\(request.tool) → \(request.model)").lineLimit(1)
             Spacer()
             Group {
-                if let c = request.completionTokens { Text("\(c) tokens") }
+                if request.ranOutOfContext, let p = request.promptTokens, let c = request.completionTokens {
+                    Text("\(Fmt.tokens(p)) in + \(c) out")
+                } else if let c = request.completionTokens { Text("\(c) tokens") }
                 if let t = request.tokensPerSecond { Text(Fmt.tps(t)) }
-                if request.cancelledByClient {
+                if request.ranOutOfContext {
+                    Text("context full").foregroundStyle(.orange)
+                        .help("The model's context window filled up, so the answer was cut off. Start the model with a larger context.")
+                } else if request.cancelledByClient {
                     Text("cancelled after \(Fmt.duration(request.seconds))")
                         .help("The tool closed the connection before the answer finished: it was stopped, or it gave up waiting.")
                 } else if request.status != 200 {

@@ -226,6 +226,7 @@ struct ModelInspector: View {
     let onTrash: () -> Void
     @State private var engineID = ""
     @State private var context = 16384
+    @State private var restartTo: Int?
     @State private var memoryLimit: Double = 0
     @State private var vision = true
     /// "" means the engine's default (none, or Splash's built-in DFlash2 draft).
@@ -435,8 +436,18 @@ struct ModelInspector: View {
             .font(.callout)
 
             if app.isRunning(model) {
-                Label("Running on \(app.engineName(app.engines.first { $0.run?.modelID == model.id }?.id ?? engineID))", systemImage: "checkmark.circle.fill")
+                let running = app.engines.first { $0.run?.modelID == model.id }
+                let runContext = running?.run?.options.contextTokens
+                Label("Running on \(app.engineName(running?.id ?? engineID))" + (runContext.map { " · \(Fmt.tokens($0)) tokens" } ?? ""),
+                      systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
+                if model.kind != .speech && model.kind != .voice, let runContext {
+                    if context != runContext {
+                        restartNote("A running model keeps the context it started with. Restart it to use \(Fmt.tokens(context)) tokens.", to: context)
+                    } else if runContext < toolsContext {
+                        restartNote("Tools are set to \(Fmt.tokens(toolsContext)) tokens, but this is running at \(Fmt.tokens(runContext)). Long conversations will fill it and be cut off.", to: toolsContext)
+                    }
+                }
             } else {
                 if let fit = app.fit(model, context: context, options: launchOptions, engineID: engineID) {
                     FitMeter(fit: fit, totalBytes: Int64(app.totalMemoryGB * 1_073_741_824))
@@ -458,6 +469,13 @@ struct ModelInspector: View {
             }
         }
         .spectralCard(padding: 14, radius: Spectral.Radius.inner)
+        .alert("Restart \(model.name) with \(Fmt.tokens(restartTo ?? 0)) tokens?",
+               isPresented: Binding(get: { restartTo != nil }, set: { if !$0 { restartTo = nil } })) {
+            Button("Restart") { if let t = restartTo { restart(at: t) }; restartTo = nil }
+            Button("Cancel", role: .cancel) { restartTo = nil }
+        } message: {
+            Text(restartMessage(restartTo ?? 0))
+        }
     }
 
     private func settingRow<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
@@ -499,6 +517,43 @@ struct ModelInspector: View {
                 .buttonStyle(.borderless).help("Back to the defaults for tools")
             }
         }
+    }
+
+    /// The context tools get for this model when they start it themselves (never more than the model holds).
+    private var toolsContext: Int {
+        let wanted = app.router.routerModelContext?[model.id] ?? app.router.routerContextTokens ?? 32768
+        return model.contextLength.map { min(wanted, $0) } ?? wanted
+    }
+
+    /// Why a running model's context differs from what is wanted, and a button to restart it at `target`.
+    private func restartNote(_ text: String, to target: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "arrow.clockwise.circle").foregroundStyle(Spectral.cobalt)
+            Text(text).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Restart with \(Fmt.tokens(target))…") { restartTo = target }
+                .controlSize(.small).disabled(app.isBusy)
+        }
+    }
+
+    /// What restarting at `target` tokens will cost, for the confirmation: the interruption, the reload time, memory.
+    private func restartMessage(_ target: Int) -> String {
+        var lines = ["Ghost State stops the model and loads it again. An answer in progress is cut off, and tools wait until it is back."]
+        let last = app.activity.filter { $0.kind == "start" && $0.status == .done && $0.label.hasPrefix("Start \(model.name) ") }
+            .max { $0.started < $1.started }
+        if let last { lines.append("The last start took about \(Fmt.duration(last.elapsed())).") }
+        if let run = app.engines.first(where: { $0.run?.modelID == model.id })?.run {
+            var o = run.options; o.contextTokens = target
+            if let fit = app.fit(model, context: target, options: o, engineID: run.engineID), fit.verdict != .fits { lines.append(fit.message) }
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    private func restart(at target: Int) {
+        guard let e = app.engines.first(where: { $0.run?.modelID == model.id }), var o = e.run?.options else { return }
+        o.contextTokens = target
+        o.port = nil
+        app.start(model, on: e.id, options: o)   // starting a running engine stops it first
     }
 
     private var launchOptions: LaunchOptions {
@@ -546,8 +601,11 @@ struct ModelInspector: View {
         // Start from what tools get for this model, when that was saved.
         let savedEngine = app.router.routerEngines?[model.id].flatMap { model.engines.contains($0) ? $0 : nil }
         engineID = savedEngine ?? app.preferredEngine(model) ?? ""
-        let fallback = model.contextLength.map { min($0, 16384) } ?? 16384
+        // The same default tools get (32K unless changed), so starting here and starting from a tool agree.
+        let fallback = min(model.contextLength ?? Int.max, app.router.routerContextTokens ?? 32768)
         context = app.router.routerModelContext?[model.id] ?? Fmt.contextChoices(for: model).last { $0 <= fallback } ?? 4096
+        // A running model shows the context it is running at.
+        if let running = app.engines.first(where: { $0.run?.modelID == model.id })?.run?.options.contextTokens { context = running }
         memoryLimit = 0
         vision = true
         draftID = ""
