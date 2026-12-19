@@ -182,6 +182,10 @@ public struct GhostClient: Sendable {
     public func history(hours: Double = 1, points: Int = 300) async throws -> [HistorySample] {
         try await call("/history?hours=\(hours)&points=\(points)", as: HistoryBody.self).samples
     }
+    /// The engine and context `modelID` starts with when nobody says: the same as the app and the router.
+    public func launchDefaults(modelID: String) async throws -> LaunchDefaults {
+        try await call("/models/\(modelID)/launch", as: LaunchDefaults.self)
+    }
     public func settings() async throws -> GhostSettings { try await call("/settings", as: GhostSettings.self) }
 
     private struct DuplicatesBody: Decodable { var groups: [DuplicateGroup] }

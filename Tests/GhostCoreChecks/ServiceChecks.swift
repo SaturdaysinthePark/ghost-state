@@ -61,6 +61,28 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(models.first { $0.name == "o/Pic" }?.engines, [])
     }),
 
+    ("cli: a start from the command line uses the engine and context the app and the router use (CLI-04)", {
+        // Splash second in the list: the command line took the first engine and 16K; the app and the
+        // router prefer Splash for GGUF, at the router's context (32K unless saved).
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
+                                                         FakeAdapter(id: "splash", displayName: "Splash", defaultPort: freePort())])
+        defer { h.server.stop() }
+        guard let tiny = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        expectEqual(tiny.engines, ["fa", "splash"])
+        let d = try await h.client.launchDefaults(modelID: tiny.id)
+        expectEqual(d.engineID, EngineChoice.preferred(for: tiny, saved: nil, benchmarks: []))
+        expectEqual(d.engineID, "splash")
+        expectEqual(d.contextTokens, 32768)
+        // Saved for this model (Models › "Use these for tools"): used here too.
+        var s = GhostSettings(); s.routerEngines = [tiny.id: "fa"]; s.routerModelContext = [tiny.id: 8192]
+        _ = try await h.client.update(s)
+        let saved = try await h.client.launchDefaults(modelID: tiny.id)
+        expectEqual(saved, LaunchDefaults(engineID: "fa", contextTokens: 8192))
+        // Never more context than the model holds.
+        var m = tiny; m.contextLength = 4096
+        expectEqual(LaunchDefaults.choose(for: m, config: GhostConfig(), benchmarks: []).contextTokens, 4096)
+    }),
+
     ("cli: the helper is found beside the tool's real file, never in the current folder (CLI-02)", {
         // An install puts a symlink to the app's ghoststate on PATH; argv[0] is then just "ghoststate".
         let app = tempDir(), bin = tempDir(), work = tempDir()

@@ -9,9 +9,10 @@ ghoststate \(ghostStateVersion): local models and inference engines on this Mac
 
 ENGINES (through the background helper, started automatically)
   ghoststate status                          Memory, engines and recent activity
-  ghoststate start MODEL [--engine ID] [--context N] [--memory GB] [--port N]
+  ghoststate start MODEL [--engine ID] [--context N] [--memory GB] [--port N] [--yes]
                                              Start a model (MODEL: id, name or unique part of a name).
-                                             --memory caps Splash's memory; other engines load the whole model.
+                                             Engine and context default to the app's choice for the model;
+                                             --memory caps Splash's memory; --yes starts one that does not fit.
   ghoststate stop ENGINE                     Stop an engine (llamacpp, splash, mlx, ollama, lmstudio, comfyui)
   ghoststate engines                         Which engines are installed, and how to install the others
   ghoststate install ENGINE                  Install a missing engine (Homebrew or uv; asks nothing else)
@@ -125,7 +126,16 @@ func findModel(_ query: String, with c: GhostClient) async -> ModelRecord {
 }
 
 /// The engine `start` uses for `model`: --engine, else the first that runs it.
-func engineFor(_ model: ModelRecord, _ args: [String]) -> String? { option("--engine", in: args) ?? model.engines.first }
+/// The engine and context to use: --engine and --context when given, else what the helper chooses
+/// for this model, the same as the app's model panel and the router (LaunchDefaults).
+func launchChoice(_ model: ModelRecord, _ args: [String], with c: GhostClient) async -> (engine: String?, context: Int, chosen: Bool) {
+    // From the helper; an older helper without that route: the same rule here, on its settings.
+    var d = try? await c.launchDefaults(modelID: model.id)
+    if d == nil { d = LaunchDefaults.choose(for: model, config: GhostConfig.load(from: stateDir), benchmarks: (try? await c.benchmarks()) ?? []) }
+    let engine = option("--engine", in: args) ?? d?.engineID
+    let context = option("--context", in: args).flatMap(Int.init) ?? d?.contextTokens ?? 32768
+    return (engine, context, option("--engine", in: args) == nil || option("--context", in: args) == nil)
+}
 
 /// --memory, for the engine that keeps to it (Splash). Elsewhere it is ignored, and the user is told.
 func memoryLimit(_ args: [String], engine: String?) -> Double? {
@@ -171,19 +181,30 @@ case "start":
     guard args.count >= 2 else { die("which model? See `ghoststate models`.", code: 2) }
     let c = await client()
     let model = await findModel(args[1], with: c)
-    guard let engine = engineFor(model, args) else {
+    let choice = await launchChoice(model, args, with: c)
+    guard let engine = choice.engine else {
         die("no installed engine can run \(model.name) (\(model.format.rawValue))."
             + (model.enginesNotInstalled.isEmpty ? "" : " It runs on \(model.enginesNotInstalled.joined(separator: " or ")): install one with `ghoststate install ENGINE` or on the Engines screen."))
     }
-    let options = LaunchOptions(port: option("--port", in: args).flatMap(Int.init),
-                                contextTokens: option("--context", in: args).flatMap(Int.init),
+    let options = LaunchOptions(port: option("--port", in: args).flatMap(Int.init), contextTokens: choice.context,
                                 memoryLimitGB: memoryLimit(args, engine: engine))
-    if let f = await fit(model, context: options.contextTokens ?? 16384, options: options, engine: engine, with: c) {
+    if let f = await fit(model, context: choice.context, options: options, engine: engine, with: c) {
         print((f.verdict == .fits ? "Memory: " : "⚠︎ Memory: ") + f.message)
+        // Too big: ask first (or --yes), as the app's start preview does.
+        if f.verdict == .tooBig, !args.contains("--yes") {
+            guard isatty(0) != 0 else { die("\(model.name) does not fit now. Add --yes to start it anyway.") }
+            print("Start it anyway? [y/N] ", terminator: "")
+            guard ["y", "yes"].contains(readLine()?.lowercased() ?? "") else { die("not started") }
+        }
     }
-    print("Starting \(model.name) on \(engine)… (large models can take a few minutes to load)")
+    print("Starting \(model.name) on \(engine) at \(choice.context / 1024)K context"
+          + (choice.chosen ? ", as the app and the router would (--engine and --context to change)" : "") + "…")
     do { await finish(try await c.start(engineID: engine, modelID: model.id, options: options), with: c) }
     catch { die(error.localizedDescription) }
+    // Tools reach every model through the router; the engine's own address is printed above.
+    if let port = (try? await c.settings())?.routerPort {
+        print("  Through Ghost State's router: http://127.0.0.1:\(port)/v1   model name: \(model.name)")
+    }
 
 case "stop", "bench":
     guard args.count >= 2 else { die("which engine? llamacpp or splash", code: 2) }
@@ -295,8 +316,8 @@ case "fit":
     guard args.count >= 2 else { die("which model?", code: 2) }
     let c = await client()
     let model = await findModel(args[1], with: c)
-    let context = option("--context", in: args).flatMap(Int.init) ?? 16384
-    let engine = engineFor(model, args)
+    let choice = await launchChoice(model, args, with: c)
+    let context = choice.context, engine = choice.engine
     let options = LaunchOptions(contextTokens: context, memoryLimitGB: memoryLimit(args, engine: engine))
     guard let f = await fit(model, context: context, options: options, engine: engine, with: c) else { die("could not read memory") }
     if json { printJSON(f); break }

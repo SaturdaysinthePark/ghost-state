@@ -377,17 +377,15 @@ public actor GhostService {
     public func ensureRunning(_ model: ModelRecord, tool: String = "Ghost State") async throws -> EngineRun {
         for _ in 0..<3 {
             if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
-            let cfg = currentConfig()
-            guard let engineID = EngineChoice.preferred(for: model, saved: cfg.routerEngines, benchmarks: benchmarks) else {
+            let launch = LaunchDefaults.choose(for: model, config: currentConfig(), benchmarks: benchmarks)
+            guard let engineID = launch.engineID else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
             }
             // A server that answers for any of its models (mlx-audio) is used as it is.
             if await engines.adapter(engineID)?.servesAnyModel == true,
                let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
             if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
-            // Never more than the model holds (the address-wide setting can go up to 1M).
-            let wanted = cfg.routerModelContext?[model.id] ?? cfg.routerContextTokens ?? 32768
-            let options = LaunchOptions(contextTokens: model.contextLength.map { min(wanted, $0) } ?? wanted)
+            let options = LaunchOptions(contextTokens: launch.contextTokens)
             let job: JobRecord
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
@@ -587,6 +585,11 @@ public actor GhostService {
             return .json(await state())
         case ("GET", ["models"]):
             return .json(["models": await modelList(refresh: req.query["refresh"] == "1")])
+        case ("GET", let p) where p.count == 3 && p[0] == "models" && p[2] == "launch":
+            var found = await modelList().first(where: { $0.id == p[1] })
+            if found == nil { found = await modelList(refresh: true).first(where: { $0.id == p[1] }) }
+            guard let model = found else { return .error(404, EngineError.unknownModel(p[1]).localizedDescription) }
+            return .json(LaunchDefaults.choose(for: model, config: currentConfig(), benchmarks: benchmarks))
         case ("GET", ["library"]):
             return .json(await librarySummary())
         case ("POST", let p) where p.count == 3 && p[0] == "models" && p[2] == "trash":

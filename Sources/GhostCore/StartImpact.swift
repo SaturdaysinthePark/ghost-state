@@ -78,6 +78,24 @@ public struct StartImpact: Sendable, Hashable {
     }
 }
 
+/// The engine and context a model starts with when nobody said. The app's model panel, the
+/// router and `ghoststate start` all use this, so a model runs the same wherever it is started.
+public struct LaunchDefaults: Codable, Sendable, Hashable {
+    public var engineID: String?
+    public var contextTokens: Int
+    enum CodingKeys: String, CodingKey { case engineID = "engineId", contextTokens }
+    public init(engineID: String?, contextTokens: Int) { self.engineID = engineID; self.contextTokens = contextTokens }
+
+    /// The engine saved for this model, else the fastest benchmarked, else the preferred one
+    /// (EngineChoice); the context saved for this model, else the router's (32K), never more than
+    /// the model holds.
+    public static func choose(for model: ModelRecord, config: GhostConfig, benchmarks: [BenchmarkResult]) -> LaunchDefaults {
+        let wanted = config.routerModelContext?[model.id] ?? config.routerContextTokens ?? 32768
+        return LaunchDefaults(engineID: EngineChoice.preferred(for: model, saved: config.routerEngines, benchmarks: benchmarks),
+                              contextTokens: model.contextLength.map { min(wanted, $0) } ?? wanted)
+    }
+}
+
 /// Which engine starts a model when nobody said: the person's saved choice, else the engine that
 /// ran it fastest in a benchmark here, else Splash where it can (it streams weights under a memory
 /// cap and drafts tokens ahead, so it is usually both faster and lighter), else the first that can.
