@@ -61,6 +61,25 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(models.first { $0.name == "o/Pic" }?.engines, [])
     }),
 
+    ("api: a model is offered only to engines that are installed (UIB-01)", {
+        // The common first Mac: one engine installed, and Splash (preferred where it can run) missing.
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "splash", displayName: "Splash", defaultPort: freePort(), missing: true),
+                                                         FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let tiny = try await h.client.models().first { $0.name == "Tiny-Q4_K_M" }
+        expectEqual(tiny?.engines, ["fa"])
+        expectEqual(tiny?.enginesNotInstalled, ["splash"])
+        expectEqual(tiny.flatMap { EngineChoice.preferred(for: $0, saved: nil, benchmarks: []) }, "fa")
+        // A saved choice of an engine that has since gone is not used either.
+        expectEqual(tiny.flatMap { EngineChoice.preferred(for: $0, saved: [$0.id: "splash"], benchmarks: []) }, "fa")
+        // Nothing installed can run it: no engine is offered, and the missing one is named.
+        let only = try await ServiceHarness.make(adapters: [FakeAdapter(id: "splash", displayName: "Splash", defaultPort: freePort(), missing: true)])
+        defer { only.server.stop() }
+        let alone = try await only.client.models().first { $0.name == "Tiny-Q4_K_M" }
+        expectEqual(alone?.engines, [])
+        expectEqual(alone?.enginesNotInstalled, ["splash"])
+    }),
+
     ("api: start, benchmark and stop through the client, as jobs", {
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), fakeArguments: ["--ready-after", "0.3", "--tokens", "200"])])
         defer { h.server.stop() }

@@ -38,6 +38,9 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     /// The other files of a model split into numbered shards (the first shard is `path`).
     public var parts: [String]
     public var companions: ModelCompanions
+    /// Engines that could run this model but are not installed on this Mac. `engines` holds
+    /// only installed ones, so nothing is offered, chosen or started on an engine that isn't here.
+    public var enginesNotInstalled: [String] = []
     /// Engines that could run this model after its parts are joined into one file.
     public var enginesAfterJoining: [String] = []
     /// The joined one-file copy, if it has been made.
@@ -58,7 +61,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, path, sizeBytes, format, quant, source, sourceKind, engines, notes
         case kind, architecture, contextLength, parameters, group, vocabSize, parts, companions
-        case enginesAfterJoining, joinedCopyPath, contextMemory, sparseBytes
+        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes
     }
 
     /// Fields added after 0.1 decode with defaults, so older helpers still talk to newer apps.
@@ -79,6 +82,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
             parts: try c.decodeIfPresent([String].self, forKey: .parts) ?? [],
             companions: try c.decodeIfPresent(ModelCompanions.self, forKey: .companions) ?? ModelCompanions())
         enginesAfterJoining = try c.decodeIfPresent([String].self, forKey: .enginesAfterJoining) ?? []
+        enginesNotInstalled = try c.decodeIfPresent([String].self, forKey: .enginesNotInstalled) ?? []
         joinedCopyPath = try c.decodeIfPresent(String.self, forKey: .joinedCopyPath)
         contextMemory = try c.decodeIfPresent(ContextMemory.self, forKey: .contextMemory)
         sparseBytes = try c.decodeIfPresent(Int64.self, forKey: .sparseBytes)

@@ -503,11 +503,16 @@ public actor GhostService {
             config = GhostConfig.load(from: stateDirectory)   // pick up folders added with `ghoststate dirs add`
             let roots = scanRoots()
             let adapters = engines.adapters
+            let installed = Set(adapters.filter { $0.detect().installed }.map(\.id))
             models = Registry.scan(roots, overrides: config.overrides).map { m in
                 var m = m
                 if config.overrides[m.path]?.engines == nil {
                     m.engines = adapters.filter { $0.compatibility(with: m).isCompatible }.map(\.id)
                 }
+                // Offered, chosen and started only on engines that are here; the others are named
+                // so the app can offer to install one.
+                m.enginesNotInstalled = m.engines.filter { !installed.contains($0) }
+                m.engines = m.engines.filter { installed.contains($0) }
                 m.enginesAfterJoining = adapters.filter { $0.runsAfterJoining(m) }.map(\.id)
                 if !m.enginesAfterJoining.isEmpty, Files.isFile(atPath: joinedPath(for: m, in: roots)) {
                     m.joinedCopyPath = joinedPath(for: m, in: roots)

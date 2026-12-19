@@ -12,12 +12,16 @@ struct FakeAdapter: EngineAdapter {
     var fakeArguments: [String] = []
     var alongside = false
     var runsAlongside: Bool { alongside }
+    /// Stands for an engine that is not on this Mac.
+    var missing = false
 
     static var binary: String {
         URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("FakeEngine").path
     }
 
-    func detect() -> EngineInstall { EngineInstall(installed: Files.isFile(atPath: Self.binary), executablePath: Self.binary) }
+    func detect() -> EngineInstall {
+        missing ? EngineInstall(installed: false, executablePath: nil) : EngineInstall(installed: Files.isFile(atPath: Self.binary), executablePath: Self.binary)
+    }
     func compatibility(with model: ModelRecord) -> Compatibility {
         model.format == .gguf ? .compatible : .incompatible("Fake engines only run GGUF files.")
     }

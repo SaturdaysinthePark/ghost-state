@@ -155,7 +155,8 @@ case "start":
     let c = await client()
     let model = await findModel(args[1], with: c)
     guard let engine = option("--engine", in: args) ?? model.engines.first else {
-        die("no installed engine can run \(model.name) (\(model.format.rawValue)).")
+        die("no installed engine can run \(model.name) (\(model.format.rawValue))."
+            + (model.enginesNotInstalled.isEmpty ? "" : " It runs on \(model.enginesNotInstalled.joined(separator: " or ")): install one with `ghoststate install ENGINE` or on the Engines screen."))
     }
     let options = LaunchOptions(port: option("--port", in: args).flatMap(Int.init),
                                 contextTokens: option("--context", in: args).flatMap(Int.init),

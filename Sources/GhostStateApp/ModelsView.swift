@@ -171,10 +171,13 @@ struct ModelsView: View {
             }
                 .width(min: 60, ideal: 80)
             TableColumn("Runs on") { m in
-                Text(m.engines.isEmpty ? m.notRunReason : m.engines.map(app.engineName).joined(separator: ", "))
+                let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
+                let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
+                Text(text)
                     .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
                     .lineLimit(1)
-                    .help(m.engines.isEmpty ? m.notRunReason : m.engines.map(app.engineName).joined(separator: ", "))
+                    .help(m.enginesNotInstalled.isEmpty ? text
+                          : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
             }
             .width(min: 80, ideal: 120)
         }
@@ -234,6 +237,7 @@ struct ModelInspector: View {
                 header
                 if model.path.hasPrefix("apple://") { appleSection }
                 else if !model.engines.isEmpty { startSection }
+                else if !model.enginesNotInstalled.isEmpty { missingEngineSection }
                 else if model.enginesAfterJoining.isEmpty {
                     Label(whyNotRunnable, systemImage: "info.circle").font(.callout).foregroundStyle(Spectral.inkSecondary)
                 }
@@ -342,6 +346,18 @@ struct ModelInspector: View {
         }
     }
 
+    /// Nothing installed runs it, but an engine Ghost State knows would: name it and offer to install it.
+    @ViewBuilder private var missingEngineSection: some View {
+        let names = model.enginesNotInstalled.map(app.engineName)
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Runs on \(names.joined(separator: " or ")), which \(names.count == 1 ? "isn't" : "aren't") installed.", systemImage: "info.circle")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary)
+            if let engine = app.engines.first(where: { $0.id == model.enginesNotInstalled.first }) {
+                InstallPanel(engine: engine)
+            }
+        }
+    }
+
     private var whyNotRunnable: String {
         switch model.kind {
         case .image: return "Image models run in ComfyUI. Install ComfyUI (Engines) to start this model."
@@ -379,6 +395,15 @@ struct ModelInspector: View {
         VStack(alignment: .leading, spacing: 14) {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 settingRow("Engine") { Dropdown(model.engines.map { ($0, app.engineName($0)) }, selection: $engineID) }
+                if !model.enginesNotInstalled.isEmpty {
+                    settingRow("") {
+                        HStack(spacing: 6) {
+                            Text("Also runs on \(model.enginesNotInstalled.map(app.engineName).joined(separator: ", ")), not installed.")
+                                .font(.caption).foregroundStyle(Spectral.inkTertiary)
+                            Button("Engines…") { app.linkScreen = .engines }.buttonStyle(.link).font(.caption)
+                        }
+                    }
+                }
                 if model.kind != .speech && model.kind != .voice {   // audio models have no context to choose
                     settingRow("Context") {
                         Dropdown(Fmt.contextChoices(for: model)
