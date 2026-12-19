@@ -80,7 +80,7 @@ struct ChatView: View {
             } label: {
                 Label("New Chat", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
             }
-            .padding(12)
+            .padding(.horizontal, Spectral.pageInset).padding(.vertical, 12)
             List(selection: $selection) {
                 ForEach(conversations) { c in
                     VStack(alignment: .leading, spacing: 2) {

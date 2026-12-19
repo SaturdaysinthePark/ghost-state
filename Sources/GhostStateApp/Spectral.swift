@@ -5,6 +5,8 @@ import SwiftUI
 /// glass), with a light variant ("Spectral Day") that follows the Mac's appearance. Every colour,
 /// radius and motion value the screens use comes from here.
 enum Spectral {
+    /// Where a page's content starts from the left: lines up with the page title.
+    static let pageInset: CGFloat = 20
     // MARK: colour
 
     /// A colour with a light and a dark value, resolved by the view's appearance.
