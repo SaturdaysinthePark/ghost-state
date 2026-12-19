@@ -423,6 +423,61 @@ func makeHubChecks() -> [Check] { [
             expectEqual(list, card != .tooBig)
         }
     }),
+    ("discover: the opening list shows each model once, through a known copy, and skips unused repos (DISC-04)", {
+        let picks = HubOpening.picks(trendingDec19)
+        // Seven Qwen4-35B-A3B GGUF copies trend at once (two uncensored, one a repack of unsloth's): one row.
+        let qwen = picks.filter { $0.baseModel == "Qwen/Qwen4-35B-A3B" && $0.model.runnable == .gguf }
+        expectEqual(qwen.map(\.id), ["unsloth/Qwen4-35B-A3B-GGUF"])
+        expectEqual(qwen.first?.versions, 7)
+        expectEqual(Set(picks.map { ($0.model.runnable == .mlx ? "mlx:" : "") + ($0.baseModel ?? $0.id) }).count, picks.count)
+        // A fine-tune is its own model, not a version of its base.
+        expect(picks.contains { $0.id == "banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF" }, "fine-tune kept")
+        // The lab's own copy (or a known quantizer's) is the face, never the uncensored repack.
+        expectEqual(picks.first { $0.baseModel == "meta-models/Muse-Glimmer-1.5-30B" }?.id, "meta-models/Muse-Glimmer-1.5-30B-GGUF")
+        expectEqual(picks.first { $0.baseModel == "meta-models/Muse-Glimmer-1.5-30B" }?.versions, 3)
+        // Repositories almost nobody has downloaded are left out (0, 124 and 850 downloads).
+        for gone in ["orcarouter/Qwen4-35B-A3B-abliterated-MLX", "apple/dStreamer", "rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX"] {
+            expect(!picks.contains { $0.id == gone }, gone)
+        }
+        expect(picks.allSatisfy { ($0.model.downloads ?? 0) >= HubOpening.minimumDownloads }, "download floor")
+        // The top eight, as Discover's "Trending now" shows them, name eight different models.
+        expectEqual(Set(picks.prefix(8).map { $0.baseModel ?? $0.id }).count, 8)
+        // Opening: never an uncensored repack, even on the audit's day when one trended first.
+        expectEqual(HubOpening.firstChoice(picks), "unsloth/Qwen4-35B-A3B-GGUF")
+        var auditDay = trendingDec19
+        auditDay.swapAt(0, 1)
+        expectEqual(HubOpening.firstChoice(HubOpening.picks(auditDay)), "unsloth/Qwen4-35B-A3B-GGUF")
+        let onlyRepacks = [trendingRow("x/Big-Uncensored-GGUF", downloads: 50_000, trending: 9, tags: ["gguf", "base_model:quantized:lab/Big"]),
+                           trendingRow("y/Small-GGUF", downloads: 50_000, trending: 8, tags: ["gguf"])]
+        expectEqual(HubOpening.firstChoice(HubOpening.picks(onlyRepacks)), "y/Small-GGUF")
+    }),
+    ("discover: README summaries leave out link rows and API promotions (UIB-14)", {
+        let readme = """
+        ---
+        base_model: Qwen/Qwen4-35B-A3B
+        ---
+
+        # Read our guide: [How to Run It Locally](https://example.com/guide)
+        <div>
+          <p><em>Dynamic GGUFs of Qwen4-35B-A3B Uncensored. Choose the original 1.8 release or v6 with a separate Repair LoRA.</em></p>
+          <ul>
+            <li>Explore the <a href="https://hf.co/c">Uncensored collection</a> or <a href="https://api.example.com">try Qwen4 Uncensored via API for free</a>.</li>
+          </ul>
+        </div>
+
+        ---
+
+        # Qwen4-35B-A3B Uncensored GGUF
+
+        ## Choose a GGUF version
+
+        [**v6 — current GGUFs**](https://hf.co/x/tree/v6) · [**v1.8 — original GGUFs**](https://hf.co/x/tree/v1.8) · [Compare benchmark results](#bench)
+        """
+        let s = Hub.summary(of: readme)
+        expect(!s.localizedCaseInsensitiveContains("via API"), s)
+        expect(!s.contains("current GGUFs"), s)
+        expect(s.hasPrefix("Dynamic GGUFs of Qwen4-35B-A3B Uncensored."), s)
+    }),
     ("updates: versions compare numerically, pre-releases sort lower", {
         expect(UpdateCheck.isNewer("v0.10.0", than: "0.9.1"), "0.10 > 0.9")
         expect(UpdateCheck.isNewer("0.1.0", than: "0.1.0-dev"), "release > dev")
@@ -506,4 +561,43 @@ let gemma4MTPFiles: [HubFile] = [
     HubFile(path: "mmproj-F16.gguf", size: 1193058784),
     HubFile(path: "mmproj-F32.gguf", size: 2291200480),
     HubFile(path: "mtp-gemma-4-26B-A4B-it.gguf", size: 461766816),
+]
+
+func trendingRow(_ id: String, downloads: Int, trending: Double, tags: [String]) -> HubModel {
+    var m = HubModel(id: id, downloads: downloads, pipelineTag: "text-generation", tags: tags)
+    m.trendingScore = trending
+    m.libraryName = tags.first == "mlx" ? "mlx" : "gguf"
+    return m
+}
+
+/// Discover's opening rows on 2026-12-19: trending GGUF (top 20) and MLX text models (top 8), as Hugging Face listed them.
+let trendingDec19: [HubModel] = [
+    trendingRow("unsloth/Qwen4-35B-A3B-GGUF", downloads: 37639329, trending: 509, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", downloads: 15230957, trending: 494.9, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF", downloads: 6040017, trending: 426, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("LoyalAI/loyal-6gb", downloads: 219511, trending: 407, tags: ["gguf", "base_model:Qwen/Qwen3.8-27B", "base_model:quantized:Qwen/Qwen3.8-27B"]),
+    trendingRow("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", downloads: 1469690, trending: 316, tags: ["gguf", "base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214", "base_model:quantized:deepseek-ai/DeepSeek-V4.1-Flash-1214"]),
+    trendingRow("banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF", downloads: 468812, trending: 294, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:finetune:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("unsloth/Muse-Glimmer-1.5-30B-GGUF", downloads: 134024, trending: 257, tags: ["gguf", "base_model:meta-models/Muse-Glimmer-1.5-30B", "base_model:quantized:meta-models/Muse-Glimmer-1.5-30B"]),
+    trendingRow("AtomicChat/DeepSeek-V4.1-Flash-1214-Uncensored-GSQ-RCO-GGUF", downloads: 446872, trending: 254.1, tags: ["gguf", "base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214", "base_model:quantized:deepseek-ai/DeepSeek-V4.1-Flash-1214"]),
+    trendingRow("SC117/Qwen4-35B-A3B-abliterated-UD-GGUF", downloads: 8787759, trending: 198.1, tags: ["gguf", "base_model:unsloth/Qwen4-35B-A3B-GGUF", "base_model:quantized:unsloth/Qwen4-35B-A3B-GGUF"]),
+    trendingRow("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", downloads: 480233, trending: 173, tags: ["gguf", "base_model:mistralai/NemoChonk-Nano-95B-A7B-Preview", "base_model:quantized:mistralai/NemoChonk-Nano-95B-A7B-Preview"]),
+    trendingRow("strata-engine/Qwen4-35B-A3B-Strata", downloads: 2404886, trending: 153, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("meta-models/Muse-Glimmer-1.5-30B-GGUF", downloads: 160103, trending: 150, tags: ["gguf", "base_model:meta-models/Muse-Glimmer-1.5-30B", "base_model:quantized:meta-models/Muse-Glimmer-1.5-30B"]),
+    trendingRow("AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", downloads: 58407, trending: 135.1, tags: ["gguf", "base_model:meta-models/Muse-Glimmer-1.5-30B", "base_model:quantized:meta-models/Muse-Glimmer-1.5-30B"]),
+    trendingRow("ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF", downloads: 490768, trending: 125, tags: ["gguf", "base_model:ukisai/Swift-Qwen4-35B-A3B", "base_model:quantized:ukisai/Swift-Qwen4-35B-A3B"]),
+    trendingRow("ego-ai/Gemma-4-31B-Persona-Voice-GGUF", downloads: 260205, trending: 115, tags: ["gguf", "base_model:ego-ai/Gemma-4-31B-Persona-Voice", "base_model:quantized:ego-ai/Gemma-4-31B-Persona-Voice"]),
+    trendingRow("OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF", downloads: 2163198, trending: 97.3, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("ukisai/Swift-Qwen4-35B-A3B-GGUF", downloads: 1199534, trending: 96, tags: ["gguf", "base_model:ukisai/Swift-Qwen4-35B-A3B", "base_model:quantized:ukisai/Swift-Qwen4-35B-A3B"]),
+    trendingRow("huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF", downloads: 2860540, trending: 94.5, tags: ["gguf", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("nokeepai/Qwen4-35B-A3B-Unbound-GGUF", downloads: 2455939, trending: 93.8, tags: ["gguf", "base_model:nokeepai/Qwen4-35B-A3B-Unbound", "base_model:quantized:nokeepai/Qwen4-35B-A3B-Unbound"]),
+    trendingRow("chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized", downloads: 1669135, trending: 84.5, tags: ["gguf", "base_model:Qwen/Qwen-Image-2.1", "base_model:quantized:Qwen/Qwen-Image-2.1"]),
+    trendingRow("shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-3.5-10.6GB", downloads: 128333, trending: 46, tags: ["mlx", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.7GB", downloads: 110420, trending: 18, tags: ["mlx", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("orcarouter/Qwen4-35B-A3B-abliterated-MLX", downloads: 0, trending: 16.099999999999998, tags: ["mlx", "base_model:Qwen/Qwen4-35B-A3B", "base_model:quantized:Qwen/Qwen4-35B-A3B"]),
+    trendingRow("apple/dStreamer", downloads: 124, trending: 16, tags: ["mlx", "base_model:Qwen/Qwen3-4B", "base_model:finetune:Qwen/Qwen3-4B"]),
+    trendingRow("rapid-mlx/Adaptive-Harmonic-Inkling-2-Mini-4bit-MLX", downloads: 850, trending: 14, tags: ["mlx", "base_model:thinkingmachines/Inkling-2-Mini", "base_model:quantized:thinkingmachines/Inkling-2-Mini"]),
+    trendingRow("ddalcu/DeepSeek-V4.1-Flash-1214-MLX-Serve-Lossless", downloads: 2163, trending: 13, tags: ["mlx", "base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214", "base_model:finetune:deepseek-ai/DeepSeek-V4.1-Flash-1214"]),
+    trendingRow("OBLITERATUS/Qwen3.8-27B-OBLITERATED", downloads: 720022, trending: 9.1, tags: ["mlx", "base_model:Qwen/Qwen3.8-27B", "base_model:quantized:Qwen/Qwen3.8-27B"]),
+    trendingRow("botdevhq/DeepSeek-V4.1-Flash-1214-MLX-256GB", downloads: 2318, trending: 6, tags: ["mlx", "base_model:deepseek-ai/DeepSeek-V4.1-Flash-1214", "base_model:quantized:deepseek-ai/DeepSeek-V4.1-Flash-1214"]),
 ]

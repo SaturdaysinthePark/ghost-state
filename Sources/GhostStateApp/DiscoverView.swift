@@ -223,14 +223,15 @@ struct DiscoverView: View {
     @ViewBuilder private var resultsList: some View {
         List(selection: $selected) {
             if isBrowsing {
-                let all = shown
+                // Each model once, through a known copy; repositories almost nobody uses are left out.
+                let all = HubOpening.picks(shown)
                 section("Apps", ArraySlice(appModels))
                 section("Trending now", all.prefix(8))
-                if format == "both" { section("Made for Mac (MLX)", all.filter { $0.runnable == .mlx }.prefix(6)) }
+                if format == "both" { section("Made for Mac (MLX)", all.filter { $0.model.runnable == .mlx }.prefix(6)) }
                 if format != "gguf" { section("Speech and voice (MLX Audio)", audio.prefix(8)) }
-                section("For coding", all.filter { $0.facts.capabilities.contains(.coding) }.prefix(6))
-                section("Understands images", all.filter { $0.facts.capabilities.contains(.vision) }.prefix(6))
-                section("Small and fast", all.filter { ($0.facts.billions ?? 99) < 8 }.prefix(6))
+                section("For coding", all.filter { $0.model.facts.capabilities.contains(.coding) }.prefix(6))
+                section("Understands images", all.filter { $0.model.facts.capabilities.contains(.vision) }.prefix(6))
+                section("Small and fast", all.filter { ($0.model.facts.billions ?? 99) < 8 }.prefix(6))
             } else {
                 ForEach(shown) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
                 if !others.isEmpty {
@@ -254,9 +255,15 @@ struct DiscoverView: View {
     }
 
     @ViewBuilder private func section(_ title: String, _ items: ArraySlice<HubModel>) -> some View {
+        section(title, ArraySlice(items.map { HubPick(model: $0, versions: 1) }))
+    }
+
+    @ViewBuilder private func section(_ title: String, _ items: ArraySlice<HubPick>) -> some View {
         if !items.isEmpty {
             Section(title) {
-                ForEach(items) { m in ResultRow(model: m, memoryBytes: memoryBytes, date: rowDate(m)).tag(m.id) }
+                ForEach(items) { p in
+                    ResultRow(model: p.model, memoryBytes: memoryBytes, date: rowDate(p.model), versions: p.versions, baseModel: p.baseModel).tag(p.id)
+                }
             }
             .collapsible(false)
         }
@@ -303,7 +310,8 @@ struct DiscoverView: View {
             async let speech = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "automatic-speech-recognition")
             audio = await voice + speech
         }
-        if selected == nil { selected = shown.first?.id }
+        // Open on a model, never on an uncensored repack.
+        if selected == nil { selected = HubOpening.firstChoice(HubOpening.picks(shown)) }
     }
 
     private func search() async {
@@ -397,6 +405,9 @@ struct ResultRow: View {
     let model: HubModel
     let memoryBytes: UInt64
     var date: (label: String, date: Date)? = nil
+    /// Copies of the same model trending (Discover's opening list shows one).
+    var versions = 1
+    var baseModel: String? = nil
     var body: some View {
         let f = model.facts
         VStack(alignment: .leading, spacing: 4) {
@@ -407,6 +418,9 @@ struct ResultRow: View {
             HStack(spacing: 8) {
                 Text(f.publisher)
                 if let b = f.billions { Text(Self.params(b, active: f.activeBillions)) }
+                if versions > 1 {
+                    Text("+\(versions - 1) more").help("\(versions - 1) other trending versions of \(baseModel ?? "this model"). Search \(model.baseName) to see them all.")
+                }
                 ForEach(f.capabilities.filter { $0 != .tools }, id: \.self) { Image(systemName: $0.symbol).help($0.title) }
                 if let d = model.downloads { Label(DiscoverView.count(d), systemImage: "arrow.down").labelStyle(.titleAndIcon) }
                 if let d = date { Text("\(d.label) \(d.date.formatted(.relative(presentation: .named)))") }

@@ -85,8 +85,12 @@ extension Hub {
         if text.hasPrefix("---"), let end = text.range(of: "\n---", range: text.index(text.startIndex, offsetBy: 3)..<text.endIndex) {
             text = String(text[end.upperBound...])
         }
-        // HTML comments (often TODO notes) and tags never belong in a summary.
+        // HTML comments (often TODO notes) and tags never belong in a summary. List items are left
+        // out, as Markdown lists are (they are links and promotions more often than description);
+        // a paragraph's end is a paragraph break.
         text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)<li\b[\s\S]*?</li>"#, with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)</p>|<br\s*/?>"#, with: "\n\n", options: .regularExpression)
         text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
         // Code blocks (install commands) are instructions, not a description.
         text = text.replacingOccurrences(of: #"```[\s\S]*?```"#, with: "", options: .regularExpression)
@@ -96,7 +100,12 @@ extension Hub {
                 .filter { !$0.hasPrefix("#") && !$0.hasPrefix("<") && !$0.hasPrefix("![") && !$0.hasPrefix("[![") && !$0.hasPrefix("|")
                     && !$0.hasPrefix("```") && !$0.hasPrefix(">") && !$0.isEmpty && !$0.hasPrefix("- ") && !$0.hasPrefix("* ") }
             var p = lines.joined(separator: " ")
+            // Mostly links ("v6 — current GGUFs · v1.8 — original GGUFs · Compare"): navigation.
+            let linked = p.matches(of: /\[([^\]]+)\]\([^)]*\)/).reduce(0) { $0 + $1.output.1.count }
             p = p.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            if linked * 2 > p.count { continue }
+            // Sales copy for a hosted API is not a description of the model.
+            if p.range(of: "via api", options: .caseInsensitive) != nil { continue }
             p = p.replacingOccurrences(of: #"[*_`]{1,3}"#, with: "", options: .regularExpression)
             p = p.trimmingCharacters(in: .whitespaces)
             // Rows of links ("Paper · Project page · Code") are navigation, not a description: a
