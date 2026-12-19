@@ -120,9 +120,8 @@ public struct FitEstimate: Codable, Sendable, Hashable {
             let cap = options.memoryLimitGB.flatMap { $0 > 0 ? Int64($0 * 1e9) : nil } ?? ram * 3 / 4
             streamed = max(0, total - cap)
             total = min(total, cap)
-        } else if let cap = options.memoryLimitGB, cap > 0 {
-            total = min(total, Int64(cap * 1e9))
         }
+        // Other engines load the whole model whatever limit is set: a limit changes nothing for them.
         let verdict: Verdict
         if streamsWeights {
             // It never runs out: macOS compresses other apps' memory first, then Splash reads more from disk.

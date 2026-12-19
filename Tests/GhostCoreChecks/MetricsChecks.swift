@@ -22,6 +22,22 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("fit: a memory limit counts only on Splash, the engine that keeps to one (CLI-03)", {
+        let gib: Int64 = 1 << 30
+        let model = ModelRecord(id: "q", name: "Qwen3.6-35B-A3B-UD-Q4_K_XL", path: "", sizeBytes: 22_400_000_000, format: .gguf, quant: "Q4_K_XL",
+                                source: "", sourceKind: .local, engines: ["llamacpp", "splash"], notes: "", kind: .text)
+        let mac = MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(15 * gib))
+        let plain = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mac, freedByStopping: 0)
+        // `ghoststate fit … --memory 4` on llama.cpp, which loads all 20.8 GB whatever it is told.
+        let llama = FitEstimate.estimate(model: model, contextTokens: 16384, options: LaunchOptions(memoryLimitGB: 4), memory: mac, freedByStopping: 0)
+        expectEqual(llama.totalBytes, plain.totalBytes)
+        expectEqual(llama.verdict, plain.verdict)
+        expect(llama.totalBytes >= llama.weightsBytes, "the total is at least its model part")
+        // Splash keeps to the limit and reads the rest from disk.
+        let splash = FitEstimate.estimate(model: model, contextTokens: 16384, options: LaunchOptions(memoryLimitGB: 4), memory: mac,
+                                          freedByStopping: 0, streamsWeights: true)
+        expect(splash.totalBytes <= 4_000_000_000 && (splash.streamedBytes ?? 0) > 0, "Splash holds the limit, streams the rest")
+    }),
     ("memory: a quit suggestion's figures add up with the ones beside it (COPY-07, UIB-12)", {
         let gib: Int64 = 1 << 30, mib: Int64 = 1 << 20
         // snap/start-preview.png: needs about 23.1 GB, 14.8 GB free; Chrome and six smaller apps idle.

@@ -103,7 +103,7 @@ extension FitEstimate {
                                 measured: [MemoryMeasurement], engineID: String? = nil, streamsWeights: Bool = false) -> FitEstimate {
         var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory,
                          freedByStopping: freedByStopping, streamsWeights: streamsWeights)
-        guard draft == nil, options.memoryLimitGB == nil, !streamsWeights, let engineID,
+        guard draft == nil, !streamsWeights, let engineID,
               let m = measured.filter({ $0.modelID == model.id && $0.engineID == engineID && MemoryMeasurement.plausible($0, totalBytes: memory.totalBytes) })
                 .min(by: { abs($0.contextTokens - contextTokens) < abs($1.contextTokens - contextTokens) })
         else { return e }

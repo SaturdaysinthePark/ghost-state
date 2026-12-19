@@ -10,7 +10,8 @@ ghoststate \(ghostStateVersion): local models and inference engines on this Mac
 ENGINES (through the background helper, started automatically)
   ghoststate status                          Memory, engines and recent activity
   ghoststate start MODEL [--engine ID] [--context N] [--memory GB] [--port N]
-                                             Start a model (MODEL: id, name or unique part of a name)
+                                             Start a model (MODEL: id, name or unique part of a name).
+                                             --memory caps Splash's memory; other engines load the whole model.
   ghoststate stop ENGINE                     Stop an engine (llamacpp, splash, mlx, ollama, lmstudio, comfyui)
   ghoststate engines                         Which engines are installed, and how to install the others
   ghoststate install ENGINE                  Install a missing engine (Homebrew or uv; asks nothing else)
@@ -32,7 +33,8 @@ MODELS AND SYSTEM
   ghoststate history [--hours N] [--json]    Memory, swap and speed over time
   ghoststate usage [--hours N] [--json]      Tokens generated through the router, by model and tool
   ghoststate test MODEL [--json]             Coding tests: real tasks, the model's code checked in a sandbox
-  ghoststate fit MODEL [--context N] [--memory GB]  Will the model fit in memory right now?
+  ghoststate fit MODEL [--engine ID] [--context N] [--memory GB]
+                                             Will the model fit in memory right now, on that engine?
   ghoststate inspect FILE.gguf               Print a GGUF file's metadata
   ghoststate join MODEL                      Join a model's separate parts into one file (for Splash)
   ghoststate library [--json]                Disk use by model kind and free space per disk
@@ -123,11 +125,27 @@ func findModel(_ query: String, with c: GhostClient) async -> ModelRecord {
     return matches[0]
 }
 
-/// The fit estimate for starting `model` now, given what is running.
-func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, with c: GhostClient) async -> FitEstimate? {
+/// The engine `start` uses for `model`: --engine, else the first that runs it.
+func engineFor(_ model: ModelRecord, _ args: [String]) -> String? { option("--engine", in: args) ?? model.engines.first }
+
+/// --memory, for the engine that keeps to it (Splash). Elsewhere it is ignored, and the user is told.
+func memoryLimit(_ args: [String], engine: String?) -> Double? {
+    guard let limit = option("--memory", in: args).flatMap(Double.init) else { return nil }
+    guard engine == "splash" else {
+        FileHandle.standardError.write(Data("--memory only applies to Splash; \(engine ?? "this engine") loads the whole model, so it is ignored.\n".utf8))
+        return nil
+    }
+    return limit
+}
+
+/// The fit estimate for starting `model` on `engine` now, given what is running: the same
+/// estimate the app shows (Splash's streaming, what the model used last time on that engine).
+func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, engine: String?, with c: GhostClient) async -> FitEstimate? {
     guard let s = try? await c.state() else { return nil }
     let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
-    return FitEstimate.estimate(model: model, contextTokens: context, options: options, memory: s.system, freedByStopping: freed)
+    let measured = (try? await c.measurements()) ?? []
+    return FitEstimate.estimate(model: model, contextTokens: context, options: options, memory: s.system, freedByStopping: freed,
+                                measured: measured, engineID: engine, streamsWeights: engine == "splash")
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -154,14 +172,14 @@ case "start":
     guard args.count >= 2 else { die("which model? See `ghoststate models`.", code: 2) }
     let c = await client()
     let model = await findModel(args[1], with: c)
-    guard let engine = option("--engine", in: args) ?? model.engines.first else {
+    guard let engine = engineFor(model, args) else {
         die("no installed engine can run \(model.name) (\(model.format.rawValue))."
             + (model.enginesNotInstalled.isEmpty ? "" : " It runs on \(model.enginesNotInstalled.joined(separator: " or ")): install one with `ghoststate install ENGINE` or on the Engines screen."))
     }
     let options = LaunchOptions(port: option("--port", in: args).flatMap(Int.init),
                                 contextTokens: option("--context", in: args).flatMap(Int.init),
-                                memoryLimitGB: option("--memory", in: args).flatMap(Double.init))
-    if let f = await fit(model, context: options.contextTokens ?? 16384, options: options, with: c) {
+                                memoryLimitGB: memoryLimit(args, engine: engine))
+    if let f = await fit(model, context: options.contextTokens ?? 16384, options: options, engine: engine, with: c) {
         print((f.verdict == .fits ? "Memory: " : "⚠︎ Memory: ") + f.message)
     }
     print("Starting \(model.name) on \(engine)… (large models can take a few minutes to load)")
@@ -279,10 +297,11 @@ case "fit":
     let c = await client()
     let model = await findModel(args[1], with: c)
     let context = option("--context", in: args).flatMap(Int.init) ?? 16384
-    let options = LaunchOptions(contextTokens: context, memoryLimitGB: option("--memory", in: args).flatMap(Double.init))
-    guard let f = await fit(model, context: context, options: options, with: c) else { die("could not read memory") }
+    let engine = engineFor(model, args)
+    let options = LaunchOptions(contextTokens: context, memoryLimitGB: memoryLimit(args, engine: engine))
+    guard let f = await fit(model, context: context, options: options, engine: engine, with: c) else { die("could not read memory") }
     if json { printJSON(f); break }
-    print("\(model.name) at \(context / 1024)K context: \(f.verdict.rawValue)")
+    print("\(model.name) at \(context / 1024)K context\(engine.map { " on " + $0 } ?? ""): \(f.verdict.rawValue)")
     print("  " + f.message)
     if !f.contextKnown { print("  (context memory is a rough guess: the model's attention layout is unknown)") }
 
