@@ -66,9 +66,8 @@ extension String {
 
 let stateDir = GhostPaths.defaultStateDirectory
 func client() async -> GhostClient {
-    let helper = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        .deletingLastPathComponent().appendingPathComponent("ghoststated").path
-    do { return try await GhostClient.connect(stateDirectory: stateDir, launching: helper) }
+    // From this program's real file, never from argv[0] (a bare name when run through PATH).
+    do { return try await GhostClient.connect(stateDirectory: stateDir, launching: HelperLocator.find()) }
     catch { die(error.localizedDescription) }
 }
 

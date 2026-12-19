@@ -61,6 +61,29 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(models.first { $0.name == "o/Pic" }?.engines, [])
     }),
 
+    ("cli: the helper is found beside the tool's real file, never in the current folder (CLI-02)", {
+        // An install puts a symlink to the app's ghoststate on PATH; argv[0] is then just "ghoststate".
+        let app = tempDir(), bin = tempDir(), work = tempDir()
+        writeFile(app + "/Contents/MacOS/ghoststate", bytes: 10)
+        writeFile(app + "/Contents/MacOS/ghoststated", bytes: 10)
+        chmod(app + "/Contents/MacOS/ghoststated", 0o755)
+        try FileManager.default.createSymbolicLink(atPath: bin + "/ghoststate", withDestinationPath: app + "/Contents/MacOS/ghoststate")
+        writeFile(work + "/ghoststated", bytes: 10)                                  // something else, where the user happens to be
+        chmod(work + "/ghoststated", 0o755)
+        let cwd = FileManager.default.currentDirectoryPath
+        FileManager.default.changeCurrentDirectoryPath(work)
+        defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
+        expectEqual(HelperLocator.find(executable: URL(fileURLWithPath: bin + "/ghoststate"), apps: []).map(Files.realPath),
+                    Files.realPath(app + "/Contents/MacOS/ghoststated"))
+        // A bare name (argv[0] through PATH) never resolves to the current folder.
+        expectEqual(HelperLocator.find(executable: URL(string: "ghoststate"), apps: []), nil)
+        // No helper beside it: the installed app's.
+        expectEqual(HelperLocator.find(executable: URL(fileURLWithPath: work + "/nothing/ghoststate"), apps: [app]), app + "/Contents/MacOS/ghoststated")
+        // And connecting never runs a relative path.
+        do { _ = try await GhostClient.connect(stateDirectory: URL(fileURLWithPath: tempDir()), launching: "ghoststated"); expect(false, "ran a relative path") }
+        catch { expect(error.localizedDescription.contains("open -a"), error.localizedDescription) }
+    }),
+
     ("api: a model is offered only to engines that are installed (UIB-01)", {
         // The common first Mac: one engine installed, and Splash (preferred where it can run) missing.
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "splash", displayName: "Splash", defaultPort: freePort(), missing: true),

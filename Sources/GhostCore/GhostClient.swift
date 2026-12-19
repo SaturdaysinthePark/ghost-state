@@ -13,6 +13,22 @@ public enum GhostClientError: Error, LocalizedError, Sendable {
     }
 }
 
+/// Where the helper program is, for a command-line tool that may have been run through a
+/// symlink on PATH (where argv[0] is just "ghoststate"): beside the tool's real file, else in an
+/// installed Ghost State app. Never relative to the current folder, which could hold anything.
+public enum HelperLocator {
+    public static let appPaths = ["/Applications/Ghost State.app", NSHomeDirectory() + "/Applications/Ghost State.app"]
+
+    public static func find(executable: URL? = Bundle.main.executableURL, apps: [String] = appPaths) -> String? {
+        var candidates: [String] = []
+        if let exe = executable, exe.path.hasPrefix("/") {
+            candidates.append(exe.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("ghoststated").path)
+        }
+        candidates += apps.map { $0 + "/Contents/MacOS/ghoststated" }
+        return candidates.first { $0.hasPrefix("/") && access($0, X_OK) == 0 }
+    }
+}
+
 /// Talks to the running helper over the local API. Used by the CLI and the app.
 public struct GhostClient: Sendable {
     public let baseURL: URL
@@ -24,8 +40,8 @@ public struct GhostClient: Sendable {
     public static func connect(stateDirectory: URL = GhostPaths.defaultStateDirectory,
                                launching helperExecutable: String? = nil) async throws -> GhostClient {
         if let c = await existing(stateDirectory) { return c }
-        guard let exe = helperExecutable, access(exe, X_OK) == 0 else {
-            throw GhostClientError.helperNotRunning("Start it with: ghoststated")
+        guard let exe = helperExecutable, exe.hasPrefix("/"), access(exe, X_OK) == 0 else {
+            throw GhostClientError.helperNotRunning("Open Ghost State, or run: open -a \"Ghost State\"")
         }
         try launchDetached(exe, arguments: ["--state-dir", stateDirectory.path],
                            log: stateDirectory.appendingPathComponent("helper.log").path)
