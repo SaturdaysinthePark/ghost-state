@@ -191,7 +191,7 @@ struct MemoryFlow: View {
             if let m = app.model(id: whatIf), let fit = app.fit(m, context: app.router.routerContextTokens ?? 32768,
                                                                   options: LaunchOptions(contextTokens: app.router.routerContextTokens ?? 32768)),
                let need = app.shortfall(fit) {
-                QuitSuggestion(need: need)
+                QuitSuggestion(need: need, fit: fit)
             }
         }
         .spectralCard(padding: 20)

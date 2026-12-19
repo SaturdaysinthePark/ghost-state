@@ -22,6 +22,41 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("memory: a quit suggestion's figures add up with the ones beside it (COPY-07, UIB-12)", {
+        let gib: Int64 = 1 << 30, mib: Int64 = 1 << 20
+        // snap/start-preview.png: needs about 23.1 GB, 14.8 GB free; Chrome and six smaller apps idle.
+        let mac = MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(148 * gib / 10))
+        var fit = FitEstimate.estimate(model: ModelRecord(id: "m", name: "M", path: "", sizeBytes: 18 * gib, format: .gguf, quant: "", source: "",
+                                                          sourceKind: .local, engines: [], notes: "", kind: .text),
+                                       contextTokens: 32768, memory: mac, freedByStopping: 0)
+        fit.totalBytes = 231 * gib / 10
+        fit.verdict = .tooBig
+        let short = ByteFormat.memory(fit.totalBytes - fit.budgetBytes)          // what "Short by" says
+        expectEqual(short, "8.3 GB")
+        let sizes: [(String, Int64)] = [("Google Chrome", 10_547), ("Microsoft Teams", 1_014), ("Slack", 1_013), ("Microsoft PowerPoint", 577),
+                                        ("Microsoft Outlook", 518), ("Microsoft Excel", 457), ("Messages", 354)]
+        var apps: [AppUsage] = []
+        for (name, mb) in sizes {
+            apps.append(AppUsage(name: name, bundleID: "id." + name, bundlePath: nil, category: .other, bytes: UInt64(mb * mib), processCount: 1, mainPID: nil))
+        }
+        let share = 0.63
+        guard let need = QuitAdvice.need(fit, totalBytes: mac.totalBytes) else { expect(false, "should suggest"); return }
+        let chosen = QuitAdvice.suggest(apps.map { .init(app: $0, lastActive: nil) }, frontmost: nil, keep: [], need: need, share: share)
+        let frees = chosen.reduce(UInt64(0)) { $0 + QuitAdvice.reclaimable($1, share: share) }
+        let text = QuitAdvice.sentence(names: chosen.map(\.name).joined(separator: ", "), frees: frees, need: need, fit: fit)
+        // One gap: never a second, larger "needed" (9.8 GB: the shortfall plus room to spare). Here
+        // quitting frees more than the 8.3 GB shortfall, so the sentence says that is enough to start.
+        expect(!text.contains(ByteFormat.memory(Int64(need))), "a second gap: " + text)
+        expect(text.hasSuffix("enough to start it, without much room to spare."), text)
+        // Not enough: the sentence quotes the shortfall "Short by" shows.
+        let few = QuitAdvice.suggest(apps.dropFirst().map { .init(app: $0, lastActive: nil) }, frontmost: nil, keep: [], need: need, share: share)
+        let little = few.reduce(UInt64(0)) { $0 + QuitAdvice.reclaimable($1, share: share) }
+        let notEnough = QuitAdvice.sentence(names: "them", frees: little, need: need, fit: fit)
+        expect(notEnough.hasSuffix("of the \(short) it is short."), notEnough)
+        // The rows add up to the headline: each shows what quitting it frees.
+        let rows = chosen.reduce(UInt64(0)) { $0 + QuitAdvice.rowFigure($1, share: share) }
+        expectEqual(rows, frees)
+    }),
     ("units: every size goes through one formatter, memory binary and disk decimal (MEM-04, CLI-05, COPY-06)", {
         // Sizes shown anywhere (app, helper messages, command line) are formatted in ByteFormat only,
         // so the same bytes never print as two numbers both called "GB".

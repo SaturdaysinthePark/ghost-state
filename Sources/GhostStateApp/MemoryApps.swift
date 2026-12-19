@@ -37,7 +37,7 @@ struct AppsMemoryCard: View {
                     }
                 }
                 HStack {
-                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
+                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so they add up to more than Apps on the Memory card, and quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
                         .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if apps.filter({ $0.bundlePath != nil }).count > 6 {
@@ -115,7 +115,10 @@ struct AppRow: View {
                 }
             }
             Spacer()
-            Text(Fmt.memory(usage.bytes)).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
+            // In a suggestion, what quitting frees, so the rows add up to the sentence above them.
+            Text(compact ? "frees " + Fmt.memory(app.reclaimable(usage)) : Fmt.memory(usage.bytes))
+                .font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary)
+                .help(compact ? "Activity Monitor shows \(Fmt.memory(usage.bytes)), counting memory macOS has compressed." : "")
             if canQuit {
                 Button("Quit") { app.quit(usage) }
                     .controlSize(.small)
@@ -152,6 +155,7 @@ struct AppRow: View {
 struct QuitSuggestion: View {
     @Environment(AppModel.self) private var app
     let need: UInt64
+    let fit: FitEstimate
 
     var body: some View {
         let apps = app.quitSuggestions(need: need)
@@ -159,9 +163,7 @@ struct QuitSuggestion: View {
         if !apps.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Label {
-                    Text(frees >= need
-                         ? "Quitting \(AppModel.names(apps)) would free about \(Fmt.memory(frees)), enough to fit."
-                         : "Quitting \(AppModel.names(apps)) would free about \(Fmt.memory(frees)) of the \(Fmt.memory(need)) needed.")
+                    Text(QuitAdvice.sentence(names: AppModel.names(apps), frees: frees, need: need, fit: fit))
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: { Image(systemName: "lightbulb").foregroundStyle(Spectral.amber) }
                 .font(.callout)
@@ -185,7 +187,7 @@ struct FitAdvice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             FitLine(fit: fit)
-            if let need = app.shortfall(fit) { QuitSuggestion(need: need) }
+            if let need = app.shortfall(fit) { QuitSuggestion(need: need, fit: fit) }
         }
         .task(id: fit.verdict) {
             if fit.verdict != .fits, app.appsUpdated.map({ Date().timeIntervalSince($0) > 15 }) ?? true { await app.refreshApps() }

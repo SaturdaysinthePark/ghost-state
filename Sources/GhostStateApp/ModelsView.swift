@@ -440,7 +440,7 @@ struct ModelInspector: View {
             } else {
                 if let fit = app.fit(model, context: context, options: launchOptions, engineID: engineID) {
                     FitMeter(fit: fit, totalBytes: Int64(app.totalMemoryGB * 1_073_741_824))
-                    if let need = app.shortfall(fit) { CompactQuitSuggestion(need: need) }
+                    if let need = app.shortfall(fit) { CompactQuitSuggestion(need: need, fit: fit) }
                 }
                 Button { app.requestStart(model, on: engineID, options: launchOptions) } label: {
                     Label("Start on \(app.engineName(engineID))", systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -706,7 +706,7 @@ struct FitMeter: View {
     }
 
     private var verdict: String {
-        let short = Fmt.memory(UInt64(max(0, fit.totalBytes - fit.budgetBytes)))
+        let short = Fmt.memory(fit.shortBytes)
         switch fit.verdict {
         case .fits: return "Fits"
         case .tight: return "Tight: other apps get squeezed"
@@ -719,6 +719,7 @@ struct FitMeter: View {
 struct CompactQuitSuggestion: View {
     @Environment(AppModel.self) private var app
     let need: UInt64
+    let fit: FitEstimate
     @State private var open = false
 
     var body: some View {
@@ -729,8 +730,10 @@ struct CompactQuitSuggestion: View {
                 Button { withAnimation(Spectral.quick) { open.toggle() } } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "lightbulb").foregroundStyle(Spectral.amber)
-                        Text(frees >= need ? "Quit \(apps.count) idle app\(apps.count == 1 ? "" : "s") to make room"
-                                           : "Quitting \(apps.count) idle app\(apps.count == 1 ? "" : "s") frees \(Fmt.memory(frees))")
+                        let n = "\(apps.count) idle app\(apps.count == 1 ? "" : "s")"
+                        Text(frees >= need ? "Quit \(n) to make room"
+                             : frees >= UInt64(fit.shortBytes) ? "Quitting \(n) frees \(Fmt.memory(frees)): enough to start it"
+                             : "Quitting \(n) frees \(Fmt.memory(frees)) of the \(Fmt.memory(fit.shortBytes)) short")
                             .foregroundStyle(Spectral.ink)
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)

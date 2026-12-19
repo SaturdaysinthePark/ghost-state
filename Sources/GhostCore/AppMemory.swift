@@ -189,3 +189,28 @@ public enum QuitAdvice {
         return chosen   // may fall short; callers say so
     }
 }
+
+extension QuitAdvice {
+    /// What to free for the fit to fit with room to spare, when quitting apps could do it (nil
+    /// when it already fits, or the model is too big for this Mac whatever is quit). Suggestions
+    /// aim for this; what they say uses the plain shortfall (see `sentence`).
+    public static func need(_ fit: FitEstimate, totalBytes: UInt64) -> UInt64? {
+        guard fit.verdict != .fits, FitEstimate.macCanHold(fit.totalBytes, ramBytes: Int64(totalBytes)) else { return nil }
+        let gap = fit.shortOfRoomBytes
+        return gap > 0 ? UInt64(gap) : nil
+    }
+    /// The figure an app's row shows in a quit suggestion: what quitting it frees, so the rows
+    /// add up to the sentence above them. (Activity Monitor's figure, larger because it counts
+    /// compressed memory, goes in the row's help.)
+    public static func rowFigure(_ app: AppUsage, share: Double) -> UInt64 { reclaimable(app, share: share) }
+    /// The sentence over a quit suggestion. Its gap is the one "Short by" shows; the room to spare
+    /// is named as such, never folded into a second, larger "needed".
+    public static func sentence(names: String, frees: UInt64, need: UInt64, fit: FitEstimate) -> String {
+        let freed = "Quitting \(names) would free about \(ByteFormat.memory(frees))"
+        let short = UInt64(max(0, fit.shortBytes))
+        if frees >= need { return freed + ": enough to fit, with room to spare." }
+        if frees >= short { return freed + ": enough to start it, without much room to spare." }
+        return freed + " of the \(ByteFormat.memory(short)) it is short."
+    }
+}
+

@@ -80,6 +80,15 @@ public struct FitEstimate: Codable, Sendable, Hashable {
     /// still leave macOS room, with other apps closed. Discover's list and its card both use it.
     public static func macCanHold(_ totalBytes: Int64, ramBytes: Int64) -> Bool { totalBytes <= ramBytes * 85 / 100 }
 
+    /// What "fits" keeps free beside the model, so it is not squeezed the moment it runs.
+    public static let roomToSpare: Int64 = 3 << 29
+
+    /// How much more memory the model needs than is free now: what "Short by" shows.
+    public var shortBytes: Int64 { max(0, totalBytes - budgetBytes) }
+
+    /// How much more it needs to fit with room to spare (see `roomToSpare`).
+    public var shortOfRoomBytes: Int64 { max(0, totalBytes + Self.roomToSpare - budgetBytes) }
+
     /// The context Discover judges a download at.
     public static let discoverContext = 16384
 
@@ -117,9 +126,9 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         let verdict: Verdict
         if streamsWeights {
             // It never runs out: macOS compresses other apps' memory first, then Splash reads more from disk.
-            verdict = total + (3 << 29) <= budget ? .fits : .tight
+            verdict = total + roomToSpare <= budget ? .fits : .tight
         } else if !macCanHold(total, ramBytes: ram) { verdict = .tooBig }
-        else if total + (3 << 29) <= budget { verdict = .fits }               // 1.5 GB to spare
+        else if total + roomToSpare <= budget { verdict = .fits }               // 1.5 GB to spare
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
         let gb = { (b: Int64) in ByteFormat.memory(b) }

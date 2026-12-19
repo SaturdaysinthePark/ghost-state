@@ -60,13 +60,10 @@ extension AppModel {
                                   keep: keepApps, need: need, share: reclaimShare)
     }
 
-    /// Bytes a fit estimate is short of fitting comfortably, when quitting apps could close the gap
-    /// (nil when it already fits, or the model is too big for this Mac whatever is quit).
+    /// What to free for `fit` to fit with room to spare, when quitting apps could do it (see QuitAdvice.need).
     func shortfall(_ fit: FitEstimate) -> UInt64? {
-        guard fit.verdict != .fits, let total = memory?.totalBytes ?? state?.system.totalBytes,
-              FitEstimate.macCanHold(fit.totalBytes, ramBytes: Int64(total)) else { return nil }
-        let gap = fit.totalBytes + (3 << 29) - fit.budgetBytes
-        return gap > 0 ? UInt64(gap) : nil
+        guard let total = memory?.totalBytes ?? state?.system.totalBytes else { return nil }
+        return QuitAdvice.need(fit, totalBytes: total)
     }
 
     /// Asks the app to quit, as its own Quit command would: it can ask to save, or decline.

@@ -43,7 +43,7 @@ struct StartPreview: View {
                         detail: i.loadMeasured ? "As long as it took last time" : "Reading \(Fmt.disk(i.fit.weightsBytes)) from disk; quicker if it ran recently")
                 }
                 .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
-                if let need = app.shortfall(i.fit) { QuitSuggestion(need: need) }
+                if let need = app.shortfall(i.fit) { QuitSuggestion(need: need, fit: i.fit) }
             } else {
                 ProgressView().controlSize(.small)
             }

@@ -116,7 +116,7 @@ extension FitEstimate {
         e.overheadBytes = max(0, total - e.weightsBytes - e.contextBytes)
         e.totalBytes = total
         if !FitEstimate.macCanHold(total, ramBytes: ram) { e.verdict = .tooBig }
-        else if total + (3 << 29) <= budget { e.verdict = .fits }
+        else if total + FitEstimate.roomToSpare <= budget { e.verdict = .fits }
         else if total <= budget + total / 4 { e.verdict = .tight }
         else { e.verdict = .tooBig }
         let gb = { (b: Int64) in ByteFormat.memory(b) }
