@@ -22,6 +22,32 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("memory: a running model is counted once, as the fit counts it, and never past the Mac (MEM-02)", {
+        let gib: Int64 = 1 << 30
+        // The audit's run on 2026-12-17: the merged Qwen4 on llama.cpp, a 31.22 GiB file of which
+        // 10.73 GiB is the per-layer table it reads a row at a time; 6.16 GiB of working memory;
+        // 15.3 GiB free on a 36 GiB Mac. Ghost State showed 37.4 GiB in use.
+        var model = ModelRecord(id: "m", name: "Qwen4-35B-A3B-merged", path: "/x.gguf", sizeBytes: 31_220 * gib / 1000, format: .gguf,
+                                quant: "Q4_K_M", source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
+        model.sparseBytes = 10_730 * gib / 1000
+        let mem = MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(15_300 * gib / 1000))
+        let fit = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mem, freedByStopping: 0)
+        let weights = EngineMemory.weights(of: model, arguments: ["-m", model.path])
+        expectEqual(weights, fit.weightsBytes)                                   // one rule for both
+        let shown = EngineMemory.total(working: UInt64(6_160 * gib / 1000), weights: weights, memory: mem) ?? 0
+        expect(shown <= mem.totalBytes - mem.availableBytes, "in use \(Double(shown) / Double(gib)) GiB, but only \(Double(mem.totalBytes - mem.availableBytes) / Double(gib)) GiB is used at all")
+        // Stopping it cannot be counted as freeing more than the Mac has.
+        let after = FitEstimate.estimate(model: model, contextTokens: 32768, memory: mem, freedByStopping: Int64(shown) * 3)
+        expect(after.budgetBytes <= Int64(mem.totalBytes), "budget \(after.budgetBytes) past the Mac")
+        // Projector and draft named on the command line count in full, as the fit counts them.
+        let proj = tempDir() + "/mmproj-F16.gguf"
+        writeFile(proj, bytes: 5000)
+        var vision = model
+        vision.companions.visionProjector = proj
+        let vfit = FitEstimate.estimate(model: vision, contextTokens: 4096, memory: mem, freedByStopping: 0)
+        expectEqual(EngineMemory.weights(of: vision, arguments: ["-m", model.path, "--mmproj", proj]), vfit.weightsBytes)
+        expectEqual(EngineMemory.weights(of: vision, arguments: ["-m", model.path]), weights)   // vision off: not loaded
+    }),
     ("memory: free is what Activity Monitor leaves, not free plus inactive (MEM-01)", {
         let gib = 1_073_741_824.0, page: UInt64 = 16384, total: UInt64 = 36 << 30
         // The audit's vm_stat on 2026-12-18: 7.5 GiB of inactive pages were apps' own memory, which

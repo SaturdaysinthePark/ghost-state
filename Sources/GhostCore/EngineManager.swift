@@ -186,7 +186,7 @@ public actor EngineManager {
             if status == .stopped, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
             if let t = transitions[a.id] { status = t }
             let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
-            let memory = EngineMemory.total(working: working, weights: run?.weightsBytes)
+            let memory = EngineMemory.total(working: working, weights: run?.weightsBytes, memory: run == nil ? nil : SystemStats.memory())
             let footprint = memory
             let web = a.api == .webApp && status == .running ? run.map { "http://127.0.0.1:\($0.port)/" } : nil
             out.append(EngineState(id: a.id, name: a.displayName, installed: install.installed,
@@ -304,7 +304,7 @@ public actor EngineManager {
         var run = EngineRun(engineID: svc.id, modelID: model.id, modelName: model.name, modelPath: model.path,
                             port: port, servedModelName: svc.servedModelName(for: model), options: options,
                             pid: pid, startedAt: Date())
-        run.weightsBytes = model.sizeBytes
+        run.weightsBytes = EngineMemory.heldWeights(model, engram: nil, projector: nil, draftBytes: 0)
         runs[svc.id] = run
         save()
         return run
@@ -505,26 +505,44 @@ public actor EngineManager {
 /// hand it to the GPU: those pages count as wired system memory, not in the process's footprint,
 /// so the footprint alone shows ~2 GB for a model that takes ~20 GB.
 public enum EngineMemory {
-    /// Size of the model files that appear in the engine's command line.
-    public static func weights(of model: ModelRecord, arguments: [String]) -> Int64 {
-        var total = model.sizeBytes
-        let args = Set(arguments)
-        for extra in [model.companions.engram, model.companions.visionProjector].compactMap({ $0 }) where args.contains(extra) {
-            total += Files.size(atPath: extra)
-        }
-        if let i = arguments.firstIndex(where: { $0 == "-md" || $0 == "--draft-model" }), i + 1 < arguments.count {
-            total += Files.size(atPath: arguments[i + 1])
-        }
-        return total
+    /// What a model's weights hold in memory while it runs. The fit estimate and the running
+    /// engine's figure both use this. Per-layer embedding (engram) tables are read a row at a
+    /// time and mostly stay on disk: a twentieth of them counts, in the model's file or beside it.
+    /// A vision projector and a draft model count in full.
+    public static func heldWeights(_ model: ModelRecord, engram: String?, projector: String?, draftBytes: Int64) -> Int64 {
+        let sparseShare: (Int64) -> Int64 = { $0 / 20 }
+        let sparse = min(model.sparseBytes ?? 0, model.sizeBytes)
+        var held = model.sizeBytes - sparse + sparseShare(sparse)
+        if let e = engram { held += sparseShare(Files.size(atPath: e)) }
+        if let p = projector { held += Files.size(atPath: p) }
+        return held + max(0, draftBytes)
     }
 
-    /// Weights plus working memory, unless the footprint already holds the weights
-    /// (an engine that copied them into its own memory instead of mapping the file).
-    public static func total(working: UInt64?, weights: Int64?) -> UInt64? {
-        guard let weights, weights > 0 else { return working }
-        let w = UInt64(weights)
-        guard let working else { return w }
-        return Double(working) >= 0.8 * Double(w) ? working : working + w
+    /// What the model files on the engine's command line hold in memory (see `heldWeights`).
+    public static func weights(of model: ModelRecord, arguments: [String]) -> Int64 {
+        let args = Set(arguments)
+        var draft: Int64 = 0
+        if let i = arguments.firstIndex(where: { $0 == "-md" || $0 == "--draft-model" }), i + 1 < arguments.count {
+            draft = Files.size(atPath: arguments[i + 1])
+        }
+        return heldWeights(model, engram: model.companions.engram.flatMap { args.contains($0) ? $0 : nil },
+                           projector: model.companions.visionProjector.flatMap { args.contains($0) ? $0 : nil }, draftBytes: draft)
+    }
+
+    /// Weights plus working memory, unless the footprint already holds the weights (an engine
+    /// that copied them into its own memory instead of mapping the file). With `memory`, never
+    /// more than the Mac has in use at all: mapped weights macOS has dropped from an idle model,
+    /// or a footprint that counts compressed pages, cannot add up past that.
+    public static func total(working: UInt64?, weights: Int64?, memory: MemoryInfo? = nil) -> UInt64? {
+        let sum: UInt64?
+        if let weights, weights > 0 {
+            let w = UInt64(weights)
+            sum = working.map { Double($0) >= 0.8 * Double(w) ? $0 : $0 + w } ?? w
+        } else {
+            sum = working
+        }
+        guard let sum, let memory else { return sum }
+        return min(sum, memory.totalBytes - min(memory.availableBytes, memory.totalBytes))
     }
 }
 

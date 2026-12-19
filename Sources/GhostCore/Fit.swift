@@ -92,17 +92,16 @@ public struct FitEstimate: Codable, Sendable, Hashable {
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
                                 streamsWeights: Bool = false) -> FitEstimate {
-        // Per-layer embedding tables (engram) are read a row at a time: count a small share of them.
-        let sparseShare: (Int64) -> Int64 = { $0 / 20 }
-        var weights = model.sizeBytes - (model.sparseBytes ?? 0) + sparseShare(model.sparseBytes ?? 0)
-        if let e = model.companions.engram { weights += sparseShare(Files.size(atPath: e)) }
-        if options.vision ?? true, let v = model.companions.visionProjector { weights += Files.size(atPath: v) }
-        if let d = draft { weights += d.sizeBytes }
+        // The same rule the running engine's figure uses.
+        let weights = EngineMemory.heldWeights(model, engram: model.companions.engram,
+                                               projector: options.vision ?? true ? model.companions.visionProjector : nil,
+                                               draftBytes: draft?.sizeBytes ?? 0)
         let context = model.contextMemory?.bytes(context: contextTokens)
             ?? Int64(contextTokens) * 128 * 1024   // unknown layout: assume a dense 7–8B-class cache
         let overhead = Int64(1 << 30) + weights / 50
         var total = weights + context + overhead
-        let budget = Int64(memory.availableBytes) + max(0, freedByStopping)
+        // Free now plus what stopping the running model frees, never more than the Mac has.
+        let budget = min(Int64(memory.availableBytes) + max(0, freedByStopping), Int64(memory.totalBytes))
         let ram = Int64(memory.totalBytes)
         // An engine that streams weights from the SSD (Splash) holds at most its memory budget: the
         // cap when one is set, else its automatic one (about the GPU's working set, three quarters
