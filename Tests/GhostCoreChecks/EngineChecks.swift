@@ -64,7 +64,7 @@ func fakeModel(_ name: String = "Tiny-Q4_K_M", format: ModelFormat = .gguf) -> M
     let path = tempDir() + "/\(name).gguf"
     writeFile(path, bytes: 1000)
     return ModelRecord(id: Registry.modelID(path: path, name: name), name: name, path: path, sizeBytes: 1000,
-                       format: format, quant: "Q4_K_M", source: "", sourceKind: .local, engines: ["fake"], notes: "")
+                       format: format, quant: "Q4_K_M", source: "", sourceKind: .local, engines: ["fake"], notes: "", kind: .text)
 }
 
 func makeManager(_ adapters: [any EngineAdapter], dir: URL = URL(fileURLWithPath: tempDir())) -> EngineManager {

@@ -254,10 +254,15 @@ public enum EngineError: Error, LocalizedError, Sendable {
 }
 
 extension Compatibility {
-    /// Language-model engines share this first check: only text models (or ones we could not identify) run.
+    /// Text a model of unknown kind gets, wherever it is shown.
+    public static let unrecognised = "Ghost State could not tell what kind of model this is: it looks for a GGUF file, or a folder whose config.json names a model type."
+
+    /// Language-model engines share this first check: only text models run. One whose kind could
+    /// not be told (a pipeline, a checkpoint folder) is not offered: starting it would only fail.
     static func requireTextModel(_ model: ModelRecord, engine: String) -> Compatibility? {
         switch model.kind {
-        case .text, .unknown: return nil
+        case .text: return nil
+        case .unknown: return .incompatible(unrecognised)
         case .image: return .incompatible("This is an image model; \(engine) runs language models. Use ComfyUI.")
         case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
         case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")

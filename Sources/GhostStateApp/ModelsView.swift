@@ -365,6 +365,7 @@ struct ModelInspector: View {
         case .draft: return "A draft model speeds up a bigger model; it is not run on its own."
         case .component: return "This file is used alongside a model, not on its own."
         case .threeD: return "Install its app on the Engines screen to run it."
+        case .unknown: return Compatibility.unrecognised
         default: return "No installed engine can run this model."
         }
     }
@@ -770,6 +771,7 @@ extension ModelRecord {
         case .draft: return "Speeds up others"
         case .component: return "Part of another"
         case .speech, .voice: return format == .safetensors ? "Needs MLX Audio" : "Format not supported"
+        case .unknown: return "Not recognised"
         default: return "No engine"
         }
     }

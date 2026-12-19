@@ -131,6 +131,29 @@ func makeLibraryChecks() -> [Check] { [
         expectEqual(ModelInspector.baseName("Qwen4-35B-A3B-Fable-Q4_K_M-merged"), "qwen4-35b-a3b-fable")
         expectEqual(ModelInspector.baseName("o/Model-7B-Instruct-GGUF"), "model-7b-instruct")
     }),
+    ("inspect: a model of unknown kind is offered to no engine (UIB-05)", {
+        // microsoft/TRELLIS-image-large as it sits in the Hugging Face cache: weights and a
+        // pipeline file, no config.json, so nothing says what it is.
+        let hf = tempDir()
+        let snap = hf + "/models--microsoft--TRELLIS-image-large/snapshots/s1"
+        writeJSON(snap + "/pipeline.json", ["name": "TrellisImageTo3DPipeline"])
+        writeFile(snap + "/ckpts/ss_dec_conv3d_16l8_fp16.safetensors", bytes: 400)
+        writeFile(snap + "/ckpts/slat_flow_img_dit_L_64l8p2_fp16.safetensors", bytes: 900)
+        // A folder whose config names no model type.
+        writeJSON(hf + "/models--o--Mystery/snapshots/s1/config.json", ["hidden_size": 8])
+        writeFile(hf + "/models--o--Mystery/snapshots/s1/model.safetensors", bytes: 100)
+        let models = Registry.scan(ScanRoots(huggingFaceCache: hf))
+        for name in ["microsoft/TRELLIS-image-large", "o/Mystery"] {
+            let m = models.first { $0.name == name }
+            expectEqual(m?.kind, .unknown)
+            for adapter in [SplashAdapter(), MLXAdapter(), LlamaCppAdapter()] as [any EngineAdapter] {
+                guard let m else { continue }
+                if case .incompatible(let why) = adapter.compatibility(with: m) {
+                    expect(why.contains("could not tell what kind of model"), "\(adapter.id): \(why)")
+                } else { expect(false, "\(adapter.id) offered for \(name)") }
+            }
+        }
+    }),
     ("inspect: a user override can correct the kind", {
         let hf = tempDir()
         let snap = hf + "/models--o--Mystery/snapshots/r1"
