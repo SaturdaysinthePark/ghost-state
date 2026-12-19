@@ -83,6 +83,33 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(LaunchDefaults.choose(for: m, config: GhostConfig(), benchmarks: []).contextTokens, 4096)
     }),
 
+    ("api: an engine that dies after starting is explained, in Activity and on the engine (LIFE-04)", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        guard let model = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        _ = try await h.client.job(try await h.client.start(engineID: "fa", modelID: model.id).id, wait: true)
+        guard let pid = try await h.client.state().engines.first(where: { $0.id == "fa" })?.run?.pid else { expect(false, "running"); return }
+        // What macOS does to free memory: SIGKILL, which reads as exit code 137.
+        kill(pid, SIGKILL)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        await h.service.backgroundTick(tick: 1, interval: 2)
+        let state = try await h.client.state()
+        let engine = state.engines.first { $0.id == "fa" }
+        expectEqual(engine?.status, .stopped)
+        expect(engine?.lastExit?.contains("memory") == true, "on the engine: \(engine?.lastExit ?? "nothing")")
+        // In Activity, as a failed job that says why, with the model and engine to start it again.
+        let crash = state.jobs.first { $0.kind == "crash" }
+        expectEqual(crash?.status, .failed)
+        expect(crash?.label.contains("Tiny-Q4_K_M") == true, crash?.label ?? "no crash job")
+        expect(crash?.error?.contains("macOS ended Fake A, most likely because memory ran out") == true, crash?.error ?? "no reason")
+        expectEqual(crash?.failure?.reason, .killedBySystem)
+        expectEqual(crash?.failure?.modelID, model.id)
+        expectEqual(crash?.failure?.engineID, "fa")
+        // Recorded once, not on every look.
+        await h.service.backgroundTick(tick: 2, interval: 2)
+        expectEqual(try await h.client.state().jobs.filter { $0.kind == "crash" }.count, 1)
+    }),
+
     ("api: a start can be cancelled, by Stop or by cancelling its job (LIFE-03)", {
         // An engine that takes ten minutes to load (a 60 GB model started by mistake).
         let slow = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), startupTimeout: 900, fakeArguments: ["--ready-after", "600"])

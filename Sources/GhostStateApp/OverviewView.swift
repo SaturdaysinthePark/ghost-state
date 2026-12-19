@@ -17,6 +17,7 @@ struct OverviewView: View {
                     .glassCard(cornerRadius: 14, padding: 12)
                 }
                 if let s = app.state {
+                    CrashBanner()
                     if let n = app.idleNotice { IdleBanner(notice: n) }
                     if let w = app.state?.waiting, !w.isEmpty { WaitingBanner(waiting: w) }
                     if let p = app.pressureNotice { PressureBanner(notice: p) }

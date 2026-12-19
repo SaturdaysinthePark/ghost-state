@@ -281,6 +281,10 @@ public enum FailureReason: String, Codable, Sendable {
     /// The engine cannot read the model's vision (image) part: start without it, or update the engine.
     case visionPartUnsupported = "vision_part_unsupported"
     case modelUnreadable = "model_unreadable"
+    /// macOS ended the running engine (SIGKILL), most often to free memory.
+    case killedBySystem = "killed_by_system"
+    /// The running engine crashed (abort, segmentation fault and the like).
+    case crashed = "crashed"
 
     /// An update of the engine may fix it.
     public var offersEngineUpdate: Bool { self == .engineTooOld || self == .visionPartUnsupported }
@@ -300,6 +304,10 @@ public enum FailureReason: String, Codable, Sendable {
             return "This engine version cannot run this model's architecture yet. Update the engine (Engines screen), or try another engine."
         case .modelUnreadable:
             return "The engine could not read the model file. It may be incomplete or moved; rescan models, or download it again."
+        case .killedBySystem:
+            return "Start it again with a shorter context or a smaller quantization, or close other apps first."
+        case .crashed:
+            return "Start it again; if it keeps happening, update the engine (Engines screen) or try another engine."
         }
     }
 }

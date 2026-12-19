@@ -73,6 +73,8 @@ final class AppModel {
     private var client: GhostClient?
     private var loop: Task<Void, Never>?
     private var previousJobs: [String: JobStatus] = [:]
+    /// Set once the first job list has been seen, so crashes already in history are not announced again.
+    @ObservationIgnored private var jobsPrimed = false
     private var lastHistoryFetch = Date.distantPast
 
     /// The helper sits next to the app's executable, in the bundle and in `swift run` builds alike.
@@ -155,7 +157,9 @@ final class AppModel {
         // Tell the user about operations that finished while they were looking elsewhere.
         for job in s.jobs {
             let before = previousJobs[job.id]
-            guard before == .running, job.status != .running else { continue }
+            // A crash is recorded already finished: announce it when it first appears.
+            let newCrash = jobsPrimed && before == nil && job.kind == "crash"
+            guard (before == .running && job.status != .running) || newCrash else { continue }
             if job.kind == "benchmark" { Task { await refreshBenchmarks() } }
             if job.kind == "update" || job.kind == "install" { Task { await refreshVersions(force: job.kind == "update") } }
             if ["trash", "start", "install", "join", "download"].contains(job.kind) { Task { await refreshLibrary(); await refreshDuplicates() } }
@@ -164,6 +168,7 @@ final class AppModel {
             notify(job)
         }
         previousJobs = Dictionary(uniqueKeysWithValues: s.jobs.map { ($0.id, $0.status) })
+        jobsPrimed = true
         checkIdle(s)
         checkPressure(s)
     }
@@ -598,7 +603,7 @@ final class AppModel {
         if job.kind == "download", defaults.object(forKey: "notifyDownloads") as? Bool == false { return }
         if job.kind != "download", job.status != .failed, defaults.object(forKey: "notifyFinished") as? Bool == false { return }
         let content = UNMutableNotificationContent()
-        content.title = job.status == .failed ? "\(job.label) failed" : job.label
+        content.title = job.status == .failed && job.kind != "crash" ? "\(job.label) failed" : job.label
         if job.status == .failed {
             content.body = job.error.map { String($0.split(separator: "\n").first ?? "") } ?? ""
         } else if let tps = job.result?["tokens_per_second"]?.numberValue {

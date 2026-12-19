@@ -334,6 +334,10 @@ public actor GhostService {
     public func backgroundTick(tick: Int, interval: Double) async {
         await engines.sampleActivity()
         let states = await engines.states()
+        // An engine that died after starting goes into Activity, with why: it is kept, notified and shown.
+        for crash in await engines.takeCrashes() {
+            _ = try? await jobs.submit(kind: "crash", label: "\(crash.modelName) stopped unexpectedly on \(crash.engineName)") { throw crash }
+        }
         let mem = SystemStats.memory()
         let running = states.first { $0.run != nil }
         let pressure: Int = switch mem.pressure { case .normal: 1; case .warning: 2; case .critical: 4; case .unknown: 0 }

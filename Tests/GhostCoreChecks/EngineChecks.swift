@@ -193,7 +193,7 @@ func makeEngineChecks() -> [Check] { [
         try await Task.sleep(nanoseconds: 1_300_000_000)
         let s = await state(m, "fa")
         expectEqual(s?.status, .stopped)
-        expect(s?.lastExit?.contains("exit code 9") == true, "last exit: \(s?.lastExit ?? "nil")")
+        expect(s?.lastExit?.contains("exited with code 9") == true, "last exit: \(s?.lastExit ?? "nil")")
         let log = await m.logs(engineID: "fa")
         expect(log.contains("crashing with 9"), "log kept after the crash")
     }),

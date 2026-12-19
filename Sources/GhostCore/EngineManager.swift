@@ -158,6 +158,12 @@ public actor EngineManager {
 
     public func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
 
+    /// Engines that stopped on their own since the helper last asked (see `takeCrashes`).
+    private var crashes: [EngineCrash] = []
+
+    /// The crashes seen since the last call, once each: the helper records them in Activity.
+    public func takeCrashes() -> [EngineCrash] { defer { crashes = [] }; return crashes }
+
     /// Whether `id` is starting a model right now.
     public func isStarting(_ id: String) -> Bool { transitions[id] == .starting }
 
@@ -183,8 +189,11 @@ public actor EngineManager {
                    await supervisor.exitCode(key) == nil {
                     status = .running
                 } else {
-                    let code = await supervisor.exitCode(key)
-                    lastExit[a.id] = "\(r.modelName) stopped unexpectedly" + (code.map { " (exit code \($0))" } ?? "")
+                    let crash = EngineCrash(engineID: a.id, engineName: a.displayName, modelID: r.modelID, modelName: r.modelName,
+                                            code: await supervisor.exitCode(key), uptime: Date().timeIntervalSince(r.startedAt),
+                                            log: await supervisor.logTail(key, lines: 25))
+                    crashes.append(crash)
+                    lastExit[a.id] = crash.summary
                     runs[a.id] = nil; run = nil; save()
                 }
             }
@@ -682,3 +691,47 @@ extension Processes {
         return found ? total : nil
     }
 }
+
+/// A running engine that stopped on its own: what it was running, why it stopped (in plain words,
+/// from its exit status and its log), and the end of its log.
+public struct EngineCrash: Error, LocalizedError, JobFailureCarrying, Sendable {
+    public var engineID: String
+    public var engineName: String
+    public var modelID: String
+    public var modelName: String
+    /// Exit code; 128 + signal for a signal (137: SIGKILL).
+    public var code: Int32?
+    public var uptime: TimeInterval
+    public var log: String
+
+    public var reason: FailureReason {
+        code == 137 ? .killedBySystem : EngineError.reason(log: log) ?? .crashed
+    }
+
+    /// Why it stopped, in a sentence.
+    public var why: String {
+        switch code {
+        case 137?: return "macOS ended \(engineName), most likely because memory ran out"
+        case 134?, 138?, 139?, 132?: return "\(engineName) crashed (signal \(code! - 128))"
+        case 143?, 130?: return "something other than Ghost State told \(engineName) to quit"
+        case let c?: return "\(engineName) exited with code \(c)"
+        case nil: return "\(engineName)'s process is gone"
+        }
+    }
+
+    /// One line, for the engine's status.
+    public var summary: String { "\(modelName) stopped unexpectedly after \(Self.duration(uptime)): \(why)." }
+
+    public var errorDescription: String? {
+        summary + "\n" + reason.advice(engine: engineName)
+            + (EngineError.keyLine(log: log).map { "\nIts last error: \($0)" } ?? "")
+            + (log.isEmpty ? "" : "\n\n" + log)
+    }
+
+    public var jobFailure: JobFailure? { JobFailure(reason: reason, engineID: engineID, modelID: modelID) }
+
+    static func duration(_ t: TimeInterval) -> String {
+        t < 60 ? "\(Int(t)) s" : t < 3600 ? "\(Int(t / 60)) min" : "\(Int(t / 3600)) h \(Int(t) % 3600 / 60) min"
+    }
+}
+
