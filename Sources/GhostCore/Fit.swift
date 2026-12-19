@@ -76,6 +76,19 @@ public struct FitEstimate: Codable, Sendable, Hashable {
     /// instead of holding in memory. Nil or zero when everything is held.
     public var streamedBytes: Int64?
 
+    /// The line between "fits this Mac" and "too big for this Mac": what a model may take and
+    /// still leave macOS room, with other apps closed. Discover's list and its card both use it.
+    public static func macCanHold(_ totalBytes: Int64, ramBytes: Int64) -> Bool { totalBytes <= ramBytes * 85 / 100 }
+
+    /// The context Discover judges a download at.
+    public static let discoverContext = 16384
+
+    /// What a GGUF download of `fileBytes` needs at Discover's context, as `estimate` counts it
+    /// when the model's layout is not known yet.
+    public static func roughNeed(fileBytes: Int64) -> Int64 {
+        fileBytes + Int64(1 << 30) + fileBytes / 50 + Int64(discoverContext) * 128 * 1024
+    }
+
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
                                 streamsWeights: Bool = false) -> FitEstimate {
@@ -106,7 +119,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         if streamsWeights {
             // It never runs out: macOS compresses other apps' memory first, then Splash reads more from disk.
             verdict = total + (3 << 29) <= budget ? .fits : .tight
-        } else if total > ram * 85 / 100 { verdict = .tooBig }
+        } else if !macCanHold(total, ramBytes: ram) { verdict = .tooBig }
         else if total + (3 << 29) <= budget { verdict = .fits }               // 1.5 GB to spare
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
@@ -117,7 +130,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."
         case .tight: message = "\(need) but only \(gb(budget)) is free: macOS will compress or swap other apps' memory, and the first answers may be slow. Closing apps or a shorter context helps."
-        case .tooBig: message = total > ram * 85 / 100
+        case .tooBig: message = !macCanHold(total, ramBytes: ram)
             ? "\(need), more than this Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
             : "\(need) but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
         }

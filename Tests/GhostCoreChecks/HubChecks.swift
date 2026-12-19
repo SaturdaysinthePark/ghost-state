@@ -384,7 +384,44 @@ func makeHubChecks() -> [Check] { [
             fit.verdict = variant.totalBytes < 5_000_000_000 ? .fits : variant.totalBytes < 14_000_000_000 ? .tight : .tooBig
             return HubChoice(variant: variant, fit: fit, downloaded: false)
         }
-        expectEqual(Hub.recommended(choices), "gemma-4-26B-A4B-it-UD-IQ2_XXS")
+        expectEqual(Hub.recommended(choices), "gemma-4-26B-A4B-it-UD-Q3_K_M")     // the largest that fits once apps are closed
+    }),
+    ("hub: Discover's filter and its card give one answer to \"does it fit\" (DISC-02)", {
+        // The audited case: a 36 GB Mac with 14.7 GB free, Discover opening on Qwen4-35B-A3B.
+        let gib: UInt64 = 1 << 30
+        let busy = MemoryInfo(totalBytes: 36 * gib, availableBytes: 147 * gib / 10)
+        let facts = HubModel(id: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF").facts
+        expectEqual(facts.likelyFits(memoryBytes: busy.totalBytes), true)
+        let v = Hub.variants(from: qwen4UncensoredFiles)
+        let smallest = HubChoice.judge(v[0], memory: busy, freedByStopping: 0)
+        expectEqual(v[0].name, "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS")
+        // It fits the Mac, not what is free this second: amber, never the red "too big".
+        expectEqual(smallest.verdict, .tight)
+        expect(smallest.message.hasPrefix("Fits this Mac if you close apps"), smallest.message)
+        // Recommended: the largest the Mac can hold (its Q4_K_M is 38.6 GB, too big here), not the worst one.
+        let choices = v.map { HubChoice(variant: $0, fit: HubChoice.judge($0, memory: busy, freedByStopping: 0), downloaded: false) }
+        expectEqual(Hub.recommended(choices), "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS")
+        expectEqual(choices.first { $0.variant.name == "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M" }?.fit.verdict, .tooBig)
+        // Red only for what this Mac cannot hold at all, and then the list agrees.
+        let q8 = choices.first { $0.variant.name == "Qwen4-35B-A3B-Uncensored-Q8_0" }
+        expectEqual(q8?.fit.verdict, .tooBig)
+        expect(q8?.fit.message.contains("more than this Mac's 36 GB") == true, q8?.fit.message ?? "")
+        let small = MemoryInfo(totalBytes: 16 * gib, availableBytes: 12 * gib)
+        expectEqual(facts.likelyFits(memoryBytes: small.totalBytes), false)
+        expect(choices.map { HubChoice.judge($0.variant, memory: small, freedByStopping: 0).verdict }.allSatisfy { $0 == .tooBig }, "all too big on 16 GB")
+        // Free memory now still decides green.
+        let idle = MemoryInfo(totalBytes: 36 * gib, availableBytes: 32 * gib)
+        expectEqual(HubChoice.judge(v[0], memory: idle, freedByStopping: 0).verdict, .fits)
+        // The list and the card use the same yardstick: a model the list calls too big has no
+        // download the card would call anything but too big, and the reverse.
+        for (billions, ram) in [(8.0, 8), (14.0, 16), (32.0, 24), (35.0, 36), (70.0, 48), (70.0, 64), (120.0, 96)] {
+            let mem = MemoryInfo(totalBytes: UInt64(ram) * gib, availableBytes: 0)
+            let q4 = Int64(billions * 1e9 * 4.85 / 8)
+            let card = HubChoice.judge(HubVariant(name: "m-Q4_K_M", quant: "Q4_K_M", files: [HubFile(path: "m-Q4_K_M.gguf", size: q4)]),
+                                       memory: mem, freedByStopping: 0).verdict
+            let list = HubModel(id: "o/M-\(Int(billions))B-GGUF").facts.likelyFits(memoryBytes: mem.totalBytes)
+            expectEqual(list, card != .tooBig)
+        }
     }),
     ("updates: versions compare numerically, pre-releases sort lower", {
         expect(UpdateCheck.isNewer("v0.10.0", than: "0.9.1"), "0.10 > 0.9")

@@ -51,11 +51,11 @@ public struct HubFacts: Codable, Sendable, Hashable {
         return (total, active)
     }
 
-    /// Whether a typical download is likely to run here: its Q4 size plus room for context and
-    /// macOS within `memoryBytes` (the Mac's total).
+    /// Whether a typical (Q4) download can run on a Mac with `memoryBytes` in all, by the same
+    /// rule Discover's card uses for each download.
     public func likelyFits(memoryBytes: UInt64) -> Bool? {
         guard let b = typicalBytes else { return nil }
-        return Double(b) * 1.15 + 3e9 < Double(memoryBytes) * 0.8
+        return FitEstimate.macCanHold(FitEstimate.roughNeed(fileBytes: b), ramBytes: Int64(memoryBytes))
     }
 }
 
@@ -111,12 +111,16 @@ extension Hub {
 
     /// The choice to suggest: Q4_K_M when it fits comfortably, otherwise the largest that fits
     /// comfortably, otherwise the smallest that fits at all.
+    /// Q4_K_M when it fits with the memory free now, else the largest quantization that does;
+    /// failing that, the same among those that fit once other apps are closed. Never one too big.
     public static func recommended(_ choices: [HubChoice]) -> String? {
-        let comfy = choices.filter { $0.fit.verdict == .fits }
-        if let q4 = comfy.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
-        // Avoid the full-precision copies when a quantized one fits.
-        let quantized = comfy.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }
-        if let best = (quantized.isEmpty ? comfy : quantized).max(by: { $0.variant.totalBytes < $1.variant.totalBytes }) { return best.variant.name }
-        return choices.first { $0.fit.verdict == .tight }?.variant.name
+        for verdict in [FitEstimate.Verdict.fits, .tight] {
+            let ok = choices.filter { $0.fit.verdict == verdict }
+            if let q4 = ok.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
+            // Avoid the full-precision copies when a quantized one fits.
+            let quantized = ok.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }
+            if let best = (quantized.isEmpty ? ok : quantized).max(by: { $0.variant.totalBytes < $1.variant.totalBytes }) { return best.variant.name }
+        }
+        return nil
     }
 }

@@ -64,7 +64,7 @@ extension AppModel {
     /// (nil when it already fits, or the model is too big for this Mac whatever is quit).
     func shortfall(_ fit: FitEstimate) -> UInt64? {
         guard fit.verdict != .fits, let total = memory?.totalBytes ?? state?.system.totalBytes,
-              fit.totalBytes <= Int64(total) * 85 / 100 else { return nil }
+              FitEstimate.macCanHold(fit.totalBytes, ramBytes: Int64(total)) else { return nil }
         let gap = fit.totalBytes + (3 << 29) - fit.budgetBytes
         return gap > 0 ? UInt64(gap) : nil
     }

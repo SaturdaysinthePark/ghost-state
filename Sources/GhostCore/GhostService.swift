@@ -110,6 +110,28 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var fit: FitEstimate
     public var downloaded: Bool
     public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool) { self.variant = variant; self.fit = fit; self.downloaded = downloaded }
+
+    /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
+    /// this second, so the yardstick is the Mac: green when it fits now, amber when it fits once
+    /// other apps are closed, red only when this Mac cannot hold it at all.
+    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64) -> FitEstimate {
+        let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
+        var fit = FitEstimate.estimate(model: model, contextTokens: FitEstimate.discoverContext, memory: memory, freedByStopping: freedByStopping)
+        let ram = Int64(memory.totalBytes)
+        let gb = { (b: Int64) in String(format: "%.1f GB", Double(b) / 1_073_741_824) }
+        switch fit.verdict {
+        case .fits:
+            fit.message = "Fits this Mac: " + fit.message.prefix(1).lowercased() + fit.message.dropFirst()
+        case .tight, .tooBig where FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram):
+            fit.verdict = .tight
+            fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(Int((Double(ram) / 1_073_741_824).rounded())) GB, "
+                + "and \(gb(fit.budgetBytes)) is free right now. Close other apps or stop the running model before you start it."
+        default:
+            break
+        }
+        return fit
+    }
 }
 
 /// Settings the app and CLI change through the API.
@@ -716,9 +738,7 @@ public actor GhostService {
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let dest = Hub.destination(repo: repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
         return Hub.variants(from: files, repo: repo).map { v in
-            let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
-                                    source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
-            let fit = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mem, freedByStopping: freed)
+            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
             return HubChoice(variant: v, fit: fit, downloaded: have)
         }

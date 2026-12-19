@@ -381,7 +381,7 @@ case "files":
     if json { printJSON(choices); break }
     if choices.isEmpty { print("\(args[1]) has no GGUF files."); break }
     for ch in choices {
-        let mark = ch.downloaded ? "downloaded" : ch.fit.verdict == .fits ? "fits" : ch.fit.verdict == .tight ? "tight" : "too big"
+        let mark = ch.downloaded ? "downloaded" : ch.fit.verdict == .fits ? "fits" : ch.fit.verdict == .tight ? "fits if you close apps" : "too big for this Mac"
         print("\(ch.variant.name.rightPad(48)) \(gb(ch.variant.totalBytes).leftPad(9))  \(mark)\(ch.variant.files.count > 1 ? "  (\(ch.variant.files.count) files)" : "")")
     }
     print("\nDownload with: ghoststate download \(args[1]) NAME")

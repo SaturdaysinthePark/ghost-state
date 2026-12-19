@@ -98,7 +98,7 @@ extension FitEstimate {
         let ram = Int64(memory.totalBytes), budget = e.budgetBytes
         e.overheadBytes = max(0, total - e.weightsBytes - e.contextBytes)
         e.totalBytes = total
-        if total > ram * 85 / 100 { e.verdict = .tooBig }
+        if !FitEstimate.macCanHold(total, ramBytes: ram) { e.verdict = .tooBig }
         else if total + (3 << 29) <= budget { e.verdict = .fits }
         else if total <= budget + total / 4 { e.verdict = .tight }
         else { e.verdict = .tooBig }
