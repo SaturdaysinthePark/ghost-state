@@ -316,6 +316,47 @@ func makeHubChecks() -> [Check] { [
         expectEqual(Hub.recommended([choice("Q4", "Q4_K_M", 4, .tight), choice("Q8", "Q8_0", 8, .tooBig)]), "Q4")
         expectEqual(Hub.recommended([choice("Q8", "Q8_0", 8, .tooBig)]), nil)
     }),
+    ("hub: a quantization repeated in a subfolder is its own choice, never added to the root one (DISC-01)", {
+        let v = Hub.variants(from: qwen4UncensoredFiles, repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
+        expectEqual(Set(v.map(\.name)).count, v.count)
+        // Every choice's model files come from one folder; only the shared projector may sit elsewhere.
+        for c in v {
+            let folders = Set(c.files.filter { !$0.path.contains("mmproj") }.map { ($0.path as NSString).deletingLastPathComponent })
+            expect(folders.count == 1, "one folder: " + c.name)
+        }
+        let root = v.first { $0.name == "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M" }
+        expectEqual(root?.files.map(\.path), ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+                                              "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf", "mmproj-Qwen4-35B-A3B-F16.gguf"])
+        expectEqual(root?.totalBytes, 24_496_398_624 + 14_080_315_584 + 899_283_104)
+        let again = v.first { $0.name == "recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M" }
+        expectEqual(again?.files.map(\.path), ["recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf", "mmproj-Qwen4-35B-A3B-F16.gguf"])
+        expectEqual(again?.quant, "Q4_K_M")
+        expect(root?.label != again?.label, "the two Q4_K_M choices read differently")
+        expectEqual(again?.label, "Q4_K_M · recompute-20261205")
+        let iq3 = v.first { $0.name == "Qwen4-35B-A3B-Uncensored-AD-IQ3_S" }
+        expectEqual(iq3?.totalBytes, 19_568_091_424 + 11_520_258_240 + 899_283_104)
+        expectEqual(v.last?.name, "Qwen4-35B-A3B-Uncensored-Q8_0")                    // the biggest quantization last
+        expect(!v.contains { $0.name.lowercased().contains("lora") }, "adapters are not choices")
+        // A quantization only in a subfolder keeps its plain name (BF16/ in the Gemma repository).
+        expect(Hub.variants(from: gemma4MTPFiles).contains { $0.name == "gemma-4-26B-A4B-it-BF16" && $0.label == "BF16" }, "BF16 folder")
+    }),
+    ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {
+        let v = Hub.variants(from: gemma4MTPFiles, repo: "unsloth/gemma-4-26B-A4B-it-GGUF")
+        expect(!v.contains { $0.name.lowercased().contains("mtp") }, "no MTP choice")
+        expect(!v.contains { $0.files.contains { $0.path.lowercased().contains("mtp") } }, "MTP files ride along with no choice")
+        expectEqual(v.count, 21)                                                         // 20 at the top, BF16 in its folder
+        expectEqual(v.first?.name, "gemma-4-26B-A4B-it-UD-IQ2_XXS")
+        expectEqual(v.first?.totalBytes, 9_922_480_608 + 1_193_058_784)
+        // The audited Mac: about 14 GB free, so only a tiny file "fits" comfortably.
+        let choices = v.map { variant -> HubChoice in
+            var fit = FitEstimate.estimate(model: ModelRecord(id: "h", name: variant.name, path: "", sizeBytes: variant.totalBytes, format: .gguf,
+                                                              quant: variant.quant, source: "", sourceKind: .local, engines: [], notes: "", kind: .text),
+                                           contextTokens: 4096, memory: SystemStats.memory(), freedByStopping: 0)
+            fit.verdict = variant.totalBytes < 5_000_000_000 ? .fits : variant.totalBytes < 14_000_000_000 ? .tight : .tooBig
+            return HubChoice(variant: variant, fit: fit, downloaded: false)
+        }
+        expectEqual(Hub.recommended(choices), "gemma-4-26B-A4B-it-UD-IQ2_XXS")
+    }),
     ("updates: versions compare numerically, pre-releases sort lower", {
         expect(UpdateCheck.isNewer("v0.10.0", than: "0.9.1"), "0.10 > 0.9")
         expect(UpdateCheck.isNewer("0.1.0", than: "0.1.0-dev"), "release > dev")
@@ -333,3 +374,70 @@ enum GGUFBytes {
         return FileManager.default.contents(atPath: path)!
     }
 }
+
+/// AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (Hugging Face file list, December 2026; safetensors folders and metrics left out).
+let qwen4UncensoredFiles: [HubFile] = [
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf", size: 12709689632),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf", size: 11520258240),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf", size: 11619170592),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf", size: 11520258240),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf", size: 19568091424),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf", size: 11520258240),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf", size: 22629933344),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf", size: 12800286912),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf", size: 24496398624),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf", size: 14080315584),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf", size: 28292243744),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf", size: 15360344256),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q6_K-00001-of-00002.gguf", size: 32381690144),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-AD-Q6_K-00002-of-00002.gguf", size: 21760487616),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-LoRA.gguf", size: 107287392),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf", size: 38232744224),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf", size: 21760487616),
+    HubFile(path: "Qwen4-35B-A3B-Uncensored-Repair-LoRA.gguf", size: 4006208),
+    HubFile(path: "README.md", size: 26504),
+    HubFile(path: "mmproj-Qwen4-35B-A3B-BF16.gguf", size: 902822048),
+    HubFile(path: "mmproj-Qwen4-35B-A3B-F16.gguf", size: 899283104),
+    HubFile(path: "recompute-20261205/Qwen4-35B-A3B-Uncensored-LoRA.gguf", size: 107287328),
+    HubFile(path: "recompute-20261205/README.md", size: 1056),
+    HubFile(path: "recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf", size: 19568091840),
+    HubFile(path: "recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf", size: 11520258240),
+    HubFile(path: "recompute-20261205/gguf/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf", size: 38576714432),
+]
+
+/// unsloth/gemma-4-26B-A4B-it-GGUF (Hugging Face file list, December 2026; safetensors folders and metrics left out).
+let gemma4MTPFiles: [HubFile] = [
+    HubFile(path: "BF16/gemma-4-26B-A4B-it-BF16-00001-of-00002.gguf", size: 49923215552),
+    HubFile(path: "BF16/gemma-4-26B-A4B-it-BF16-00002-of-00002.gguf", size: 581922272),
+    HubFile(path: "MTP/README.md", size: 2175),
+    HubFile(path: "MTP/mtp-gemma-4-26B-A4B-it-BF16.gguf", size: 855228576),
+    HubFile(path: "MTP/mtp-gemma-4-26B-A4B-it-F16.gguf", size: 855228576),
+    HubFile(path: "MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf", size: 461766816),
+    HubFile(path: "README.md", size: 28516),
+    HubFile(path: "config.json", size: 3861),
+    HubFile(path: "gemma-4-26B-A4B-it-MXFP4_MOE.gguf", size: 16551048928),
+    HubFile(path: "gemma-4-26B-A4B-it-Q8_0.gguf", size: 26859861728),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ2_M.gguf", size: 10014755296),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf", size: 9922480608),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ3_S.gguf", size: 11289671136),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf", size: 11416548832),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ4_NL.gguf", size: 13613037280),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf", size: 13597177568),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf", size: 10546934240),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q3_K_M.gguf", size: 12728497888),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf", size: 12907280096),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", size: 16947541728),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q4_K_S.gguf", size: 16487610080),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", size: 17010980576),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q5_K_M.gguf", size: 21150365408),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q5_K_S.gguf", size: 18850707168),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q5_K_XL.gguf", size: 21217769184),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q6_K.gguf", size: 23172478688),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q6_K_XL.gguf", size: 23295391456),
+    HubFile(path: "gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf", size: 27636232928),
+    HubFile(path: "imatrix_unsloth.gguf_file", size: 56941536),
+    HubFile(path: "mmproj-BF16.gguf", size: 1194828256),
+    HubFile(path: "mmproj-F16.gguf", size: 1193058784),
+    HubFile(path: "mmproj-F32.gguf", size: 2291200480),
+    HubFile(path: "mtp-gemma-4-26B-A4B-it.gguf", size: 461766816),
+]

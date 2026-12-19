@@ -605,13 +605,13 @@ struct ModelCard: View {
         return VStack(alignment: .leading, spacing: Spectral.Space.m) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Quality").font(.headline)
-                Text(ch.variant.quant.isEmpty ? ch.variant.name : ch.variant.quant).font(.headline).foregroundStyle(Spectral.cobalt)
+                Text(ch.variant.label).font(.headline).foregroundStyle(Spectral.cobalt)
                     .lineLimit(1).truncationMode(.middle)
                 if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
                 Spacer()
                 Text(Fmt.bytes(ch.variant.totalBytes)).font(Spectral.number(17))
             }
-            QualitySlider(stops: choices.map { $0.variant.quant.isEmpty ? $0.variant.name : $0.variant.quant },
+            QualitySlider(stops: choices.map(\.variant.label),
                           selection: $index, recommended: recommended,
                           tint: { i in color(choices[i].fit.verdict) })
             FitLine(fit: ch.fit)

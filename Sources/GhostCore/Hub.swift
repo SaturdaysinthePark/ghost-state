@@ -139,6 +139,13 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
     public var files: [HubFile]
     /// "mlx" for an MLX model folder (the whole repository is one download); nil for GGUF.
     public var format: String?
+    /// How the choice reads in Discover: its quantization, plus the folder when the same file name
+    /// is also elsewhere in the repository ("Q4_K_M · recompute-20261205").
+    public var label: String {
+        let base = quant.isEmpty ? (name as NSString).lastPathComponent : quant
+        guard let folder = name.split(separator: "/").first, name.contains("/") else { return base }
+        return base + " · " + folder
+    }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
     public init(name: String, quant: String, files: [HubFile], format: String? = nil) {
         self.name = name; self.quant = quant; self.files = files; self.format = format
@@ -255,17 +262,25 @@ public enum Hub {
         // A draft model bundled for speculative decoding (DFlash, EAGLE) speeds the model up; it is
         // not a choice of its own, so it comes along with every choice (the smallest, if several).
         let draft = ggufs.filter { isDraft($0.path) }.min { $0.size < $1.size }
-        var groups: [String: [HubFile]] = [:]
-        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") && !isAdapter(f.path) && !isDraft(f.path) {
-            let key = Shards.parse(f.path).map { ($0.name as NSString).lastPathComponent }
+        // One choice per file name per folder: a quantization repeated in another folder (a re-upload,
+        // a newer recompute) is a separate choice, never added to this one.
+        struct Key: Hashable { var folder: String; var name: String }
+        var groups: [Key: [HubFile]] = [:]
+        for f in ggufs where !(f.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj")
+            && !isAdapter(f.path) && !isDraft(f.path) && !isHelper(f.path) {
+            let name = Shards.parse(f.path).map { ($0.name as NSString).lastPathComponent }
                 ?? Registry.stripExtension((f.path as NSString).lastPathComponent)
-            groups[key, default: []].append(f)
+            groups[Key(folder: (f.path as NSString).deletingLastPathComponent, name: name), default: []].append(f)
         }
-        return groups.map { name, files in
-            HubVariant(name: name, quant: Quant.guess(name),
-                       files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []) + (draft.map { [$0] } ?? []))
+        // The plain name goes to the top-level copy, or to the only copy; others carry their folder.
+        let folders = Dictionary(grouping: groups.keys, by: \.name)
+        return groups.map { key, files in
+            let shared = (folders[key.name]?.count ?? 0) > 1
+            let name = shared && !key.folder.isEmpty ? key.folder + "/" + key.name : key.name
+            return HubVariant(name: name, quant: Quant.guess(key.name),
+                              files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []) + (draft.map { [$0] } ?? []))
         }
-        .sorted { $0.totalBytes < $1.totalBytes }
+        .sorted { ($0.totalBytes, $0.name) < ($1.totalBytes, $1.name) }
     }
 
     /// Runs `body` again after a network drop (lost connection, timeout, offline for a moment),
@@ -287,6 +302,13 @@ public enum Hub {
     static func isDraft(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
         return name.contains("dflash") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
+    }
+
+    /// Parts of a model that are not a model: multi-token prediction heads (`mtp-*.gguf`, an `MTP/`
+    /// folder). No engine here loads them, so they are neither a choice nor part of one.
+    static func isHelper(_ path: String) -> Bool {
+        let parts = path.lowercased().split(separator: "/")
+        return parts.last?.hasPrefix("mtp-") == true || parts.dropLast().contains("mtp")
     }
 
     /// LoRA adapters and control vectors are not models on their own: they are left out of the choices.
