@@ -211,17 +211,33 @@ public enum EngineError: Error, LocalizedError, Sendable {
         case .unknownModel(let m): return "Unknown model “\(m)”. Refresh the model list and try again."
         case .portInUse(let port, let by): return "Port \(port) is already used by another program (\(by))."
         case .exitedDuringStartup(let e, let code, let log):
-            return (Self.hint(log: log).map { $0 + "\n\n" } ?? "") + "\(e) exited during startup (code \(code)).\n\(log)"
+            return (Self.hint(log: log, engine: e).map { $0 + "\n\n" } ?? "")
+                + "\(e) exited during startup (code \(code)); the engine stopped, not Ghost State."
+                + (Self.keyLine(log: log).map { "\nIts error: \($0)" } ?? "") + "\n\n\(log)"
         case .startupTimedOut(let e, let s, let log):
-            return (Self.hint(log: log).map { $0 + "\n\n" } ?? "") + "\(e) did not become ready within \(s)s.\n\(log)"
+            return (Self.hint(log: log, engine: e).map { $0 + "\n\n" } ?? "")
+                + "\(e) did not become ready within \(s)s."
+                + (Self.keyLine(log: log).map { "\nIts last error: \($0)" } ?? "") + "\n\n\(log)"
         case .notRunning(let e): return "\(e) is not running."
         case .requestFailed(let m): return m
         }
     }
 
+    /// The engine's own most telling error line: the first "error:" one, else its last error-level line.
+    public static func keyLine(log: String) -> String? {
+        let lines = log.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        if let l = lines.first(where: { $0.lowercased().contains("error:") }) { return String(l.prefix(300)) }
+        if let l = lines.last(where: { $0.contains(" E ") || $0.lowercased().hasPrefix("error") }) { return String(l.prefix(300)) }
+        return nil
+    }
+
     /// What usually went wrong, in plain words, from the engine's own log; nil when nothing familiar.
-    public static func hint(log: String) -> String? {
+    public static func hint(log: String, engine: String? = nil) -> String? {
         let l = log.lowercased()
+        let name = engine ?? "The engine"
+        if l.contains("unknown projector type") || l.contains("mmproj") && (l.contains("failed to load multimodal") || l.contains("failed to get memory usage")) {
+            return "\(name) cannot read this model's vision (image) part. Turn off “Read images (vision)” and start again, or update \(engine ?? "the engine") (Engines screen); a model newer than the installed engine often needs a newer one."
+        }
         if l.contains("out of memory") || l.contains("failed to allocate") || l.contains("insufficient memory")
             || l.contains("kiogpucommandbuffer") || l.contains("not enough memory") {
             return "Not enough memory for this model with these settings. Try a shorter context, a smaller quantization, or close other apps."

@@ -161,6 +161,11 @@ func makeLinkChecks() -> [Check] { [
     ("errors: engine logs become plain advice; Hugging Face statuses are explained", {
         expect(EngineError.hint(log: "ggml_metal: failed to allocate buffer of size 4.2 GB")?.hasPrefix("Not enough memory") == true, "memory")
         expect(EngineError.hint(log: "error: unknown model architecture: 'qwen9'")?.contains("architecture") == true, "architecture")
+        let proj = "E mtmd_init_from_file: error: load_hparams: unknown projector type: muse-glimmer-1.5\nE srv server_run_i: exiting due to model loading error"
+        expect(EngineError.hint(log: proj, engine: "llama.cpp")?.contains("vision") == true, "projector")
+        expectEqual(EngineError.keyLine(log: proj)?.contains("unknown projector type"), true)
+        let pe = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: proj).localizedDescription
+        expect(pe.contains("the engine stopped, not Ghost State") && pe.contains("Its error: E mtmd_init"), "context: \(pe)")
         expectEqual(EngineError.hint(log: "all fine"), nil)
         let e = EngineError.exitedDuringStartup(engine: "llama.cpp", code: 1, log: "out of memory")
         expect(e.localizedDescription.hasPrefix("Not enough memory"), "advice first: \(e.localizedDescription)")
