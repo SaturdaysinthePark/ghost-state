@@ -60,6 +60,41 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("router: a model that keeps crashing is not restarted at once; one crash is let go (ACT-02, LIFE-04)", {
+        let t = Date()
+        typealias S = GhostService.RouterSetback
+        expect(GhostService.routerHoldOff(S(count: 1, last: t, reason: "Gone.", crash: true), modelName: "M", now: t.addingTimeInterval(1)) == nil,
+               "a single crash holds the model back")
+        let twice = GhostService.routerHoldOff(S(count: 2, last: t, reason: "macOS ended it.", crash: true), modelName: "M", now: t.addingTimeInterval(5))
+        expect(twice?.contains("stopped unexpectedly 2 times") == true && twice?.contains("again in 25 s") == true, twice ?? "nil")
+        expect(GhostService.routerHoldOff(S(count: 2, last: t, reason: "x", crash: true), modelName: "M", now: t.addingTimeInterval(31)) == nil,
+               "still held after the wait")
+        // Failed starts double: 30 s, 1 min, 2 min … at most 10 min.
+        expectEqual([1, 2, 3, 6, 9].map { GhostService.routerBackoff($0) }, [30, 60, 120, 600, 600])
+        let fourth = GhostService.routerHoldOff(S(count: 4, last: t, reason: "Bad file.", crash: false), modelName: "M", now: t.addingTimeInterval(60))
+        expect(fourth?.hasPrefix("Bad file.") == true && fourth?.contains("again in 3 min") == true, fourth ?? "nil")
+    }),
+    ("router: a model that failed to start is not started again on every request (ACT-02)", {
+        try await RouterHarness.with(fakeArguments: ["--fail-at-start"]) { r in
+            await r.h.service.restore()
+            let body: JSONValue = ["model": "Tiny-Q4_K_M", "messages": [["role": "user", "content": "hi"]]]
+            var statuses: [Int] = []
+            var last = ""
+            for _ in 0..<5 {
+                let resp = try await r.post("/v1/chat/completions", body)
+                statuses.append(resp.status)
+                last = String(decoding: resp.body, as: UTF8.self)
+            }
+            let starts = try await r.h.client.state().jobs.filter { $0.kind == "start" }
+            expect(statuses.allSatisfy { $0 == 503 }, "statuses \(statuses)")
+            expectEqual(starts.count, 1)
+            expect(last.contains("exited during startup"), "the refusal does not give the reason: \(last)")
+            expect(last.contains("again in"), "the refusal does not say when it is tried again: \(last)")
+            // Starting it by hand always tries again.
+            let manual = try await r.h.client.start(engineID: "fa", modelID: try await r.h.client.models().first { $0.name == "Tiny-Q4_K_M" }!.id)
+            expect(manual.kind == "start", "a start by hand was refused")
+        }
+    }),
     ("chat: answers are not capped at 2,048 tokens, and a cut-off answer says so (UIC-05)", {
         let sent = LockedBox<JSONValue?>(nil)
         let server = HTTPServer(port: 0) { req in

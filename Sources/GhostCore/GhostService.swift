@@ -357,6 +357,7 @@ public actor GhostService {
         let states = await engines.states()
         // An engine that died after starting goes into Activity, with why: it is kept, notified and shown.
         for crash in await engines.takeCrashes() {
+            noteRouterSetback(modelID: crash.modelID, reason: crash.summary, crash: true)
             _ = try? await jobs.submit(kind: "crash", label: "\(crash.modelName) stopped unexpectedly on \(crash.engineName)") { throw crash }
         }
         let mem = SystemStats.memory()
@@ -399,9 +400,44 @@ public actor GhostService {
     /// Waits for another start or stop in progress rather than failing. When another model is in the
     /// middle of answering (a different tool's request), waits for those answers to finish (up to
     /// `switchPatience`) instead of cutting them off, and shows the wait in the app.
+    /// Failed starts and crashes of models the router started, so a tool retrying its request does not
+    /// start a broken model again every time (ACT-02). A start by hand clears it.
+    public struct RouterSetback: Sendable {
+        public var count: Int, last: Date, reason: String, crash: Bool
+        public init(count: Int, last: Date, reason: String, crash: Bool) { self.count = count; self.last = last; self.reason = reason; self.crash = crash }
+    }
+    private var routerSetbacks: [String: RouterSetback] = [:]
+
+    /// How long the router waits before starting a model again after `count` setbacks: 30 s, doubling, at most 10 min.
+    public static func routerBackoff(_ count: Int) -> TimeInterval { min(600, 30 * pow(2, Double(max(0, count - 1)))) }
+
+    func noteRouterSetback(modelID: String, reason: String, crash: Bool, now: Date = Date()) {
+        var s = routerSetbacks[modelID] ?? RouterSetback(count: 0, last: now, reason: reason, crash: crash)
+        // An old setback is forgotten: half an hour later the model gets a fresh start.
+        if now.timeIntervalSince(s.last) > 1800 { s.count = 0 }
+        s.count += 1; s.last = now; s.reason = reason; s.crash = crash
+        routerSetbacks[modelID] = s
+    }
+
+    /// Why the router will not start this model now, or nil. One crash is let go (it may have been a one-off);
+    /// a failed start, or a second crash, waits.
+    func routerHoldOff(_ model: ModelRecord, now: Date = Date()) -> String? {
+        Self.routerHoldOff(routerSetbacks[model.id], modelName: model.name, now: now)
+    }
+
+    public static func routerHoldOff(_ setback: RouterSetback?, modelName: String, now: Date = Date()) -> String? {
+        guard let s = setback, !(s.crash && s.count < 2) else { return nil }
+        let wait = routerBackoff(s.crash ? s.count - 1 : s.count) - now.timeIntervalSince(s.last)
+        guard wait > 0 else { return nil }
+        let again = wait < 90 ? "\(Int(wait.rounded(.up))) s" : "\(Int((wait / 60).rounded(.up))) min"
+        let what = s.crash ? "\(modelName) has stopped unexpectedly \(s.count) times recently. The last time: \(s.reason)" : s.reason
+        return what + "\nGhost State will try to start it again in \(again); starting it from Ghost State tries now."
+    }
+
     public func ensureRunning(_ model: ModelRecord, tool: String = "Ghost State") async throws -> EngineRun {
         for _ in 0..<3 {
             if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
+            if let why = routerHoldOff(model) { throw EngineError.requestFailed(why) }
             let launch = LaunchDefaults.choose(for: model, config: currentConfig(), benchmarks: benchmarks)
             guard let engineID = launch.engineID else {
                 throw EngineError.incompatible("No installed engine can run \(model.name).")
@@ -423,7 +459,11 @@ public actor GhostService {
                 continue
             }
             let done = await jobs.wait(for: job.id)
-            if done?.status == .failed { throw EngineError.requestFailed(done?.error ?? "Could not start \(model.name).") }
+            if done?.status == .failed {
+                let reason = done?.error ?? "Could not start \(model.name)."
+                if reason != "Cancelled" { noteRouterSetback(modelID: model.id, reason: reason, crash: false) }
+                throw EngineError.requestFailed(reason)
+            }
         }
         if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
         throw EngineError.requestFailed("\(model.name) could not be started: other starts kept getting in the way.")
@@ -971,6 +1011,7 @@ public actor GhostService {
                 guard let model = found else {
                     return .error(404, EngineError.unknownModel(b.modelId).localizedDescription)
                 }
+                routerSetbacks[model.id] = nil   // a start by hand always tries now, and the router may again after it
                 if case .incompatible(let why) = adapter.compatibility(with: model) { return .error(409, why) }
                 var options = b.options ?? LaunchOptions()
                 if let draftID = options.draftModelID {
