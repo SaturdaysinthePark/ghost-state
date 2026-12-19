@@ -22,6 +22,39 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("memory: a model's mapped weights count as what is in memory, whatever the engine's own size", {
+        // Measured 2026-12-19: llama.cpp with Qwen3-0.6B (a 639 MB file) at 16K had a 1,877 MB
+        // footprint (its KV cache and buffers) and 633 MB of the file mapped and in memory; wired
+        // memory rose 2.6 GiB. The old rule saw a footprint over 80% of the file, assumed the
+        // weights were inside it, and showed 1.9 GB.
+        let mb: UInt64 = 1 << 20
+        let shown = EngineMemory.total(working: 1_877 * mb, weights: Int64(639 * mb), mappedResident: 633 * mb)
+        expectEqual(shown, 2_510 * mb)
+        // Weights copied into the engine's own memory (nothing mapped stays): counted once, in the footprint.
+        expectEqual(EngineMemory.total(working: 9_000 * mb, weights: Int64(8_000 * mb), mappedResident: 0), 9_000 * mb)
+        // An idle model whose mapped pages macOS has dropped: only what is still in memory counts.
+        expectEqual(EngineMemory.total(working: 2_000 * mb, weights: Int64(20_000 * mb), mappedResident: 3_000 * mb), 5_000 * mb)
+        // Read from the kernel: map a file here, touch it, and find its pages in memory.
+        let dir = tempDir()
+        let file = dir + "/w.gguf"
+        writeFile(file, bytes: 8 << 20)
+        let fd = open(file, O_RDONLY)
+        defer { close(fd) }
+        guard let base = mmap(nil, 8 << 20, PROT_READ, MAP_SHARED, fd, 0), base != MAP_FAILED else { expect(false, "mmap"); return }
+        defer { munmap(base, 8 << 20) }
+        var sum = 0
+        for off in stride(from: 0, to: 8 << 20, by: 16384) { sum &+= Int(base.load(fromByteOffset: off, as: UInt8.self)) }
+        expect(sum > 0, "touched")
+        let resident = Processes.mappedResidentOfGroup(getpgrp(), under: dir) ?? 0
+        expect(resident >= 7 << 20 && resident <= 9 << 20, "mapped and resident: \(resident) bytes")
+        expectEqual(Processes.mappedResidentOfGroup(getpgrp(), under: tempDir()), 0)   // nothing mapped from elsewhere
+        // The Hugging Face cache links a snapshot's files to blobs/: found through the link.
+        let snapshot = tempDir()
+        try FileManager.default.createSymbolicLink(atPath: snapshot + "/model.gguf", withDestinationPath: file)
+        let linked = Processes.mappedResidentOfGroup(getpgrp(), files: EngineMemory.files(of: snapshot + "/model.gguf")) ?? 0
+        expect(linked >= 7 << 20, "through a symlink: \(linked) bytes")
+        expectEqual(Processes.mappedResidentOfGroup(getpgrp(), under: snapshot), linked)
+    }),
     ("llama.cpp: its prompt cache is bounded and counted in the fit (MEM-05)", {
         // Measured 2026-12-19 with llama-server 1.2.0 and Qwen3-0.6B at 16K: started as Ghost State
         // started it, each new prompt added about 386 MB (2.0 GB loaded, 4.0 GB after six prompts),

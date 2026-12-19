@@ -99,6 +99,8 @@ public actor EngineManager {
     private let supervisor: Supervisor
     private let runsFile: URL
     private var runs: [String: EngineRun] = [:]
+    /// Each running engine's model files (real paths), to find their pages in its memory.
+    private var weightFiles: [String: Set<String>] = [:]
     private var transitions: [String: EngineRunStatus] = [:]
     private var lastExit: [String: String] = [:]
     /// Live activity per engine, from the engine's own counters.
@@ -186,7 +188,14 @@ public actor EngineManager {
             if status == .stopped, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
             if let t = transitions[a.id] { status = t }
             let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
-            let memory = EngineMemory.total(working: working, weights: run?.weightsBytes, memory: run == nil ? nil : SystemStats.memory())
+            // The model's files as they sit in memory: a folder model's files, else the files on the
+            // engine's command line (model, engram table, projector, draft).
+            let mapped = run.flatMap { r -> UInt64? in
+                guard r.pid > 0, !r.modelPath.isEmpty else { return nil }
+                return Processes.mappedResidentOfGroup(r.pid, files: weightFiles[a.id] ?? EngineMemory.files(of: r.modelPath))
+            }
+            let memory = EngineMemory.total(working: working, weights: run?.weightsBytes, mappedResident: mapped,
+                                            memory: run == nil ? nil : SystemStats.memory())
             let footprint = memory
             let web = a.api == .webApp && status == .running ? run.map { "http://127.0.0.1:\($0.port)/" } : nil
             out.append(EngineState(id: a.id, name: a.displayName, installed: install.installed,
@@ -259,6 +268,9 @@ public actor EngineManager {
                             port: port, servedModelName: a.servedModelName(for: model), options: options,
                             pid: proc.pid, startedAt: Date())
         run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        // Its files: the model's (a folder's, or the file), and any other file on its command line.
+        weightFiles[engineID] = EngineMemory.files(of: model.path)
+            .union(spec.arguments.filter { $0.hasPrefix("/") && Files.isFile(atPath: $0) }.map { Files.realPath($0) })
         runs[engineID] = run
         save()
         return StartOutcome(run: run, stopped: stopped, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
@@ -518,6 +530,11 @@ public enum EngineMemory {
         return held + max(0, draftBytes)
     }
 
+    /// A model's files as the kernel names them: a folder's files, or the file, symlinks resolved.
+    public static func files(of modelPath: String) -> Set<String> {
+        Files.isDirectory(atPath: modelPath) ? Processes.modelFiles(in: modelPath) : [Files.realPath(modelPath)]
+    }
+
     /// What the model files on the engine's command line hold in memory (see `heldWeights`).
     public static func weights(of model: ModelRecord, arguments: [String]) -> Int64 {
         let args = Set(arguments)
@@ -533,9 +550,14 @@ public enum EngineMemory {
     /// that copied them into its own memory instead of mapping the file). With `memory`, never
     /// more than the Mac has in use at all: mapped weights macOS has dropped from an idle model,
     /// or a footprint that counts compressed pages, cannot add up past that.
-    public static func total(working: UInt64?, weights: Int64?, memory: MemoryInfo? = nil) -> UInt64? {
+    /// `mappedResident`: the model files' mapped pages in memory now (see
+    /// Processes.mappedResidentOfGroup). When known it is used as it is: the footprint never holds
+    /// mapped pages, and copied weights leave none mapped. Without it, a guess by size.
+    public static func total(working: UInt64?, weights: Int64?, mappedResident: UInt64? = nil, memory: MemoryInfo? = nil) -> UInt64? {
         let sum: UInt64?
-        if let weights, weights > 0 {
+        if let working, let mappedResident {
+            sum = working + mappedResident
+        } else if let weights, weights > 0 {
             let w = UInt64(weights)
             sum = working.map { Double($0) >= 0.8 * Double(w) ? $0 : $0 + w } ?? w
         } else {
@@ -568,6 +590,54 @@ public enum PortOwner {
 }
 
 extension Processes {
+    /// Bytes of files under `folder` that a process group has mapped and that are in memory now:
+    /// a model's weights, for an engine that maps them (llama.cpp) instead of copying them into
+    /// its own memory. They are not in the footprint, and the part macOS has dropped from an idle
+    /// model is not counted. Nil when the kernel would not say.
+    public static func mappedResidentOfGroup(_ pgid: Int32, under folder: String) -> UInt64? {
+        mappedResidentOfGroup(pgid, files: modelFiles(in: folder))
+    }
+
+    /// The real paths of the files in `folder` and its subfolders, symlinks resolved (the Hugging
+    /// Face cache links a snapshot's files to its blobs/, and the kernel names the blob).
+    public static func modelFiles(in folder: String) -> Set<String> {
+        Set(Files.walkFiles(folder).map { Files.realPath($0) })
+    }
+
+    /// Resident mapped bytes of exactly these files (real paths) in a process group.
+    public static func mappedResidentOfGroup(_ pgid: Int32, files: Set<String>) -> UInt64? {
+        var total: UInt64 = 0
+        var read = false
+        for p in all() where getpgid(p.pid) == pgid {
+            guard let bytes = mappedResident(p.pid, files: files) else { continue }
+            read = true
+            total += bytes
+        }
+        return read ? total : nil
+    }
+
+    /// One process's resident bytes of `files`, region by region.
+    static func mappedResident(_ pid: Int32, files: Set<String>) -> UInt64? {
+        var info = proc_regionwithpathinfo()
+        let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size)
+        var address: UInt64 = 0
+        var total: UInt64 = 0
+        var regions = 0
+        let page = UInt64(getpagesize())
+        while proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, address, &info, size) == size {
+            regions += 1
+            let r = info.prp_prinfo
+            let path = withUnsafeBytes(of: info.prp_vip.vip_path) { raw in
+                String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            if !path.isEmpty, files.contains(path) { total += UInt64(r.pri_pages_resident) * page }
+            let next = r.pri_address + r.pri_size
+            guard next > address, regions < 200_000 else { break }
+            address = next
+        }
+        return regions > 0 ? total : nil
+    }
+
     /// Combined memory footprint of a process group (an engine and its helper processes).
     /// A footprint larger than the Mac's whole memory can't all be in memory: PyTorch's Metal
     /// allocator (FLiTo) reserves GPU memory it mostly leaves empty, and macOS counts it, and
