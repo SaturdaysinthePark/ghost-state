@@ -492,6 +492,8 @@ struct SearchField: View {
         .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous)
             .strokeBorder(focused ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
         .onExitCommand { text = ""; focused = false }
+        // ⌘F: into the search box.
+        .background(Button("") { focused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true))
     }
 }
 

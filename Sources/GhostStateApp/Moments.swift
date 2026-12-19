@@ -80,6 +80,12 @@ struct HoldToConfirmButton: View {
             pressing ? begin() : release()
         }
         .help("Press and hold to move to the Trash")
+        // Keyboard: hold Space while it has focus, as you would hold the mouse button.
+        .focusable()
+        .onKeyPress(.space, phases: [.down, .up]) { press in
+            press.phase == .down ? begin() : release()
+            return .handled
+        }
         .accessibilityElement()
         .accessibilityLabel(title)
         .accessibilityHint("Moves the files to the Trash")

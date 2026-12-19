@@ -178,6 +178,10 @@ struct ModelsView: View {
             }
             .width(min: 80, ideal: 120)
         }
+        // Delete: ask to move the selected model to the Trash (as its menu's Move to Trash does).
+        .onDeleteCommand {
+            if let id = selection, let m = app.models.first(where: { $0.id == id }), !app.isRunning(m), !m.path.hasPrefix("apple://") { pendingTrash = m }
+        }
         .contextMenu(forSelectionType: ModelRecord.ID.self) { ids in
             if let id = ids.first, let m = app.models.first(where: { $0.id == id }) {
                 ForEach(m.engines, id: \.self) { e in

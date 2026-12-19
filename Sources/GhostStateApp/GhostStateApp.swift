@@ -25,6 +25,13 @@ struct GhostStateApp: App {
                 Button("Command Palette…") { app.showPalette = true }
                     .keyboardShortcut("k")
             }
+            // ⌘1–⌘8: each screen, in the sidebar's order.
+            CommandMenu("Go") {
+                ForEach(Array(SidebarItem.allCases.enumerated()), id: \.element) { i, item in
+                    Button(item.title) { app.linkScreen = item }
+                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                }
+            }
         }
 
         MenuBarExtra {

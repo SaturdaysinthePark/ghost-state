@@ -7,6 +7,7 @@ import SwiftUI
 struct DiscoverView: View {
     @Environment(AppModel.self) private var app
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
     @State private var sort: HubSort = .downloads
     @State private var results: [HubModel] = []
     /// Repositories in other formats, shown apart (Ghost State cannot run them) so a search never just comes up empty.
@@ -125,8 +126,10 @@ struct DiscoverView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search, or paste a Hugging Face link", text: $query)
+                .focused($searchFocused)
                 .textFieldStyle(.plain)
                 .onSubmit { Task { await search() } }
+                .background(Button("") { searchFocused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true))
             if searching { ProgressView().controlSize(.small) }
             if !query.isEmpty {
                 Button { query = ""; results = []; others = [] } label: { Image(systemName: "xmark.circle.fill") }
