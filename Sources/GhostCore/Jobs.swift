@@ -122,6 +122,11 @@ public actor JobManager {
 
     public func get(_ id: String) -> JobRecord? { records[id] }
 
+    /// The job running in `group`, if one is.
+    public func running(group: String) -> JobRecord? {
+        records.values.first { $0.group == group && $0.status == .running }
+    }
+
     /// Returns once no job in `group` is running.
     public func waitForGroup(_ group: String) async {
         while let running = records.values.first(where: { $0.group == group && $0.status == .running }) {

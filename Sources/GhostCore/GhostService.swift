@@ -929,6 +929,11 @@ public actor GhostService {
                     } catch let e as EngineError { throw StartFailure(underlying: e, engineID: engineID, modelID: model.id) }
                 }
             case "stop":
+                // Stop while it starts: cancel the start (it ends the engine), rather than refuse.
+                if await engines.isStarting(engineID), let starting = await jobs.running(group: "engine-control"), starting.kind == "start" {
+                    await jobs.cancel(starting.id)
+                    return .json(starting, status: 202)
+                }
                 job = try await jobs.submit(kind: "stop", label: "Stop \(adapter.displayName)", group: "engine-control") {
                     try JSONValue.from(try await engines.stop(engineID: engineID), ok: true)
                 }

@@ -83,6 +83,34 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(LaunchDefaults.choose(for: m, config: GhostConfig(), benchmarks: []).contextTokens, 4096)
     }),
 
+    ("api: a start can be cancelled, by Stop or by cancelling its job (LIFE-03)", {
+        // An engine that takes ten minutes to load (a 60 GB model started by mistake).
+        let slow = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), startupTimeout: 900, fakeArguments: ["--ready-after", "600"])
+        let h = try await ServiceHarness.make(adapters: [slow])
+        defer { h.server.stop() }
+        guard let model = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        for how in ["stop", "cancel"] {
+            let start = try await h.client.start(engineID: "fa", modelID: model.id)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            let began = Date()
+            if how == "stop" {
+                // The app's Stop while it starts: accepted, not "another start or stop is in progress".
+                do { _ = try await h.client.stop(engineID: "fa") }
+                catch { expect(false, "Stop during a start was refused: \(error.localizedDescription)") }
+            } else {
+                try await h.client.cancel(jobID: start.id)
+            }
+            let ended = try await h.client.job(start.id, wait: true)
+            let took = Date().timeIntervalSince(began)
+            expect(took < 10, "\(how): the start ended \(Int(took)) s later")
+            expectEqual(ended.status, .failed)
+            expect(ended.error?.contains("cancelled") == true, "\(how): \(ended.error ?? "no error")")
+            let state = try await h.client.state().engines.first { $0.id == "fa" }
+            expectEqual(state?.status, .stopped)
+            expect(Processes.pids(matching: "FakeEngine.*--ready-after 600").isEmpty, "\(how): engine process left running")
+        }
+    }),
+
     ("cli: the helper is found beside the tool's real file, never in the current folder (CLI-02)", {
         // An install puts a symlink to the app's ghoststate on PATH; argv[0] is then just "ghoststate".
         let app = tempDir(), bin = tempDir(), work = tempDir()

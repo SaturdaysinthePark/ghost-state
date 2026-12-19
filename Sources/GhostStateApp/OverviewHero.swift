@@ -92,7 +92,13 @@ struct StartingCard: View {
             HStack(alignment: .center, spacing: 22) {
                 GhostOrb(mode: .loading(p), size: 110)
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Starting \(engine.run?.modelName ?? "a model") on \(engine.name)").font(.title3.weight(.semibold))
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Starting \(engine.run?.modelName ?? "a model") on \(engine.name)").font(.title3.weight(.semibold))
+                        Spacer()
+                        // A big model started by mistake: stop it before it fills memory.
+                        Button("Cancel") { app.stop(engine.id) }
+                            .help("Stops \(engine.name) and frees what it has loaded so far")
+                    }
                     StagedLoader(stages: [
                         .init(title: "Preparing the engine", done: elapsed > 1),
                         .init(title: "Loading the weights into memory", done: p > 0.7),

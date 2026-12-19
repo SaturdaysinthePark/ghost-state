@@ -158,6 +158,9 @@ public actor EngineManager {
 
     public func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
 
+    /// Whether `id` is starting a model right now.
+    public func isStarting(_ id: String) -> Bool { transitions[id] == .starting }
+
     public func states() async -> [EngineState] {
         var out: [EngineState] = []
         for a in adapters {
@@ -251,6 +254,11 @@ public actor EngineManager {
 
         let deadline = Date().addingTimeInterval(a.startupTimeout)
         while true {
+            // Stopped or cancelled while loading (a big model started by mistake): end the engine now.
+            if Task.isCancelled {
+                _ = await supervisor.stop(key: key, grace: 3)
+                throw EngineError.startCancelled(engine: a.displayName)
+            }
             if let code = await supervisor.exitCode(key) {
                 let log = await supervisor.logTail(key, lines: 25)
                 _ = await supervisor.stop(key: key, grace: 1)

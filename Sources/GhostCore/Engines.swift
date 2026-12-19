@@ -208,10 +208,13 @@ public enum EngineError: Error, LocalizedError, Sendable {
     case startupTimedOut(engine: String, seconds: Int, log: String)
     case notRunning(String)
     case requestFailed(String)
+    /// The start was stopped or cancelled while the engine loaded the model.
+    case startCancelled(engine: String)
 
     public var errorDescription: String? {
         switch self {
         case .notInstalled(let e): return "\(e) is not installed."
+        case .startCancelled(let e): return "Start cancelled: \(e) was stopped while it was loading the model."
         case .incompatible(let why): return why
         case .unknownEngine(let e): return "Unknown engine “\(e)”."
         case .unknownModel(let m): return "Unknown model “\(m)”. Refresh the model list and try again."
