@@ -612,7 +612,7 @@ public actor GhostService {
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
-                                                                    library: req.query["format"] == "mlx" ? "mlx" : "gguf",
+                                                                    library: ["mlx", "muse"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
                                                                     task: req.query["task"].flatMap { ["text-to-speech", "automatic-speech-recognition"].contains($0) ? $0 : nil },
                                                                     base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }

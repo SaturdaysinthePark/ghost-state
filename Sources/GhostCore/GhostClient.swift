@@ -110,9 +110,9 @@ public struct GhostClient: Sendable {
     private struct HubModels: Decodable { var models: [HubModel] }
     private struct HubChoices: Decodable { var variants: [HubChoice] }
     /// Searches GGUF repositories; an empty query lists them all in `sort` order.
-    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, task: String? = nil) async throws -> [HubModel] {
+    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, task: String? = nil) async throws -> [HubModel] {
         let q = (query.isEmpty ? "*" : query).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
-        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : "")\(task.map { "&task=" + $0 } ?? "")",
+        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : muse ? "&format=muse" : "")\(task.map { "&task=" + $0 } ?? "")",
                               timeout: 30, as: HubModels.self).models
     }
     private struct HubFiles: Decodable { var files: [HubFile] }

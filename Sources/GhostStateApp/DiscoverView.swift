@@ -228,6 +228,7 @@ struct DiscoverView: View {
                 section("Apps", ArraySlice(appModels))
                 section("Trending now", all.prefix(8))
                 if format == "both" { section("Made for Mac (MLX)", all.filter { $0.model.runnable == .mlx }.prefix(6)) }
+                if format == "both" { section("Meta's Muse (Muse Inference)", all.filter { $0.model.runnable == .muse }.prefix(4)) }
                 if format != "gguf" { section("Speech and voice (MLX Audio)", audio.prefix(8)) }
                 section("For coding", all.filter { $0.model.facts.capabilities.contains(.coding) }.prefix(6))
                 section("Understands images", all.filter { $0.model.facts.capabilities.contains(.vision) }.prefix(6))
@@ -289,9 +290,11 @@ struct DiscoverView: View {
         let s = q.isEmpty && sort == .downloads ? .trending : sort
         async let gguf = format == "mlx" ? [] : app.hubSearch(q, sort: s, limit: limit)
         async let mlx = format == "gguf" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
+        async let muse = format == "both" ? app.hubSearch(q, sort: s, limit: 4, muse: true) : []
         let a = await gguf, b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
+        let m = (await muse).filter { $0.runnable == .muse }                 // Meta's Muse models, for Muse Inference
         let ids = Set(a.map(\.id))
-        let merged = a + b.filter { !ids.contains($0.id) }
+        let merged = a + b.filter { !ids.contains($0.id) } + m.filter { !ids.contains($0.id) }
         switch s {
         case .downloads: return merged.sorted { ($0.downloads ?? 0) > ($1.downloads ?? 0) }
         case .likes: return merged.sorted { ($0.likes ?? 0) > ($1.likes ?? 0) }
@@ -430,6 +433,9 @@ struct ResultRow: View {
                     Text("MLX").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
                         .help("Apple's own format: usually fastest on Apple silicon. Runs on the MLX engine.")
                     if f.likelyFits(memoryBytes: memoryBytes) == false { Text("Too big").foregroundStyle(Spectral.danger) }
+                } else if model.runnable == .muse {
+                    Text("Muse").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
+                        .help("Meta's own format for Muse models. Runs on the Muse Inference engine.")
                 } else if model.runnable != .gguf {
                     Text("Can't run here").foregroundStyle(Spectral.inkTertiary)
                 } else if f.likelyFits(memoryBytes: memoryBytes) == false {
@@ -500,8 +506,10 @@ struct ModelCard: View {
                 }
                 let isAudio = ["text-to-speech", "automatic-speech-recognition"].contains(model.pipelineTag ?? "")
                     || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
-                let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio") : (id: "mlx", name: "MLX", tool: "Apple's mlx-lm")
-                if model.runnable == .mlx, app.engines.first(where: { $0.id == engine.id })?.installed != true {
+                let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio")
+                    : model.runnable == .muse ? (id: "muse", name: "Muse Inference", tool: "Meta's muse-inference")
+                    : (id: "mlx", name: "MLX", tool: "Apple's mlx-lm")
+                if model.runnable == .mlx || model.runnable == .muse, app.engines.first(where: { $0.id == engine.id })?.installed != true {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Image(systemName: "info.circle").foregroundStyle(Spectral.cobalt)
                         VStack(alignment: .leading, spacing: 4) {
@@ -562,7 +570,7 @@ struct ModelCard: View {
                 Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
                 Text(why).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 Text(HubModel.whatRuns).font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            case .gguf:
+            case .gguf, .muse:
                 EmptyView()
             }
             if !copies.isEmpty {

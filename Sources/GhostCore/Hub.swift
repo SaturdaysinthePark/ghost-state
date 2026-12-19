@@ -24,6 +24,8 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case gguf
         /// An MLX language model: runs on the MLX engine, but Ghost State downloads only GGUF so far.
         case mlx
+        /// A Muse model in ExecuTorch format: runs on Meta's Muse Inference engine (the Mac variants only).
+        case muse
         /// Nothing here runs it; the reason in plain words.
         case no(String)
     }
@@ -31,6 +33,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var runnable: Runnable {
         let t = Set((tags ?? []).map { $0.lowercased() })
         if t.contains("gguf") || libraryName == "gguf" { return .gguf }
+        if t.contains("executorch") && t.contains("muse-inference") { return .muse }
         let task = pipelineTag ?? ""
         let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
         // MLX only when the repository is for MLX itself: other tools also tag their files "mlx"
@@ -211,7 +214,7 @@ public enum Hub {
                               library: String = "gguf", task: String? = nil, base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
-        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : "gguf"), at: 0) }
+        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : library == "muse" ? "muse-inference" : "gguf"), at: 0) }
         // MLX's tag also covers image, speech and other models: keep to ones that write text.
         // `task` picks another kind (text-to-speech, automatic-speech-recognition).
         if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
@@ -250,6 +253,7 @@ public enum Hub {
     /// repository's vision projector when there is one. Smallest first.
     public static func variants(from files: [HubFile], repo: String? = nil) -> [HubVariant] {
         let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
+        if ggufs.isEmpty, files.contains(where: { $0.path.hasSuffix(".pte") }) { return museVariants(from: files) }
         // An MLX model is a folder: config, tokenizer and safetensors weights, downloaded together.
         if ggufs.isEmpty, files.contains(where: { $0.path == "config.json" }), files.contains(where: { $0.path.hasSuffix(".safetensors") }) {
             let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "MLX"
@@ -339,6 +343,22 @@ public enum Hub {
     /// Where a repository's files are kept: ~/.ghoststate/models/OWNER/REPO/.
     public static func destination(repo: String, root: String = GhostPaths.modelsDirectory) -> String {
         root + "/" + repo.split(separator: "/").map(String.init).joined(separator: "/")
+    }
+
+    /// A Muse ExecuTorch repository has one folder per variant ("metal-int4-text-vision/model.pte" and friends). Only
+    /// the Metal ones run on a Mac; each is a download of its own folder, which keeps its place inside the model's
+    /// folder (Muse Inference is pointed at that folder). The vision variant carries the image part inside the model.
+    static func museVariants(from files: [HubFile]) -> [HubVariant] {
+        let folders = Set(files.filter { $0.path.hasSuffix(".pte") }.compactMap { f -> String? in
+            let parts = f.path.split(separator: "/")
+            return parts.count == 2 && parts[0].hasPrefix("metal-") ? String(parts[0]) : nil
+        })
+        return folders.sorted().map { folder in
+            let mine = files.filter { $0.path.hasPrefix(folder + "/") }.sorted { $0.path < $1.path }
+            let vision = folder.localizedCaseInsensitiveContains("vision")
+            let bits = folder.contains("int4") ? "INT4" : folder.replacingOccurrences(of: "metal-", with: "").uppercased()
+            return HubVariant(name: folder, quant: bits + (vision ? " · reads images" : " · text only"), files: mine, format: "muse")
+        }
     }
 
     /// Where a repository file goes inside the model's folder. GGUF files go flat (a quantization's

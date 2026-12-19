@@ -237,6 +237,34 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(a.install?.command ?? [], ["uv", "tool", "install", "muse-inference"])
         expect(EngineManager.standardAdapters().contains { $0.id == "muse" }, "registered")
     }),
+    ("muse models: Discover recognises the repo, offers only the Mac variants, and the library finds them downloaded", {
+        var repo = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", pipelineTag: "image-text-to-text")
+        repo.tags = ["executorch", "muse-inference", "image-text-to-text"]
+        expect(repo.runnable == .muse, "tagged executorch + muse-inference")
+        var plain = HubModel(id: "x/Other-ExecuTorch", pipelineTag: "image-text-to-text"); plain.tags = ["executorch"]
+        expect(plain.runnable != .muse, "executorch alone is not Muse")
+        func f(_ p: String, _ n: Int64 = 100) -> HubFile { HubFile(path: p, size: n) }
+        let files = [f("README.md"), f("tokenizer.json"), f("cuda-int4-text/model.pte"), f("native-int4/model.ptn"),
+                     f("metal-int4-text/model.pte", 9_000), f("metal-int4-text/provenance/provenance.json"),
+                     f("metal-int4-text-vision/model.pte", 18_000), f("metal-int4-text-vision/pos_embed.bin", 10)]
+        let variants = Hub.variants(from: files, repo: repo.id)
+        expectEqual(variants.map(\.name), ["metal-int4-text", "metal-int4-text-vision"])
+        expectEqual(variants.last?.files.map(\.path), ["metal-int4-text-vision/model.pte", "metal-int4-text-vision/pos_embed.bin"])
+        expectEqual(variants.last?.totalBytes, 18_010)
+        expect(variants.last?.label.contains("reads images") == true && variants.first?.label.contains("text only") == true, "labels")
+        expectEqual(Hub.localPath("metal-int4-text-vision/model.pte"), "metal-int4-text-vision/model.pte")   // keeps its folder
+
+        let root = tempDir()
+        let folder = root + "/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch"
+        try FileManager.default.createDirectory(atPath: folder + "/metal-int4-text-vision", withIntermediateDirectories: true)
+        try Data(count: 4096).write(to: URL(fileURLWithPath: folder + "/metal-int4-text-vision/model.pte"))
+        let found = Registry.scan(ScanRoots(ghostStateModels: root))
+        let muse = found.first { $0.name == "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch" }
+        expectEqual(muse?.path, folder)
+        expectEqual(muse?.kind, .text)
+        expectEqual(muse?.format, .other)
+        expectEqual(muse.map { MuseInferenceAdapter().compatibility(with: $0).isCompatible }, true)
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))

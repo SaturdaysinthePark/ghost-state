@@ -233,6 +233,19 @@ public enum Registry {
             }
         }
 
+        // a3) Muse Inference models: a folder per variant, each holding a .pte file (Discover downloads them to
+        //     <root>/<owner>/<repo>/<variant>/). The model is the folder that holds the variants.
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            let models = Set(Files.walkFiles(dir).filter { $0.hasSuffix(".pte") }
+                .map { (($0 as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent })
+            for folder in models.sorted() where folder.hasPrefix(dir + "/") {
+                let rel = String(folder.dropFirst(dir.count + 1))
+                let size = Files.walkFiles(folder).reduce(Int64(0)) { $0 + Files.size(atPath: $1) }
+                accept(path: folder, name: rel, format: .other, quant: Quant.guess(rel),
+                       source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "", kind: .local, size: size, forcedKind: .text)
+            }
+        }
+
         // b) LM Studio: <root>/<publisher>/<repo>/<file>.gguf
         if let lms = roots.lmStudioModels, Files.isDirectory(atPath: lms) {
             for publisher in Files.sortedEntries(lms) {
@@ -277,7 +290,8 @@ public enum Registry {
                     quant = files.lazy.map { Quant.guess(($0 as NSString).lastPathComponent) }.first { !$0.isEmpty } ?? ""
                 }
                 accept(path: newest, name: "\(owner)/\(repo)", format: format, quant: quant,
-                       source: "https://huggingface.co/\(owner)/\(repo)", kind: .huggingface)
+                       source: "https://huggingface.co/\(owner)/\(repo)", kind: .huggingface,
+                       forcedKind: files.contains { $0.hasSuffix(".pte") } ? .text : nil)
             }
         }
 
