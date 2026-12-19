@@ -1,6 +1,14 @@
 import CryptoKit
 import Foundation
 
+/// The kinds of Hugging Face download Ghost State can run. Each engine says which it runs
+/// (`EngineAdapter.hubFormats`); Discover's "Runs on" column and filter come from that, so a new
+/// engine appears there without Discover being changed.
+public enum HubFormat: String, Codable, Sendable, CaseIterable {
+    case gguf, mlx, muse
+    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse" } }
+}
+
 /// A model repository on Hugging Face, as search returns it.
 public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var id: String
@@ -50,6 +58,21 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         let lib = libraryName.map { " for the \($0) library" } ?? ""
         if task.isEmpty { return .no("This repository has no GGUF or MLX model\(lib).") }
         return .no("This is \(what)\(lib).")
+    }
+
+    /// The kind of download this repository is, when Ghost State has an engine for it.
+    public var hubFormat: HubFormat? {
+        switch runnable {
+        case .gguf: return .gguf
+        case .mlx: return .mlx
+        case .muse: return .muse
+        case .no: return nil
+        }
+    }
+
+    /// Read-aloud and transcription repositories (run by the speech engine, not the language-model ones).
+    public var isAudio: Bool {
+        ["text-to-speech", "automatic-speech-recognition"].contains(pipelineTag ?? "") || AudioKinds.isVoice(id) || AudioKinds.isSpeech(id)
     }
 
     /// What Ghost State runs, shown under any "can't run" reason.

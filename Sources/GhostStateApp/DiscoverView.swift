@@ -23,6 +23,10 @@ struct DiscoverView: View {
     @State private var size: SizeFilter = .any
     @State private var capabilities: Set<HubFacts.Capability> = []
     @State private var publisher = ""
+    /// Show results as a sortable table (with "Runs on", likes, dates…) instead of the compact list.
+    @AppStorage("discoverTable") private var asTable = false
+    /// "" any engine, "installed" one that is installed, or an engine's id.
+    @State private var engine = ""
 
     enum SizeFilter: String, CaseIterable, Identifiable {
         case any = "Any size", small = "Under 8B", medium = "8–20B", large = "20–40B", huge = "Over 40B"
@@ -48,6 +52,12 @@ struct DiscoverView: View {
         if !size.contains(f.billions) { return false }
         if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
         if !publisher.isEmpty, f.publisher != publisher { return false }
+        if !engine.isEmpty {
+            let runs = app.adapters.contains { a in
+                a.runsHubRepo(m) && (engine == "installed" ? app.engines.first { $0.id == a.id }?.installed == true : a.id == engine)
+            }
+            if !runs { return false }
+        }
         return true
     }
 
@@ -89,10 +99,15 @@ struct DiscoverView: View {
                 searchBar
                 filters
                 Divider().opacity(0.5)
-                resultsList
+                if asTable {
+                    DiscoverTable(models: shown, selection: $selected, memoryBytes: memoryBytes)
+                        .overlay { if shown.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
+                } else {
+                    resultsList
+                }
                 DownloadQueue()
             }
-            .frame(width: 400)
+            .frame(minWidth: asTable ? 560 : 400, idealWidth: asTable ? 760 : 400, maxWidth: asTable ? .infinity : 400)
             Divider()
             Group {
                 if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
@@ -102,7 +117,7 @@ struct DiscoverView: View {
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: asTable ? 380 : nil, idealWidth: asTable ? 420 : nil, maxWidth: asTable ? 460 : .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
@@ -150,6 +165,8 @@ struct DiscoverView: View {
                 MenuButton(title: "Filters", systemImage: "line.3.horizontal.decrease", badge: activeFilters.count) { filterMenu }
                     .help("Format, size, what it does, publisher, and whether it fits this Mac")
                 Spacer(minLength: 0)
+                SegmentChips(options: [(false, "List"), (true, "Table")], selection: $asTable)
+                    .help("Table sorts by any column and shows which engines run each model")
                 if activeFilters.count > 1 {
                     Button("Clear") { clearFilters() }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
                 }
@@ -183,7 +200,8 @@ struct DiscoverView: View {
     private var activeFilters: [ActiveFilter] {
         var a: [ActiveFilter] = []
         if fitsOnly { a.append(ActiveFilter(title: "Fits my Mac") { fitsOnly = false }) }
-        if format != "both" { a.append(ActiveFilter(title: format == "gguf" ? "GGUF only" : "MLX only") { format = "both" }) }
+        if format != "both" { a.append(ActiveFilter(title: format == "gguf" ? "GGUF only" : format == "muse" ? "Muse only" : "MLX only") { format = "both" }) }
+        if !engine.isEmpty { a.append(ActiveFilter(title: "Runs on " + engineTitle) { engine = "" }) }
         if size != .any { a.append(ActiveFilter(title: size.rawValue) { size = .any }) }
         for c in [HubFacts.Capability.coding, .vision, .reasoning] where capabilities.contains(c) {
             a.append(ActiveFilter(title: c.title) { capabilities.remove(c) })
@@ -192,7 +210,14 @@ struct DiscoverView: View {
         return a
     }
 
-    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; capabilities = []; publisher = "" }
+    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; capabilities = []; publisher = ""; engine = "" }
+
+    private var engineTitle: String {
+        engine == "installed" ? "an installed engine" : app.adapters.first { $0.id == engine }?.displayName ?? engine
+    }
+
+    /// Engines that run downloads from Hugging Face, for the "Runs on" filter.
+    private var downloadEngines: [any EngineAdapter] { app.adapters.filter { !$0.hubFormats.isEmpty } }
 
     private var filterMenu: [MenuEntry] {
         var m: [MenuEntry] = [
@@ -202,6 +227,12 @@ struct DiscoverView: View {
             .item("GGUF and MLX", checked: format == "both") { format = "both" },
             .item("GGUF only", checked: format == "gguf") { format = "gguf" },
             .item("MLX only", checked: format == "mlx") { format = "mlx" },
+            .item("Muse only", checked: format == "muse") { format = "muse" },
+            .divider,
+            .submenu(engine.isEmpty ? "Runs on" : "Runs on: " + engineTitle,
+                     [.item("Any engine", checked: engine.isEmpty) { engine = "" },
+                      .item("An engine I have installed", checked: engine == "installed") { engine = "installed" }, .divider]
+                     + downloadEngines.map { a in .item(a.displayName, checked: engine == a.id) { engine = a.id } }),
             .divider,
             .header("Size"),
         ]
@@ -288,9 +319,9 @@ struct DiscoverView: View {
     /// GGUF and/or MLX results for the same query, together, most downloaded (or by the chosen sort) first.
     private func both(_ q: String, limit: Int) async -> [HubModel] {
         let s = q.isEmpty && sort == .downloads ? .trending : sort
-        async let gguf = format == "mlx" ? [] : app.hubSearch(q, sort: s, limit: limit)
-        async let mlx = format == "gguf" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
-        async let muse = format == "both" ? app.hubSearch(q, sort: s, limit: 4, muse: true) : []
+        async let gguf = format == "mlx" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: limit)
+        async let mlx = format == "gguf" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
+        async let muse = format == "both" || format == "muse" ? app.hubSearch(q, sort: s, limit: format == "muse" ? limit : 4, muse: true) : []
         let a = await gguf, b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
         let m = (await muse).filter { $0.runnable == .muse }                 // Meta's Muse models, for Muse Inference
         let ids = Set(a.map(\.id))

@@ -153,6 +153,10 @@ public protocol EngineAdapter: Sendable {
     /// True when one running server answers for any of its models, named in each request (mlx-audio),
     /// so asking for another of its models does not restart it.
     var servesAnyModel: Bool { get }
+    /// The kinds of Hugging Face download this engine runs once downloaded (none for engines that keep their own models).
+    var hubFormats: Set<HubFormat> { get }
+    /// Whether this engine runs the repository Discover is showing.
+    func runsHubRepo(_ m: HubModel) -> Bool
 }
 
 public extension EngineAdapter {
@@ -164,6 +168,8 @@ public extension EngineAdapter {
     func liveCounters(port: Int) async -> LiveCounters? { nil }
     var runsAlongside: Bool { false }
     var servesAnyModel: Bool { false }
+    var hubFormats: Set<HubFormat> { [] }
+    func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat.map { hubFormats.contains($0) && !m.isAudio } ?? false }
 }
 
 /// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),
@@ -324,6 +330,7 @@ public struct LlamaCppAdapter: EngineAdapter {
     public let defaultPort = 8091
     public let startupTimeout: Double = 300
     public let healthPath = "/health"
+    public var hubFormats: Set<HubFormat> { [.gguf] }
     public let install: InstallRecipe? = InstallRecipe(method: .homebrew, package: "llama.cpp", url: "https://github.com/ggml-org/llama.cpp")
     public init() {}
 
@@ -415,6 +422,7 @@ public struct LlamaCppAdapter: EngineAdapter {
 public struct SplashAdapter: EngineAdapter {
     public let id = "splash"
     public let displayName = "Splash"
+    public var hubFormats: Set<HubFormat> { [.gguf, .mlx] }
     public let defaultPort = 8000
     public let startupTimeout: Double = 420
     public let healthPath = "/health"

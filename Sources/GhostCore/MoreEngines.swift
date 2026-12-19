@@ -50,6 +50,7 @@ public enum Exec {
 public struct MLXAdapter: EngineAdapter {
     public let id = "mlx"
     public let displayName = "MLX"
+    public var hubFormats: Set<HubFormat> { [.mlx] }
     public let defaultPort = 8092
     public let startupTimeout: Double = 300
     public let healthPath = "/v1/models"
@@ -88,6 +89,7 @@ public struct MLXAdapter: EngineAdapter {
 public struct MuseInferenceAdapter: EngineAdapter {
     public let id = "muse"
     public let displayName = "Muse Inference"
+    public var hubFormats: Set<HubFormat> { [.muse] }
     public let defaultPort = 8095
     public let startupTimeout: Double = 600
     public let healthPath = "/health"
@@ -357,6 +359,8 @@ public struct LMStudioAdapter: ServiceEngineAdapter {
 /// them. Audio models are small, so it runs alongside the language model in memory.
 public struct MLXAudioAdapter: EngineAdapter {
     public let id = "mlx-audio"
+    public var hubFormats: Set<HubFormat> { [.mlx] }
+    public func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat == .mlx && m.isAudio }
     public let displayName = "MLX Audio"
     public let defaultPort = 8094
     public let startupTimeout: Double = 120

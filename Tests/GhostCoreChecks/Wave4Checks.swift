@@ -297,6 +297,19 @@ func makeLinkChecks() -> [Check] { [
         expectEqual(muse?.format, .other)
         expectEqual(muse.map { MuseInferenceAdapter().compatibility(with: $0).isCompatible }, true)
     }),
+    ("discover: each engine declares what it runs, and 'Runs on' comes from that", {
+        func runs(_ m: HubModel) -> Set<String> { Set(EngineManager.standardAdapters().filter { $0.runsHubRepo(m) }.map(\.id)) }
+        var gguf = HubModel(id: "o/Tiny-GGUF", pipelineTag: "text-generation"); gguf.tags = ["gguf"]
+        var mlx = HubModel(id: "mlx-community/Tiny-4bit", pipelineTag: "text-generation"); mlx.libraryName = "mlx"
+        var voice = HubModel(id: "mlx-community/Kokoro-82M-bf16", pipelineTag: "text-to-speech"); voice.libraryName = "mlx"
+        var muse = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", pipelineTag: "image-text-to-text"); muse.tags = ["executorch", "muse-inference"]
+        let nothing = HubModel(id: "o/Diffusion", pipelineTag: "text-to-image")
+        expectEqual(runs(gguf), ["llamacpp", "splash"])
+        expectEqual(runs(mlx), ["mlx", "splash"])
+        expectEqual(runs(voice), ["mlx-audio"])
+        expectEqual(runs(muse), ["muse"])
+        expectEqual(runs(nothing), [])
+    }),
     ("links: ghoststate:// navigates and asks, and rejects anything else", {
         expectEqual(GhostLink(URL(string: "ghoststate://discover?repo=unsloth/Qwen3-0.6B-GGUF")!), .discover(query: nil, repo: "unsloth/Qwen3-0.6B-GGUF"))
         expectEqual(GhostLink(URL(string: "ghoststate://discover?q=qwen3%20coder")!), .discover(query: "qwen3 coder", repo: nil))
