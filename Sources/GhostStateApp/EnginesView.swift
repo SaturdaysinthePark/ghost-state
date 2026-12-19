@@ -53,7 +53,12 @@ struct EngineDetail: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(engine.name).font(.title2.weight(.semibold))
-                StatusPill(text: engine.status.label, color: engine.status.color)
+                // Same as the list: an engine that is not installed is not "Stopped" (ENGUI-01).
+                if engine.installed {
+                    StatusPill(text: engine.status.label, color: engine.status.color)
+                } else {
+                    StatusPill(text: "Not installed", color: Color.secondary)
+                }
                 Spacer()
                 if engine.run != nil {
                     if engine.api == .openAI {
@@ -78,6 +83,7 @@ struct EngineDetail: View {
             HStack {
                 Text("Output").font(.headline)
                 Spacer()
+                if !log.isEmpty { CopyButton(text: log).help("Copy the output") }
                 Toggle("Follow", isOn: $follow).toggleStyle(.switch).controlSize(.small).accessibilityLabel("Follow the output")
             }
             ScrollViewReader { proxy in
@@ -90,7 +96,8 @@ struct EngineDetail: View {
                         .padding(10)
                     Color.clear.frame(height: 1).id("end")
                 }
-                .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+                // The theme's inset surface: a fixed black wash turned into a mid-grey block in light mode (ENGUI-01).
+                .background(Spectral.inset, in: RoundedRectangle(cornerRadius: 10))
                 .onChange(of: log) { if follow { proxy.scrollTo("end", anchor: .bottom) } }
             }
         }
