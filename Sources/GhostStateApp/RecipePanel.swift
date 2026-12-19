@@ -72,7 +72,7 @@ struct RecipePanel: View {
                         }
                     } else {
                         action("Start", n: 3) { if let m = model(checkpoint) { app.requestStart(m, on: recipe.engineID) } }
-                            .disabled(!installed || !downloaded || app.isBusy)
+                            .disabled(!installed || !downloaded || app.isEngineBusy)
                     }
                 }
             }

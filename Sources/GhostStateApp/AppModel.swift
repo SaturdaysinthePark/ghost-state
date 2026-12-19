@@ -229,6 +229,22 @@ final class AppModel {
     /// True while a model is starting or stopping: the only jobs that conflict with starting another.
     /// A download, install or benchmark running in the background does not.
     var isEngineBusy: Bool { runningJobs.contains { ["start", "stop", "idle-stop"].contains($0.kind) } }
+    /// Why Start is unavailable right now, said under a disabled Start button (UIB-02).
+    var engineBusyNote: String? {
+        guard let job = runningJobs.first(where: { ["start", "stop", "idle-stop"].contains($0.kind) }) else { return nil }
+        switch job.kind {
+        case "start":
+            // "Start Qwen3 on llama.cpp" / "Start Qwen3 for an API request" → "Qwen3"
+            var name = job.label.hasPrefix("Start ") ? String(job.label.dropFirst(6)) : job.label
+            for tail in [" for an API request", " on "] { if let r = name.range(of: tail) { name = String(name[..<r.lowerBound]) } }
+            return "Waiting for \(name) to finish starting."
+        default:
+            return "Waiting for the running model to stop."
+        }
+    }
+    /// True while an engine is changing: started, stopped, installed, updated or benchmarked.
+    /// Downloads and joins never block these.
+    var isEngineWorkBusy: Bool { runningJobs.contains { ["start", "stop", "idle-stop", "install", "update", "benchmark"].contains($0.kind) } }
     func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }
     func isRunning(_ model: ModelRecord) -> Bool { engines.contains { $0.run?.modelID == model.id } }
     /// The engine a model starts on unless one is picked (the same rule the router uses).

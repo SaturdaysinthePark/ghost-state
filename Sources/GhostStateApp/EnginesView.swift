@@ -58,7 +58,7 @@ struct EngineDetail: View {
                 if engine.run != nil {
                     if engine.api == .openAI {
                         IconAction("Benchmark \(engine.run?.modelName ?? engine.name)", systemImage: "speedometer", tint: Spectral.cyan) { app.benchmark(engine.id) }
-                            .disabled(engine.status != .running || app.isBusy)
+                            .disabled(engine.status != .running || app.isEngineWorkBusy)
                     }
                     IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger) { app.stop(engine.id) }
                 }
@@ -205,7 +205,7 @@ struct VersionRow: View {
             if updating {
                 ProgressView().controlSize(.small); Text("Updating…").font(.callout).foregroundStyle(Spectral.inkSecondary)
             } else if v?.updateAvailable == true {
-                Button("Update…") { confirm = true }.buttonStyle(.borderedProminent).disabled(engine.run != nil || app.isBusy)
+                Button("Update…") { confirm = true }.buttonStyle(.borderedProminent).disabled(engine.run != nil || app.isEngineWorkBusy)
             }
             if v?.method != "self" {
                 Button { Task { await app.refreshVersions(force: true) } } label: { Image(systemName: "arrow.clockwise") }

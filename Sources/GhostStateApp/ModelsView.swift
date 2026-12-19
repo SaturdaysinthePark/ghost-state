@@ -467,6 +467,9 @@ struct ModelInspector: View {
                     Label("Start", systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.isEngineBusy)
+                if let note = app.engineBusyNote {
+                    Text(note).font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
             }
         }
         .spectralCard(padding: 14, radius: Spectral.Radius.inner)
@@ -538,6 +541,9 @@ struct ModelInspector: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(app.isEngineBusy || engineID.isEmpty)
+                if let note = app.engineBusyNote {
+                    Text(note).font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
                 if let other = app.runningEngine, other.run?.modelID != model.id {
                     Text("Stops \(other.run?.modelName ?? other.name) first.").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }

@@ -457,7 +457,7 @@ struct EngineFixRow: View {
                             startedWithoutVision = true
                             app.start(model, on: engine.id, options: LaunchOptions(vision: false))
                         }
-                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(app.isBusy || engine.run != nil)
+                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(app.isEngineBusy || engine.run != nil)
                     }
                 }
                 if updating {
@@ -465,7 +465,7 @@ struct EngineFixRow: View {
                     Text("Updating \(engine.name)…").foregroundStyle(Spectral.inkSecondary)
                 } else if v?.updateAvailable == true {
                     Button("Update \(engine.name) to \(v?.latest ?? "the latest")…") { confirm = true }
-                        .buttonStyle(.bordered).controlSize(.small).disabled(engine.run != nil || app.isBusy)
+                        .buttonStyle(.bordered).controlSize(.small).disabled(engine.run != nil || app.isEngineWorkBusy)
                 } else if !updated && !(checked && v?.installed != nil) {
                     Button(app.checkingVersions ? "Checking…" : "Check for a \(engine.name) update") {
                         Task { await app.refreshVersions(force: true); checked = true }
