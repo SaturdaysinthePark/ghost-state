@@ -409,17 +409,19 @@ struct ModelInspector: View {
     private var file: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("File")
+            // The whole path, wrapped: cut in the middle it hid the part that tells copies apart (UI-07).
+            Text(model.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                .font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
+                .lineLimit(4).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled).help(model.path)
             HStack(spacing: 8) {
-                Text(model.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                    .font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(model.path)
-                Spacer(minLength: 4)
-                Button { app.reveal(model.path) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).help("Show in Finder")
+                Button { app.reveal(model.path) } label: { Label("Show in Finder", systemImage: "folder") }
                 CopyButton(text: model.path)
                 if model.source.hasPrefix("https://"), let url = URL(string: model.source) {
-                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }.help("Open the model's page")
+                    Link(destination: url) { Label("Model page", systemImage: "arrow.up.right.square") }
                 }
             }
+            .controlSize(.small)
             if app.isRunning(model) {
                 Text("Stop the model to move it to the Trash.").font(.caption).foregroundStyle(Spectral.inkTertiary)
             } else {

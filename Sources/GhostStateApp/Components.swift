@@ -182,6 +182,7 @@ struct CopyButton: View {
             Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .frame(minWidth: 24, minHeight: 24).contentShape(Rectangle())   // a target you can hit, not the 15 pt glyph (UI-07)
         }
         .buttonStyle(.borderless)
         .help("Copy")
