@@ -139,16 +139,25 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
     public var files: [HubFile]
     /// "mlx" for an MLX model folder (the whole repository is one download); nil for GGUF.
     public var format: String?
+    /// For a copy whose file names are also elsewhere in the repository: the folder it downloads
+    /// into, inside the model's folder, so it never lands on the other copy. Nil: the model's folder.
+    public var folder: String?
     /// How the choice reads in Discover: its quantization, plus the folder when the same file name
     /// is also elsewhere in the repository ("Q4_K_M · recompute-20261205").
     public var label: String {
         let base = quant.isEmpty ? (name as NSString).lastPathComponent : quant
-        guard let folder = name.split(separator: "/").first, name.contains("/") else { return base }
-        return base + " · " + folder
+        guard let top = folder?.split(separator: "/").first else { return base }
+        return base + " · " + top
     }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
-    public init(name: String, quant: String, files: [HubFile], format: String? = nil) {
-        self.name = name; self.quant = quant; self.files = files; self.format = format
+    /// Where this choice's files go: the model's folder, or the copy's own folder inside it.
+    public func directory(in modelFolder: String) -> String {
+        guard let folder else { return modelFolder }
+        let parts = folder.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        return parts.isEmpty ? modelFolder : modelFolder + "/" + parts.joined(separator: "/")
+    }
+    public init(name: String, quant: String, files: [HubFile], format: String? = nil, folder: String? = nil) {
+        self.name = name; self.quant = quant; self.files = files; self.format = format; self.folder = folder
     }
 }
 
@@ -275,10 +284,10 @@ public enum Hub {
         // The plain name goes to the top-level copy, or to the only copy; others carry their folder.
         let folders = Dictionary(grouping: groups.keys, by: \.name)
         return groups.map { key, files in
-            let shared = (folders[key.name]?.count ?? 0) > 1
-            let name = shared && !key.folder.isEmpty ? key.folder + "/" + key.name : key.name
-            return HubVariant(name: name, quant: Quant.guess(key.name),
-                              files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []) + (draft.map { [$0] } ?? []))
+            let own = (folders[key.name]?.count ?? 0) > 1 && !key.folder.isEmpty ? key.folder : nil
+            return HubVariant(name: own.map { $0 + "/" + key.name } ?? key.name, quant: Quant.guess(key.name),
+                              files: files.sorted { $0.path < $1.path } + (mmproj.map { [$0] } ?? []) + (draft.map { [$0] } ?? []),
+                              folder: own)
         }
         .sorted { ($0.totalBytes, $0.name) < ($1.totalBytes, $1.name) }
     }

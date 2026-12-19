@@ -340,6 +340,35 @@ func makeHubChecks() -> [Check] { [
         // A quantization only in a subfolder keeps its plain name (BF16/ in the Gemma repository).
         expect(Hub.variants(from: gemma4MTPFiles).contains { $0.name == "gemma-4-26B-A4B-it-BF16" && $0.label == "BF16" }, "BF16 folder")
     }),
+    ("hub: a folder copy with the same file names downloads beside the top-level one, not over it", {
+        let rootA = randomBytes(3000, seed: 21), rootB = randomBytes(3000, seed: 22)
+        let subA = randomBytes(3100, seed: 23), subB = randomBytes(3000, seed: 24), proj = randomBytes(400, seed: 25)
+        let hub = try FakeHub(files: ["o/Dup-GGUF/Dup-IQ3_S-00001-of-00002.gguf": rootA,
+                                      "o/Dup-GGUF/Dup-IQ3_S-00002-of-00002.gguf": rootB,
+                                      "o/Dup-GGUF/redo/gguf/Dup-IQ3_S-00001-of-00002.gguf": subA,
+                                      "o/Dup-GGUF/redo/gguf/Dup-IQ3_S-00002-of-00002.gguf": subB,
+                                      "o/Dup-GGUF/mmproj-Dup-F16.gguf": proj])
+        defer { hub.server.stop() }
+        let own = tempDir()
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                       roots: ScanRoots(ghostStateModels: own), healthInterval: 0.1, hubBase: hub.base)
+        let server = HTTPServer(port: 0) { await service.handle($0) }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        let client = GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: await service.authToken())
+        let names = try await client.hubVariants(repo: "o/Dup-GGUF").map(\.variant.name)
+        expectEqual(names, ["Dup-IQ3_S", "redo/gguf/Dup-IQ3_S"])
+        for name in names {
+            let job = try await client.hubDownload(repo: "o/Dup-GGUF", variant: name)
+            expectEqual(try await client.job(job.id, wait: true).status, .done)
+        }
+        let dir = own + "/o/Dup-GGUF"
+        expectEqual(FileManager.default.contents(atPath: dir + "/Dup-IQ3_S-00001-of-00002.gguf"), rootA)
+        expectEqual(FileManager.default.contents(atPath: dir + "/redo/gguf/Dup-IQ3_S-00001-of-00002.gguf"), subA)
+        // The folder copy has its own projector beside it, where the model looks for one.
+        expectEqual(FileManager.default.contents(atPath: dir + "/redo/gguf/mmproj-Dup-F16.gguf"), proj)
+        expectEqual(try await client.hubVariants(repo: "o/Dup-GGUF").map(\.downloaded), [true, true])
+    }),
     ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {
         let v = Hub.variants(from: gemma4MTPFiles, repo: "unsloth/gemma-4-26B-A4B-it-GGUF")
         expect(!v.contains { $0.name.lowercased().contains("mtp") }, "no MTP choice")

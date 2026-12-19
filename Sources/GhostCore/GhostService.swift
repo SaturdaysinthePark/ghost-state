@@ -719,7 +719,7 @@ public actor GhostService {
             let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
                                     source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
             let fit = FitEstimate.estimate(model: model, contextTokens: 16384, memory: mem, freedByStopping: freed)
-            let have = v.files.allSatisfy { Files.size(atPath: dest + "/" + Hub.localPath($0.path)) == $0.size }
+            let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
             return HubChoice(variant: v, fit: fit, downloaded: have)
         }
     }
@@ -790,11 +790,12 @@ public actor GhostService {
             return .error(400, "Expected {\"repo\": \"OWNER/NAME\", \"variant\": \"…\"} or {\"repo\": …, \"files\": [\"…\"]}")
         }
         let files: [HubFile], title: String
+        var chosen: HubVariant?
         if let variant = b.variant {
             let choices: [HubChoice]
             do { choices = try await hubVariants(repo: b.repo) } catch { return .error(502, error.localizedDescription) }
             guard let choice = choices.first(where: { $0.variant.name == variant }) else { return .error(404, "No \(variant) in \(b.repo)") }
-            files = choice.variant.files; title = choice.variant.name
+            files = choice.variant.files; title = choice.variant.name; chosen = choice.variant
         } else {
             let wanted = Set(b.files ?? [])
             let all: [HubFile]
@@ -803,7 +804,8 @@ public actor GhostService {
             guard files.count == wanted.count else { return .error(404, "\(b.repo) has no \(wanted.subtracting(files.map(\.path)).sorted().joined(separator: ", "))") }
             title = (b.repo.split(separator: "/").last.map(String.init) ?? b.repo) + " " + files.map(\.path).joined(separator: ", ")
         }
-        let dest = Hub.destination(repo: b.repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+        let modelFolder = Hub.destination(repo: b.repo, root: scanRoots().ghostStateModels ?? GhostPaths.modelsDirectory)
+        let dest = chosen?.directory(in: modelFolder) ?? modelFolder
         let label = "Download \(title)"
         if await jobs.snapshot().contains(where: { $0.status == .running && $0.label == label }) {
             return .error(409, "\(title) is already downloading or queued")
