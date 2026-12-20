@@ -17,8 +17,14 @@ struct WelcomeView: View {
     @State private var tools: [ConnectGuide.Tool] = []
 
     /// Up to three models that fit now, smallest first: the smallest starts fastest, so it is the default.
+    /// One copy per model (the same model in two formats is one choice), and files only: Apple's
+    /// built-in model needs Apple Intelligence and is listed in Models.
     private var suggestions: [ModelRecord] {
-        let fitting = app.textModels.filter { app.fitVerdict($0) == .fits }.sorted { $0.sizeBytes < $1.sizeBytes }
+        var seen = Set<String>()
+        let fitting = app.textModels
+            .filter { $0.sizeBytes > 0 && app.fitVerdict($0) == .fits }
+            .sorted { $0.sizeBytes < $1.sizeBytes }
+            .filter { seen.insert(ModelNames.title($0).lowercased()).inserted }
         guard fitting.count > 3 else { return fitting }
         return [fitting[0], fitting[fitting.count / 2], fitting[fitting.count - 1]]
     }
@@ -45,6 +51,8 @@ struct WelcomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 250, alignment: .topLeading)
+            Text("Your prompts, answers and models stay on this Mac. No account, no telemetry.")
+                .font(.caption).foregroundStyle(.secondary)
             footer
         }
         .padding(28)
@@ -61,8 +69,9 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("1  Here's what's on this Mac").font(.headline)
             if let lib = app.library {
-                let sources = Array(Set(app.models.map(\.sourceLabel))).sorted()
-                Text("\(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) in \(ListFormatter.localizedString(byJoining: sources)).")
+                let labels = Set(app.models.map(\.sourceLabel)).subtracting(["Built into macOS"])
+                let sources = labels.sorted().map { $0 == "Folder" ? "your own folders" : $0 }
+                Text("\(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) from \(ListFormatter.localizedString(byJoining: sources)).")
             } else {
                 HStack { ProgressView().controlSize(.small); Text("Looking for models…") }
             }
@@ -142,17 +151,20 @@ struct WelcomeView: View {
                     .foregroundStyle(.secondary)
                 Button("Open Connect") { finish(); onGo(.connect) }
             } else {
-                Text("Found on this Mac:").font(.callout.weight(.semibold))
+                Text("Found on this Mac. Pick one to set it up:").font(.callout.weight(.semibold))
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                     ForEach(tools) { t in
                         Button {
                             connectTool = t.rawValue; connectToolChosen = true
                             finish(); onGo(.connect)
                         } label: {
-                            Label("Set up \(t.title)", systemImage: "arrow.right.circle")
+                            Label(t.title, systemImage: "arrow.right.circle")
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .buttonStyle(.bordered)
+                            .buttonStyle(.bordered)
+                        .help("Open Connect set up for \(t.title)")
+                        .accessibilityLabel("Set up \(t.title)")
                     }
                 }
             }
@@ -172,8 +184,6 @@ struct WelcomeView: View {
 
     private var footer: some View {
         HStack {
-            Text("Your prompts, answers and models stay on this Mac. No account, no telemetry.")
-                .font(.caption).foregroundStyle(.secondary)
             Spacer()
             if page > 0 { Button("Back") { withAnimation(Spectral.quick) { page -= 1 } } }
             Button("Skip") { finish() }
