@@ -6,6 +6,10 @@ struct ModelsView: View {
     @Environment(AppModel.self) private var app
     @State private var search = ""
     @State private var kind: ModelKind? = nil
+    /// Files Ghost State cannot identify (no GGUF, no config.json model type) are hidden unless asked for,
+    /// or unless the Kind filter picks them: none of them can be started (UIB-05).
+    @AppStorage("modelsShowUnrecognised") private var showUnrecognised = false
+    private var unrecognisedCount: Int { app.models.filter { $0.kind == .unknown }.count }
     @State private var engineFilter: String? = nil
     @State private var sizeFilter: SizeBand? = nil
     @State private var paramFilter: ParamBand? = nil
@@ -21,6 +25,7 @@ struct ModelsView: View {
     private var filtered: [ModelRecord] {
         app.models
             .filter { kind == nil || $0.kind == kind }
+            .filter { showUnrecognised || kind == .unknown || $0.kind != .unknown }
             .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
             .filter { sizeFilter == nil || sizeFilter!.contains($0.sizeBytes) }
             .filter { paramFilter == nil || paramFilter!.contains(billions: Self.billions($0.parameters)) }
@@ -176,6 +181,13 @@ struct ModelsView: View {
                     quantFilter = nil; favoritesOnly = false; search = ""
                 }
                 .buttonStyle(.link).font(.callout)
+            }
+            if unrecognisedCount > 0, kind == nil {
+                Button(showUnrecognised ? "Hide unrecognised files" : "Show \(unrecognisedCount) unrecognised file\(unrecognisedCount == 1 ? "" : "s")") {
+                    showUnrecognised.toggle()
+                }
+                .buttonStyle(.link).font(.callout)
+                .help("Files Ghost State could not identify as a model it can run: no GGUF header, and no config.json naming a model type.")
             }
             if app.loadingModels { ProgressView().controlSize(.small) }
             else if anyFilter { Text("\(filtered.count) of \(app.models.count)").font(.callout).foregroundStyle(.secondary).monospacedDigit() }
