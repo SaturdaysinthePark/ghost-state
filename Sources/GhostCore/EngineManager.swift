@@ -376,8 +376,16 @@ public actor EngineManager {
         }
         do {
             try await svc.load(model, port: port, options: options)
+            try Task.checkCancellation()
         } catch {
             if launchedHere { _ = await supervisor.stop(key: key, grace: 5) }
+            if Task.isCancelled {
+                // The engine's own server may still finish loading it: unload it, so a cancelled start
+                // does not leave the model in memory (LIFE-03). Not tied to this (cancelled) task.
+                let served = svc.servedModelName(for: model)
+                if !launchedHere { await Task.detached { try? await svc.unload(servedName: served, port: port) }.value }
+                throw EngineError.startCancelled(engine: svc.displayName)
+            }
             throw error
         }
         var run = EngineRun(engineID: svc.id, modelID: model.id, modelName: model.name, modelPath: model.path,

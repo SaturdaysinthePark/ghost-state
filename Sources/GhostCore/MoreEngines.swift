@@ -6,6 +6,19 @@ public enum Exec {
 
     public static func run(_ executable: String, _ arguments: [String], timeout: Double = 120,
                            environment: [String: String] = [:], cwd: String? = nil) async throws -> Result {
+        // Cancelling the task (a start the person stopped) ends the command too, instead of letting
+        // `lms load` run on for minutes (LIFE-03).
+        let running = LockedBox<pid_t>(0)
+        return try await withTaskCancellationHandler {
+            try await runUncancelled(executable, arguments, timeout: timeout, environment: environment, cwd: cwd, running: running)
+        } onCancel: {
+            let pid = running.get()
+            if pid > 0 { kill(pid, SIGTERM) }
+        }
+    }
+
+    private static func runUncancelled(_ executable: String, _ arguments: [String], timeout: Double,
+                                       environment: [String: String], cwd: String?, running: LockedBox<pid_t>) async throws -> Result {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)
@@ -33,6 +46,8 @@ public enum Exec {
             do {
                 try p.run()
                 let pid = p.processIdentifier
+                running.set(pid)
+                if Task.isCancelled { kill(pid, SIGTERM) }   // cancelled before it started
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                     if !finished.get() { kill(pid, SIGTERM) }   // a stuck CLI must not hang the helper
                 }

@@ -79,6 +79,15 @@ func expectThrows(_ body: () async throws -> Void, _ check: (Error) -> Bool, _ m
 }
 
 func makeEngineChecks() -> [Check] { [
+    ("engines: an engine command (lms load) stops when its start is cancelled (LIFE-03)", {
+        let t0 = Date()
+        let task = Task { try await Exec.run("/bin/sleep", ["30"], timeout: 60) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        _ = try? await task.value
+        let took = Date().timeIntervalSince(t0)
+        expect(took < 3, "the command ran on for \(Int(took)) s after its start was cancelled")
+    }),
     ("engines: an engine that runs alongside (Apple's model) neither stops nor is stopped by others", {
         let a = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())
         var b = FakeAdapter(id: "fb", displayName: "Fake B", defaultPort: freePort()); b.alongside = true
