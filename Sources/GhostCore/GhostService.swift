@@ -310,6 +310,7 @@ public actor GhostService {
             await jobs.setOnFinish { job in Task { try? await history.record(job: job) } }
         }
         await engines.restore()
+        Task { await self.resumeSavedDownloads() }
     }
 
     // MARK: activity and usage
@@ -864,7 +865,44 @@ public actor GhostService {
     }
 
     /// A GGUF `variant` by name, or named `files` (an app recipe's checkpoint, any format).
-    private struct DownloadBody: Decodable { var repo: String; var variant: String?; var files: [String]?; var startWhenDone: Bool? }
+    private struct DownloadBody: Codable { var repo: String; var variant: String?; var files: [String]?; var startWhenDone: Bool? }
+
+    /// The download queue as it stands, saved to downloads.json whenever it changes, so a helper that
+    /// stops (an update, a restart, a crash) does not drop it: the next helper queues the same downloads
+    /// again, in the same order, and each resumes from what had arrived (LIFE-02).
+    private struct SavedDownload: Codable { var body: DownloadBody; var paused: Bool? }
+    private var savedDownloads: [String: DownloadBody] = [:]     // job id → what was asked
+    private var downloadsFile: URL { stateDirectory.appendingPathComponent("downloads.json") }
+
+    private func saveDownloadQueue() {
+        let paused = pausedDownloads.get()
+        let list = downloadOrder.compactMap { id in savedDownloads[id].map { SavedDownload(body: $0, paused: paused.contains(id) ? true : nil) } }
+            + unresumedDownloads
+        if list.isEmpty { try? FileManager.default.removeItem(at: downloadsFile); return }
+        if let data = try? GhostJSON.encoder(pretty: true).encode(list) { try? data.write(to: downloadsFile, options: .atomic) }
+    }
+
+    /// Queues again the downloads a previous helper had not finished. One that can no longer be found
+    /// (the repository or file is gone) is dropped; one that cannot be looked up now (offline) is kept for next time.
+    private func resumeSavedDownloads() async {
+        guard let data = try? Data(contentsOf: downloadsFile),
+              let list = try? GhostJSON.decoder().decode([SavedDownload].self, from: data), !list.isEmpty else { return }
+        var keep: [SavedDownload] = []
+        for item in list {
+            guard let body = try? GhostJSON.encoder().encode(item.body) else { continue }
+            let resp = await hubDownload(body: body)
+            if resp.status == 202, case .data(let d) = resp.body, let job = try? GhostJSON.decoder().decode(JobRecord.self, from: d) {
+                // Marked straight away: the job joins the queue a moment later, and a paused one never takes a slot.
+                if item.paused == true { pausedDownloads.update { $0.insert(job.id) } }
+            } else if resp.status >= 500 {
+                keep.append(item)
+            }
+        }
+        // Not queued now, but kept on disk with the rest for the next helper.
+        if !keep.isEmpty { unresumedDownloads = keep }
+        saveDownloadQueue()
+    }
+    private var unresumedDownloads: [SavedDownload] = []
 
     /// Downloads run one at a time, in `downloadOrder`; paused ones keep their place but are skipped.
     private var downloadOrder: [String] = []
@@ -888,12 +926,14 @@ public actor GhostService {
     private func leaveDownloadQueue(_ id: String) async {
         if activeDownload == id { activeDownload = nil }
         downloadOrder.removeAll { $0 == id }
+        savedDownloads[id] = nil
         pausedDownloads.update { $0.remove(id) }
         await publishQueue()
     }
     private func publishQueue() async {
         let paused = pausedDownloads.get()
         for (i, id) in downloadOrder.enumerated() { await jobs.setQueue(id, position: i, paused: paused.contains(id)) }
+        saveDownloadQueue()
     }
 
     /// Pauses a queued or downloading item; it keeps its place and what has arrived so far.
@@ -986,6 +1026,7 @@ public actor GhostService {
                 }
                 return ["ok": true, "paths": .array(paths.map { .string($0) }), "started": started]
             }
+            savedDownloads[job.id] = b      // before the job reads its id and joins the queue, which saves it
             idBox.set(job.id)
             return .json(job, status: 202)
         } catch {

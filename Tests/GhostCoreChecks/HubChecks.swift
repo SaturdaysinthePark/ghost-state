@@ -183,6 +183,60 @@ func makeHubChecks() -> [Check] { [
         expectEqual(try await client.hubVariants(repo: "o/Tiny-GGUF").first?.downloaded, true)
         do { _ = try await client.hubVariants(repo: "../etc"); expect(false, "bad repo accepted") } catch {}
     }),
+    ("api: queued downloads carry on after the helper restarts, paused ones stay paused (LIFE-02)", {
+        let hub = try FakeHub(files: ["o/A-GGUF/A-Q4_K_M.gguf": GGUFBytes.model(), "o/B-GGUF/B-Q4_K_M.gguf": GGUFBytes.model(),
+                                      "o/C-GGUF/C-Q4_K_M.gguf": GGUFBytes.model()],
+                              slow: ["o/A-GGUF/A-Q4_K_M.gguf"])
+        defer { hub.server.stop() }
+        let own = tempDir(), state = URL(fileURLWithPath: tempDir())
+        func helper() async throws -> (GhostService, HTTPServer, GhostClient) {
+            let service = try GhostService(stateDirectory: state, adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                           roots: ScanRoots(ghostStateModels: own), healthInterval: 0.1, hubBase: hub.base)
+            let server = HTTPServer(port: 0) { await service.handle($0) }
+            let port = Int(try server.start())
+            return (service, server, GhostClient(baseURL: URL(string: "http://127.0.0.1:\(port)/v1")!, token: await service.authToken()))
+        }
+        // The first helper: A downloading (slowly), B queued, C queued and paused.
+        let saved: Data?
+        do {
+            let (_, server, client) = try await helper()
+            let a = try await client.hubDownload(repo: "o/A-GGUF", variant: "A-Q4_K_M")
+            try await Task.sleep(nanoseconds: 200_000_000)
+            let b = try await client.hubDownload(repo: "o/B-GGUF", variant: "B-Q4_K_M")
+            let c = try await client.hubDownload(repo: "o/C-GGUF", variant: "C-Q4_K_M")
+            try await client.pauseDownload(c.id)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            // The helper process ends here, mid-download. A real exit runs no code, so keep what was on disk
+            // then, and stop this test helper's jobs (which, being cancelled by hand, leave the queue).
+            saved = FileManager.default.contents(atPath: state.appendingPathComponent("downloads.json").path)
+            for j in [a, b, c] { try? await client.cancel(jobID: j.id) }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            server.stop()
+        }
+        expect(saved != nil, "the queue was not saved")
+        if let saved { try saved.write(to: state.appendingPathComponent("downloads.json")) }
+        // A new helper on the same state folder picks the queue up again.
+        let (service, server, client) = try await helper()
+        defer { server.stop() }
+        await service.restore()
+        var labels: [String] = []
+        for _ in 0..<50 {
+            labels = try await client.state().jobs.filter { $0.kind == "download" }.map(\.label)
+            if labels.count >= 3 { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        expectEqual(Set(labels), ["Download A-Q4_K_M", "Download B-Q4_K_M", "Download C-Q4_K_M"])
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: own + "/o/B-GGUF/B-Q4_K_M.gguf") { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        expect(FileManager.default.fileExists(atPath: own + "/o/A-GGUF/A-Q4_K_M.gguf"), "A did not finish after the restart")
+        expect(FileManager.default.fileExists(atPath: own + "/o/B-GGUF/B-Q4_K_M.gguf"), "B did not finish after the restart")
+        let cJob = try await client.state().jobs.first { $0.label == "Download C-Q4_K_M" && $0.status == .running }
+        expect(cJob?.paused == true, "C should still be waiting, paused: \(String(describing: cJob))")
+        expect(!FileManager.default.fileExists(atPath: own + "/o/C-GGUF/C-Q4_K_M.gguf"), "a paused download ran")
+        if let cJob { try await client.cancel(jobID: cJob.id) }
+    }),
     ("api: downloads queue one at a time, can be cancelled, and can start the model when done", {
         let hub = try FakeHub(files: ["o/A-GGUF/A-Q4_K_M.gguf": GGUFBytes.model(), "o/B-GGUF/B-Q4_K_M.gguf": GGUFBytes.model(),
                                       "o/C-GGUF/C-Q4_K_M.gguf": GGUFBytes.model()],
