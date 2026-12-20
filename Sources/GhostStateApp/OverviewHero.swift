@@ -14,10 +14,18 @@ struct OverviewHero: View {
         } else {
             HStack(alignment: .center, spacing: 20) {
                 GhostOrb(mode: .stopped, size: 110)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text("No model running").font(.title2.weight(.semibold))
-                    Text("Start one below, or point a tool at the router: it starts the model a request names.")
-                        .foregroundStyle(Spectral.inkSecondary)
+                    // Until both have happened once, the empty hero is the way in (UX O2).
+                    if app.everStarted && app.everConnected {
+                        Text("Start one below, or point a tool at the router: it starts the model a request names.")
+                            .foregroundStyle(Spectral.inkSecondary)
+                    } else {
+                        NextStep(number: 1, title: "Start a model", detail: "Pick one below that fits; it loads in a few seconds.",
+                                 done: app.everStarted, action: nil)
+                        NextStep(number: 2, title: "Connect a tool", detail: "Point Claude Code, OpenCode or another app at Ghost State.",
+                                 done: app.everConnected, action: ("Set Up", { app.linkScreen = .connect }))
+                    }
                 }
                 Spacer()
             }
@@ -306,5 +314,32 @@ struct FlowCanvas: View, Equatable {
         glow.addFilter(.shadow(color: tint.opacity(0.7), radius: 6))
         glow.stroke(top, with: .linearGradient(Gradient(colors: [Spectral.cobalt, tint]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)), lineWidth: 1.4)
         glow.stroke(bottom, with: .linearGradient(Gradient(colors: [tint, Spectral.cobalt]), startPoint: CGPoint(x: size.width, y: 0), endPoint: .zero), lineWidth: 1.4)
+    }
+}
+
+/// One of the first-run steps on the empty Overview: a number, or a tick once done.
+private struct NextStep: View {
+    let number: Int
+    let title: String
+    let detail: String
+    let done: Bool
+    let action: (String, () -> Void)?
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ZStack {
+                Circle().fill(done ? Spectral.ok : Spectral.cobalt.opacity(0.15)).frame(width: 22, height: 22)
+                if done { Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white) }
+                else { Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(Spectral.cobalt) }
+            }
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.semibold)).strikethrough(done, color: Spectral.inkTertiary)
+                    .foregroundStyle(done ? Spectral.inkTertiary : Spectral.ink)
+                if !done { Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary) }
+            }
+            if let action, !done { Button(action.0, action: action.1).controlSize(.small) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Step \(number), \(title)\(done ? ", done" : "")")
     }
 }

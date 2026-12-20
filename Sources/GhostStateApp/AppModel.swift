@@ -281,6 +281,20 @@ final class AppModel {
         if favoriteIDs.contains(model.id) { favoriteIDs.remove(model.id) } else { favoriteIDs.insert(model.id) }
     }
     /// When each runnable text model last started successfully.
+    /// Whether a model has ever been started here (kept, so the first-run steps stay done).
+    var everStarted: Bool {
+        if UserDefaults.standard.bool(forKey: "everStarted") { return true }
+        let yes = runningEngine != nil || activity.contains { $0.kind == "start" && $0.status == .done }
+        if yes { UserDefaults.standard.set(true, forKey: "everStarted") }
+        return yes
+    }
+    /// Whether any tool other than Ghost State's own Chat and Compare has used the router.
+    var everConnected: Bool {
+        if UserDefaults.standard.bool(forKey: "everConnected") { return true }
+        let yes = requests.contains { $0.error == nil && !$0.tool.hasPrefix("Ghost State") }
+        if yes { UserDefaults.standard.set(true, forKey: "everConnected") }
+        return yes
+    }
     private var lastStarts: [String: Date] {
         var out: [String: Date] = [:]
         for j in activity where j.kind == "start" && j.status == .done {
