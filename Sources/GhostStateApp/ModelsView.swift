@@ -157,15 +157,6 @@ struct ModelsView: View {
                     Button { kind = k } label: { Label("\(k.label) (\(counts[k] ?? 0))", systemImage: k.symbol) }
                 }
             }
-            Button { favoritesOnly.toggle() } label: {
-                Label("Favorites", systemImage: favoritesOnly ? "star.fill" : "star")
-                    .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Capsule().fill(favoritesOnly ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
-                    .overlay(Capsule().strokeBorder(favoritesOnly ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
-                    .foregroundStyle(favoritesOnly ? Spectral.ink : Spectral.inkSecondary)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
             filterMenu("Runs on", value: engineFilter.map(app.engineName)) {
                 Button("Any engine") { engineFilter = nil }
                 Divider()
@@ -186,6 +177,15 @@ struct ModelsView: View {
                 Divider()
                 ForEach(quants, id: \.self) { q in Button(q) { quantFilter = q } }
             }
+            Button { favoritesOnly.toggle() } label: {
+                Label("Favorites", systemImage: favoritesOnly ? "star.fill" : "star")
+                    .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(favoritesOnly ? Spectral.cobalt.opacity(0.18) : Spectral.inset))
+                    .overlay(Capsule().strokeBorder(favoritesOnly ? Spectral.cobalt.opacity(0.6) : Spectral.hairline))
+                    .foregroundStyle(favoritesOnly ? Spectral.ink : Spectral.inkSecondary)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
             if anyFilter {
                 Button("Clear") {
                     kind = nil; engineFilter = nil; sizeFilter = nil; paramFilter = nil
@@ -193,17 +193,19 @@ struct ModelsView: View {
                 }
                 .buttonStyle(.link).font(.callout)
             }
-            if partCount > 0, kind == nil {
-                Button(showParts ? "Hide parts" : "Show \(partCount) part\(partCount == 1 ? "" : "s")") { showParts.toggle() }
-                    .buttonStyle(.link).font(.callout)
-                    .help("Vision projectors, draft models and engram tables. Ghost State loads them with the model that uses them, so they are not listed as models of their own.")
-            }
-            if unrecognisedCount > 0, kind == nil {
-                Button(showUnrecognised ? "Hide unrecognised files" : "Show \(unrecognisedCount) unrecognised file\(unrecognisedCount == 1 ? "" : "s")") {
-                    showUnrecognised.toggle()
+            if (partCount > 0 || unrecognisedCount > 0), kind == nil {
+                // Files that are not models of their own, in one menu styled like the other filters.
+                let shown = [showParts ? "Parts" : nil, showUnrecognised ? "Unrecognised" : nil].compactMap { $0 }
+                filterMenu("Also show", value: shown.isEmpty ? nil : shown.joined(separator: ", ")) {
+                    if partCount > 0 {
+                        Toggle("Parts (\(partCount))", isOn: $showParts)
+                            .help("Vision projectors, draft models and engram tables. Ghost State loads them with the model that uses them, so they are not listed as models of their own.")
+                    }
+                    if unrecognisedCount > 0 {
+                        Toggle("Unrecognised files (\(unrecognisedCount))", isOn: $showUnrecognised)
+                            .help("Files Ghost State could not identify as a model it can run: no GGUF header, and no config.json naming a model type.")
+                    }
                 }
-                .buttonStyle(.link).font(.callout)
-                .help("Files Ghost State could not identify as a model it can run: no GGUF header, and no config.json naming a model type.")
             }
             if app.loadingModels { ProgressView().controlSize(.small) }
             else if anyFilter { Text("\(filtered.count) of \(app.models.count)").font(.callout).foregroundStyle(.secondary).monospacedDigit() }
