@@ -10,6 +10,7 @@ import GhostCore
 //   --fail-message TEXT the line --fail-at-start prints (default: an unknown model format)
 //   --tokens N          completion_tokens reported by /v1/chat/completions (default 100)
 //   --gen-seconds S     time taken to "generate" (default 0.2)
+//   --efforts L,L       reasoning_effort levels the "chat template" accepts; others get llama.cpp's 400
 
 func arg(_ name: String) -> String? {
     guard let i = CommandLine.arguments.firstIndex(of: name), i + 1 < CommandLine.arguments.count else { return nil }
@@ -21,6 +22,7 @@ let readyAfter = Double(arg("--ready-after") ?? "0") ?? 0
 let tokens = Int(arg("--tokens") ?? "100") ?? 100
 let genSeconds = Double(arg("--gen-seconds") ?? "0.2") ?? 0.2
 let started = Date()
+let efforts = arg("--efforts")?.split(separator: ",").map(String.init)
 
 if CommandLine.arguments.contains("--fail-at-start") {
     print("fake-engine: error: " + (arg("--fail-message") ?? "unknown model format, cannot load"))
@@ -36,6 +38,13 @@ let server = HTTPServer(port: port) { req in
     case ("GET", "/health"):
         return Date().timeIntervalSince(started) >= readyAfter
             ? .json(["status": "ok"]) : .error(503, "loading model")
+    case ("POST", "/v1/chat/completions") where efforts != nil && {
+            let e = (try? JSONDecoder().decode(JSONValue.self, from: req.body))?["reasoning_effort"]?.stringValue
+            return e != nil && !efforts!.contains(e!)
+        }():
+        let e = (try? JSONDecoder().decode(JSONValue.self, from: req.body))?["reasoning_effort"]?.stringValue ?? ""
+        let message = "reasoning_effort \"\(e)\" is not supported by the chat template, supported levels: " + efforts!.joined(separator: ", ")
+        return .json(["error": ["code": 400, "message": .string(message), "type": "invalid_request_error"]] as JSONValue, status: 400)
     case ("POST", "/v1/audio/speech"):
         // Echo what was asked, as "audio".
         let j = try? JSONDecoder().decode(JSONValue.self, from: req.body)

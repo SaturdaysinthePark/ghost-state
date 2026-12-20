@@ -113,6 +113,30 @@ func makeRouterChecks() -> [Check] { [
             expect(manual.kind == "start", "a start by hand was refused")
         }
     }),
+    ("router: a reasoning effort the model's template refuses is moved to the nearest it accepts", {
+        expectEqual(ReasoningEffort.supported(inError: #"reasoning_effort "medium" is not supported by the chat template, supported levels: low, high, xhigh"#),
+                    ["low", "high", "xhigh"])
+        expectEqual(ReasoningEffort.nearest("medium", in: ["low", "high", "xhigh"]), "high")
+        expectEqual(ReasoningEffort.nearest("minimal", in: ["low", "high", "xhigh"]), "low")
+        expectEqual(ReasoningEffort.nearest("max", in: ["low", "high", "xhigh"]), "xhigh")
+        expectEqual(ReasoningEffort.nearest("turbo", in: ["low", "high"]), nil)
+        // OpenCode set to "Medium" against Pack-of-Pups on llama.cpp: every request came back HTTP 400.
+        try await RouterHarness.with(fakeArguments: ["--efforts", "low,high,xhigh"]) { r in
+            await r.h.service.restore()
+            func ask(_ effort: String, stream: Bool) -> JSONValue {
+                ["model": "Tiny-Q4_K_M", "reasoning_effort": .string(effort), "stream": .bool(stream), "messages": [["role": "user", "content": "hi"]]]
+            }
+            let plain = ask("medium", stream: false)
+            let first = try await r.post("/v1/chat/completions", plain)
+            expectEqual(first.status, 200)
+            let s = try await r.post("/v1/chat/completions", ask("medium", stream: true))
+            let text = String(decoding: s.body, as: UTF8.self)
+            expect(text.contains("tok0") && !text.contains("error"), text)
+            // A level with no near match still fails, with the engine's own reason, not a bare status.
+            let bad = String(decoding: try await r.post("/v1/chat/completions", ask("turbo", stream: true)).body, as: UTF8.self)
+            expect(bad.contains("is not supported by the chat template"), bad)
+        }
+    }),
     ("chat: answers are not capped at 2,048 tokens, and a cut-off answer says so (UIC-05)", {
         let sent = LockedBox<JSONValue?>(nil)
         let server = HTTPServer(port: 0) { req in

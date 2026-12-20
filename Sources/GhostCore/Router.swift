@@ -10,6 +10,11 @@ public actor ModelRouter {
 
     public init(service: GhostService) { self.service = service }
 
+    /// Reasoning-effort levels each running model's template accepts, learnt from its first refusal,
+    /// keyed by engine and served model name.
+    var effortLevels: [String: [String]] = [:]
+    func learnEfforts(_ key: String, _ levels: [String]) { effortLevels[key] = levels }
+
     // MARK: entry
 
     public func handle(_ req: HTTPRequest) async -> HTTPResponse {
@@ -153,17 +158,32 @@ public actor ModelRouter {
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true
         let meter = path == "/embeddings" ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")
-        return await send(url: url, body: .object(json), stream: stream, engineID: target.run.engineID, meter: meter)
+        // A reasoning effort the model's template refuses: the nearest it accepts, learnt once and reused.
+        let key = target.run.engineID + "|" + target.run.servedModelName
+        var body = JSONValue.object(json)
+        if let levels = effortLevels[key], let moved = ReasoningEffort.adjusted(body, accepted: levels) { body = moved }
+        let sent = body
+        let retry: @Sendable (String) async -> JSONValue? = { [weak self] error in
+            guard let levels = ReasoningEffort.supported(inError: error), let moved = ReasoningEffort.adjusted(sent, accepted: levels) else { return nil }
+            await self?.learnEfforts(key, levels)
+            return moved
+        }
+        return await send(url: url, body: body, stream: stream, engineID: target.run.engineID, meter: meter, retry: retry)
     }
 
     /// Sends a request to an engine and returns its answer, streamed through when asked.
-    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil) async -> HTTPResponse {
+    /// `retry`, given the engine's refusal, may return a corrected body to send once more.
+    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil,
+              retry: (@Sendable (String) async -> JSONValue?)? = nil) async -> HTTPResponse {
         let engines = service.engines
         await engines.routedRequest(engineID: engineID, started: true)
         if !stream {
             defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
             do {
-                let r = try await HTTPClient.request(url, method: "POST", json: body, timeout: 3600)
+                var r = try await HTTPClient.request(url, method: "POST", json: body, timeout: 3600)
+                if r.status == 400, let retry, let again = await retry(ReasoningEffort.message(inBody: String(decoding: r.body, as: UTF8.self))) {
+                    r = try await HTTPClient.request(url, method: "POST", json: again, timeout: 3600)
+                }
                 if let meter { if let j = r.json { meter.observe(j) }; meter.finish(status: r.status) }
                 return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"], body: .data(r.body))
             } catch {
@@ -171,7 +191,7 @@ public actor ModelRouter {
                 return openAIError(502, "The engine did not answer: \(error.localizedDescription)")
             }
         }
-        let chunks = Self.rawStream(url: url, body: body, meter: meter) {
+        let chunks = Self.rawStream(url: url, body: body, meter: meter, retry: retry) {
             Task { await engines.routedRequest(engineID: engineID, started: false) }
         }
         return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"],
@@ -179,22 +199,32 @@ public actor ModelRouter {
     }
 
     /// The engine's streamed answer, passed through line by line as it arrives.
-    static func rawStream(url: URL, body: JSONValue, meter: RequestMeter? = nil, onEnd: @escaping @Sendable () -> Void) -> AsyncStream<Data> {
+    /// A refusal (any status but 200) is read whole: `retry` may turn it into a corrected request,
+    /// sent once; otherwise the tool gets the engine's own reason, not a bare status.
+    static func rawStream(url: URL, body: JSONValue, meter: RequestMeter? = nil, retry: (@Sendable (String) async -> JSONValue?)? = nil,
+                          onEnd: @escaping @Sendable () -> Void) -> AsyncStream<Data> {
         AsyncStream { continuation in
             let task = Task {
                 var status = 200
                 defer { meter?.finish(status: status); onEnd(); continuation.finish() }
                 do {
-                    for try await line in HTTPClient.streamLines(url, json: body, timeout: 3600) {
-                        if line.hasPrefix("status: ") {
-                            status = Int(line.dropFirst(8)) ?? 0
-                            if status != 200 {
-                                continuation.yield(Data("data: {\"error\":{\"message\":\"The engine returned HTTP \(status)\"}}\n\n".utf8))
-                            }
-                            continue
+                    var sending: JSONValue? = body
+                    var mayRetry = retry != nil
+                    while let current = sending {
+                        sending = nil
+                        var refusal = ""
+                        for try await line in HTTPClient.streamLines(url, json: current, timeout: 3600) {
+                            if line.hasPrefix("status: ") { status = Int(line.dropFirst(8)) ?? 0; continue }
+                            if status != 200 { refusal += line + "\n"; continue }
+                            meter?.observe(line: line)
+                            continuation.yield(Data((line + "\n" + (line.hasPrefix("data:") ? "\n" : "")).utf8))
                         }
-                        meter?.observe(line: line)
-                        continuation.yield(Data((line + "\n" + (line.hasPrefix("data:") ? "\n" : "")).utf8))
+                        guard status != 200 else { break }
+                        let reason = ReasoningEffort.message(inBody: refusal)
+                        if mayRetry, let retry, let again = await retry(reason) { mayRetry = false; status = 200; sending = again; continue }
+                        let text = reason.isEmpty ? "The engine returned HTTP \(status)" : "The engine returned HTTP \(status): \(reason)"
+                        let event: JSONValue = ["error": ["message": .string(text), "code": .number(Double(status))]]
+                        continuation.yield(Data(("data: " + String(decoding: (try? JSONEncoder().encode(event)) ?? Data(), as: UTF8.self) + "\n\n").utf8))
                     }
                     // The tool hung up: the stream just ends, so a cancelled task is the only sign.
                     if Task.isCancelled, status == 200 { status = RequestRecord.clientClosed }
