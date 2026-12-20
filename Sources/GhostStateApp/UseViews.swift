@@ -305,6 +305,7 @@ struct RouterSettings: View {
         VStack(alignment: .leading, spacing: 14) {
             SettingRow(title: "Port", detail: "Change it if another app needs \(String(app.routerPort)). Tools you set up before then need the new address.") {
                 PortField(current: app.routerPort) { p in var s = GhostSettings(); s.routerPort = p; app.updateRouter(s) }
+                    .labelsHidden()   // the row already says "Port"; a Settings form would repeat it
             }
             if let why = app.router.routerError {
                 Label(why, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Spectral.danger)
