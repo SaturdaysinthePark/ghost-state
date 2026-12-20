@@ -41,7 +41,7 @@ struct DiscoverTable: View {
             let engines = app.adapters.filter { $0.runsHubRepo(m) }.map { a in
                 DiscoverRow.EngineBadge(id: a.id, name: a.displayName, installed: app.engines.first { $0.id == a.id }?.installed == true)
             }
-            return DiscoverRow(model: m, engines: engines, fits: m.facts.likelyFits(memoryBytes: memoryBytes),
+            return DiscoverRow(model: m, engines: engines, fits: app.likelyFits(m, memoryBytes: memoryBytes),
                                inLibrary: have.contains(m.id.lowercased()))
         }
     }

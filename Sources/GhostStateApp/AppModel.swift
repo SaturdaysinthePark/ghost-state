@@ -451,7 +451,22 @@ final class AppModel {
     /// file's header to learn whether it will run, and quietly gives up (no alert) when that is slow or fails.
     func hubChoices(_ repo: String, check: Bool = false) async -> [HubChoice] {
         guard let client else { return [] }
-        do { return try await client.hubVariants(repo: repo, check: check) } catch { if !check { report(error) }; return [] }
+        do {
+            let choices = try await client.hubVariants(repo: repo, check: check)
+            if !choices.isEmpty {
+                let fits = choices.contains { $0.fit.verdict != .tooBig && $0.unsupported == nil }
+                if knownFits[repo] != fits { knownFits[repo] = fits }
+            }
+            return choices
+        } catch { if !check { report(error) }; return [] }
+    }
+
+    /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
+    /// Discover's list guesses from the parameter count in the name; this replaces the guess (DISC-02).
+    private(set) var knownFits: [String: Bool] = [:]
+    /// Fits, too big, or unknown (nil): the real answer when known, else the guess from the name.
+    func likelyFits(_ m: HubModel, memoryBytes: UInt64) -> Bool? {
+        knownFits[m.id] ?? m.facts.likelyFits(memoryBytes: memoryBytes)
     }
     /// Named files of a repository (an app recipe's checkpoint), through the download queue.
     func downloadFiles(repo: String, files: [String]) {

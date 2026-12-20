@@ -66,7 +66,8 @@ struct DiscoverView: View {
 
     private func passes(_ m: HubModel) -> Bool {
         let f = m.facts
-        if fitsOnly, f.likelyFits(memoryBytes: memoryBytes) == false { return false }
+        // The one open in the panel stays listed even once it turns out too big, so it does not vanish while read.
+        if fitsOnly, m.id != selected, app.likelyFits(m, memoryBytes: memoryBytes) == false { return false }
         if !size.contains(f.billions) { return false }
         if !download.contains(f.typicalBytes) { return false }
         if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
@@ -459,6 +460,7 @@ struct Chip: View {
 
 /// One repository in the list: its name, publisher, size and what it is for.
 struct ResultRow: View {
+    @Environment(AppModel.self) private var app
     let model: HubModel
     let memoryBytes: UInt64
     var date: (label: String, date: Date)? = nil
@@ -486,13 +488,13 @@ struct ResultRow: View {
                 } else if model.runnable == .mlx {
                     Text("MLX").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
                         .help("Apple's own format: usually fastest on Apple silicon. Runs on the MLX engine.")
-                    if f.likelyFits(memoryBytes: memoryBytes) == false { Text("Too big").foregroundStyle(Spectral.danger) }
+                    if app.likelyFits(model, memoryBytes: memoryBytes) == false { Text("Too big").foregroundStyle(Spectral.danger) }
                 } else if model.runnable == .muse {
                     Text("Muse").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
                         .help("Meta's own format for Muse models. Runs on the Muse Inference engine.")
                 } else if model.runnable != .gguf {
                     Text("Can't run here").foregroundStyle(Spectral.inkTertiary)
-                } else if f.likelyFits(memoryBytes: memoryBytes) == false {
+                } else if app.likelyFits(model, memoryBytes: memoryBytes) == false {
                     Text("Too big").foregroundStyle(Spectral.danger)
                 }
             }
