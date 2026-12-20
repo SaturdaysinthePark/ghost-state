@@ -7,7 +7,7 @@
 **One native Mac app for every local AI model and engine on Apple Silicon.**
 
 See what is installed, what is running and what will fit in memory, then start, stop, swap,
-benchmark and clean up models across llama.cpp, MLX, Ollama, LM Studio, Splash and ComfyUI —
+benchmark and clean up models across llama.cpp, MLX, Ollama, LM Studio, Splash, ComfyUI and more —
 from the Dock, the menu bar or the command line.
 
 [![CI](https://github.com/SaturdaysinthePark/ghost-state/actions/workflows/ci.yml/badge.svg)](https://github.com/SaturdaysinthePark/ghost-state/actions/workflows/ci.yml)
@@ -135,6 +135,11 @@ treats memory as the scarce resource it is on a Mac.
 | [Ollama](https://ollama.com) | Models in Ollama's library | Uses your running server or starts one; loads and unloads models |
 | [LM Studio](https://lmstudio.ai) | Models in LM Studio's folder | Through its `lms` tool and local server |
 | [ComfyUI](https://www.comfy.org) | Image models | Starts ComfyUI with your model folders and opens it |
+| [PrismML llama.cpp](https://github.com/PrismML-Eng/llama.cpp) | Bonsai and Ternary Bonsai GGUF models (PTQ1_0, PQ2_0) that stock llama.cpp can't read | Starts its `llama-server` like llama.cpp; installed from PrismML's GitHub release |
+| [Muse Inference](https://github.com/meta-models/muse-inference) | Meta's Muse models as ExecuTorch exports (`.pte`) | Starts `muse-inference`, with the export's own draft model when it has one |
+| [MLX Audio](https://github.com/Blaizzy/mlx-audio) | Speech models in MLX format: read aloud (Kokoro, Qwen3-TTS…) and transcription (Whisper, Parakeet…) | Starts `mlx_audio.server` once for every audio model, reached at `/v1/audio` beside the language model |
+| Apple on-device | The model built into macOS 26+ (Apple Intelligence on) | Nothing to download; answers through the same router address |
+| App recipes | Research models that ship their own web app (Apple's FLiTo is built in) | Installs the app from its source, downloads the checkpoint, starts and opens it |
 
 Missing an engine? Ghost State shows how to get it and, for Homebrew and `uv` packages, installs it
 for you — only after you confirm. Nothing is ever installed silently.
@@ -200,7 +205,8 @@ Ghost State.app (SwiftUI)        ghoststate (CLI)        Claude Code · OpenCode
                  GhostCore (Swift library)
   model registry · metadata readers · engine adapters · supervisor · jobs · history
                        |
-  llama-server · mlx_lm.server · splash · ollama · lms · ComfyUI
+  llama-server · mlx_lm.server · splash · ollama · lms · ComfyUI · muse-inference
+  mlx_audio.server · Apple on-device · app recipes
 ```
 
 - **The helper owns the engines.** Quitting the app never kills a running model, and a restarted

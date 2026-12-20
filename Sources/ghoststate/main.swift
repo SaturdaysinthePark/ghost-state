@@ -4,6 +4,9 @@ import GhostCore
 
 // ghoststate: command line access to Ghost State.
 
+/// Every engine id, from the adapters themselves (app recipes included), so help never falls behind.
+let engineIDs = EngineManager.standardAdapters().map(\.id).joined(separator: ", ")
+
 let usage = """
 ghoststate \(ghostStateVersion): local models and inference engines on this Mac
 
@@ -13,7 +16,8 @@ ENGINES (through the background helper, started automatically)
                                              Start a model (MODEL: id, name or unique part of a name).
                                              Engine and context default to the app's choice for the model;
                                              --memory caps Splash's memory; --yes starts one that does not fit.
-  ghoststate stop ENGINE                     Stop an engine (llamacpp, splash, mlx, ollama, lmstudio, comfyui)
+  ghoststate stop ENGINE                     Stop an engine. ENGINE is one of:
+                                             \(engineIDs)
   ghoststate engines                         Which engines are installed, and how to install the others
   ghoststate install ENGINE                  Install a missing engine (Homebrew or uv; asks nothing else)
   ghoststate bench ENGINE                    Measure generation speed of the running model
@@ -210,7 +214,7 @@ case "start":
     }
 
 case "stop", "bench":
-    guard args.count >= 2 else { die("which engine? llamacpp or splash", code: 2) }
+    guard args.count >= 2 else { die("which engine? One of: \(engineIDs)", code: 2) }
     let c = await client()
     do {
         let job = args[0] == "stop" ? try await c.stop(engineID: args[1]) : try await c.benchmark(engineID: args[1])
@@ -240,7 +244,7 @@ case "install":
     do { await finish(try await c.install(engineID: args[1]), with: c) } catch { die(error.localizedDescription) }
 
 case "logs":
-    guard args.count >= 2 else { die("which engine? llamacpp or splash", code: 2) }
+    guard args.count >= 2 else { die("which engine? One of: \(engineIDs)", code: 2) }
     let c = await client()
     do { print(try await c.logs(engineID: args[1], lines: Int(option("-n", in: args) ?? "60") ?? 60)) }
     catch { die(error.localizedDescription) }
