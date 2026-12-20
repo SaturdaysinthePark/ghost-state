@@ -133,7 +133,11 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
         let gb = { (b: Int64) in ByteFormat.memory(b) }
-        let need = "Needs about \(gb(total)) in memory (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))"
+        // A per-layer lookup table (inside the file or beside it) is read a row at a time: say so, or the
+        // "model" figure looks far smaller than the file (MEM-04).
+        let table = min(model.sparseBytes ?? 0, model.sizeBytes) + (model.companions.engram.map { Files.size(atPath: $0) } ?? 0)
+        let tableNote = table > 1 << 30 ? "; its \(gb(table)) per-layer table is read from disk as needed, not held" : ""
+        let need = "Needs about \(gb(total)) in memory (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))\(tableNote)"
         var message: String
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."

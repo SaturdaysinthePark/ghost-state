@@ -126,6 +126,15 @@ func makeMetricsChecks() -> [Check] { [
                                           freedByStopping: 0, streamsWeights: true)
         expect(splash.totalBytes <= 4 * gib && (splash.streamedBytes ?? 0) > 0, "Splash holds the limit, streams the rest")
     }),
+    ("fit: a model with a per-layer table says the table is read from disk, not held (MEM-04)", {
+        let gib: Int64 = 1 << 30
+        var m = ModelRecord(id: "g", name: "Qwen4-merged", path: "", sizeBytes: 33_500_000_000, format: .gguf, quant: "Q4_K_M",
+                            source: "", sourceKind: .local, engines: ["llamacpp"], notes: "", kind: .text)
+        m.sparseBytes = 11_520_000_000
+        let fit = FitEstimate.estimate(model: m, contextTokens: 16384, memory: MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(30 * gib)), freedByStopping: 0)
+        expect(fit.message.contains("per-layer table is read from disk"), fit.message)
+        expect(fit.message.contains("10.7 GB per-layer table"), fit.message)
+    }),
     ("splash: a memory limit means what Splash reads it as, with fractions kept (MEM-04)", {
         let gib: Int64 = 1 << 30
         let model = ModelRecord(id: "q", name: "Q", path: "/m", sizeBytes: 22_400_000_000, format: .gguf, quant: "Q4_K_XL",
