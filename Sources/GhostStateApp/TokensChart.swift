@@ -87,7 +87,9 @@ struct TokensChart: View {
             let buckets = report?.buckets ?? []
             let peak = max(1, buckets.map { $0.tokens.values.reduce(0, +) }.max() ?? 1)
             ZStack(alignment: .topLeading) {
-                Canvas { ctx, size in draw(ctx, size: size, buckets: buckets, peak: peak) }
+                // The grow-in runs through an Animatable view: a Canvas does not animate by itself, so
+                // a plain `grow` animated from 0 left it drawn at 0, with no bars at all (ACT-01).
+                GrowingCanvas(grow: grow) { ctx, size, g in draw(ctx, size: size, buckets: buckets, peak: peak, grow: g) }
                 if buckets.allSatisfy({ $0.tokens.isEmpty }) {
                     VStack(spacing: 6) {
                         Text("No tokens yet in this range").font(.callout.weight(.medium))
@@ -115,7 +117,7 @@ struct TokensChart: View {
 
     /// Halftone columns: a grid of dots in each model's colour, stacked; a coloured top edge per model;
     /// a soft haze behind each column; and one glowing stepped outline over the totals.
-    private func draw(_ ctx: GraphicsContext, size: CGSize, buckets: [UsageReport.Bucket], peak: Int) {
+    private func draw(_ ctx: GraphicsContext, size: CGSize, buckets: [UsageReport.Bucket], peak: Int, grow: CGFloat) {
         let n = max(1, buckets.count), axis: CGFloat = 18
         let plotH = size.height - axis, colW = size.width / CGFloat(n), step: CGFloat = 4, dot: CGFloat = 2.4
         // Baseline dots: the empty floor, so the chart reads as a field even with no data.
@@ -202,5 +204,20 @@ struct TokensChart: View {
         guard let r = report, r.totalTokens > 0 else { return "No tokens in this range" }
         let top = r.tokensByModel.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key) \(compact($0.value))" }
         return "\(compact(r.totalTokens)) tokens in \(r.requests) requests. " + top.joined(separator: ", ")
+    }
+}
+
+/// A Canvas whose `grow` (0…1) SwiftUI interpolates, so drawing that depends on it animates and
+/// always ends at the final value.
+private struct GrowingCanvas: View, Animatable {
+    var grow: CGFloat
+    let render: (GraphicsContext, CGSize, CGFloat) -> Void
+    nonisolated var animatableData: CGFloat {
+        get { grow }
+        set { grow = newValue }
+    }
+    var body: some View {
+        let g = grow
+        return Canvas { ctx, size in render(ctx, size, g) }
     }
 }
