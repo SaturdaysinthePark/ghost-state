@@ -104,7 +104,7 @@ struct ConnectView: View {
 
             Step(number: 2, title: "Pick a model") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Dropdown(models.map { ($0.name, "\(ModelNames.line($0))  ·  \(ModelNames.size($0))") }, selection: $modelName, placeholder: "Choose a model")
+                    Dropdown(app.modelPickerOptions().filter { o in models.contains { $0.name == o.value } }, selection: $modelName, placeholder: "Choose a model")
                         .frame(maxWidth: 440)
                     if let m = models.first(where: { $0.name == modelName }),
                        let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {
@@ -845,7 +845,7 @@ struct CompareView: View {
     private func column(selection: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let gone = !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
-            Dropdown(app.textModels.map { ($0.name, ModelNames.line($0)) } + (gone ? [(selection.wrappedValue, "\(selection.wrappedValue) (no longer on this Mac)")] : []),
+            Dropdown(app.modelPickerOptions() + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
                      selection: selection, placeholder: "Choose a model")
             ScrollView {
                 Group {

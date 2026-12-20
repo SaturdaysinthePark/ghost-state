@@ -62,7 +62,7 @@ struct ChatView: View {
         .navigationTitle("Chat")
         .onAppear {
             conversations = Conversation.loadAll()
-            if current.model.isEmpty { current.model = app.runningEngine?.run?.modelName ?? app.textModels.first?.name ?? "" }
+            if current.model.isEmpty { current.model = app.defaultChatModel }
         }
         .onChange(of: selection) {
             guard let id = selection, id != current.id, let c = conversations.first(where: { $0.id == id }) else { return }
@@ -111,7 +111,7 @@ struct ChatView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             HStack {
-                Dropdown(app.textModels.map { ($0.name, ModelNames.line($0)) }, selection: $current.model, placeholder: "Choose a model")
+                Dropdown(app.modelPickerOptions(), selection: $current.model, placeholder: "Choose a model")
                     .frame(maxWidth: 380)
                 TextField("System prompt (optional)", text: $current.system).textFieldStyle(.roundedBorder)
             }

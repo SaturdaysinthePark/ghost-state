@@ -304,6 +304,43 @@ final class AppModel {
         return first + textModels.filter { !ids.contains($0.id) }.sorted { $0.sizeBytes < $1.sizeBytes }
     }
 
+    /// How a text model fits right now at the context it would start with.
+    func fitVerdict(_ m: ModelRecord) -> FitEstimate.Verdict? {
+        if isRunning(m) { return .fits }
+        let ctx = router.routerModelContext?[m.id] ?? router.routerContextTokens ?? 32768
+        return fit(m, context: ctx, options: LaunchOptions(contextTokens: ctx))?.verdict
+    }
+
+    /// Text models for a picker, keyed by name: what fits first (favorites and recent first within
+    /// each group), each with its fit mark and size, so nothing too big is offered without a sign (UX C2, K3).
+    func modelPickerOptions() -> [Dropdown<String>.Option] {
+        let rank: (FitEstimate.Verdict?) -> Int = { v in
+            switch v { case .fits?: return 0; case .tight?: return 1; case nil: return 2; case .tooBig?: return 3 }
+        }
+        let order = quickStartModels.enumerated().map { ($0.element, $0.offset) }
+        let sorted = order.map { ($0.0, $0.1, fitVerdict($0.0)) }.sorted { (rank($0.2), $0.1) < (rank($1.2), $1.1) }
+        return sorted.map { m, _, v in
+            let symbol: String, tint: NSColor
+            switch v {
+            case .fits?: symbol = "checkmark.circle.fill"; tint = .systemGreen
+            case .tight?: symbol = "exclamationmark.triangle.fill"; tint = .systemOrange
+            case .tooBig?: symbol = "xmark.circle.fill"; tint = .systemRed
+            case nil: symbol = "circle"; tint = .tertiaryLabelColor
+            }
+            return .init(value: m.name, title: "\(ModelNames.line(m))  ·  \(ModelNames.size(m))", symbol: symbol, tint: tint)
+        }
+    }
+
+    /// The model a chat starts with: the running one, else the first favorite or recent that fits,
+    /// else the smallest that fits; never one that is too big when anything else fits (UX C2).
+    var defaultChatModel: String {
+        if let running = runningEngine?.run?.modelName { return running }
+        let candidates = quickStartModels
+        if let m = candidates.first(where: { fitVerdict($0) == .fits }) { return m.name }
+        if let m = candidates.first(where: { fitVerdict($0) == .tight }) { return m.name }
+        return candidates.first?.name ?? ""
+    }
+
     // MARK: actions
 
     /// Memory models really used when they ran (fit estimates prefer these).

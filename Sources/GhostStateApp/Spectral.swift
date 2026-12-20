@@ -374,7 +374,12 @@ struct LegendItem: View {
 /// system pop-up and a SwiftUI Menu with a custom label only answer on their text and arrow in
 /// some layouts, and a SwiftUI popover can attach to the wrong row in a grid.
 struct Dropdown<T: Hashable>: View {
-    struct Option { var value: T; var title: String; var dividerAfter = false }
+    struct Option {
+        var value: T; var title: String; var dividerAfter = false
+        /// An SF Symbol and its colour shown before the title in the menu (a model's fit, for example).
+        var symbol: String? = nil
+        var tint: NSColor? = nil
+    }
     let options: [Option]
     @Binding var selection: T
     var placeholder = "Choose…"
@@ -425,6 +430,10 @@ struct Dropdown<T: Hashable>: View {
             item.target = handler
             item.tag = i
             item.state = o.value == selection ? .on : .off
+            if let name = o.symbol, let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
+                let config = NSImage.SymbolConfiguration(hierarchicalColor: o.tint ?? .secondaryLabelColor)
+                item.image = image.withSymbolConfiguration(config)
+            }
             if o.value == selection { chosen = item }
             menu.addItem(item)
             if o.dividerAfter { menu.addItem(.separator()) }
