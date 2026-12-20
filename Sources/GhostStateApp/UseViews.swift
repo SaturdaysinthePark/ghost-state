@@ -27,14 +27,7 @@ struct ConnectView: View {
                 addressCard
                 setupCard
                 ConnectedTools()
-                // The router's own settings live in Settings › Router (UX K2).
-                HStack(spacing: 6) {
-                    Image(systemName: "slider.horizontal.3").foregroundStyle(Spectral.inkTertiary)
-                    Text("Port, network sharing, context and which model answers unknown names:").foregroundStyle(Spectral.inkSecondary)
-                    SettingsLink { Text("Router Settings…") }.buttonStyle(.link)
-                }
-                .font(.callout)
-                .padding(.horizontal, 4)
+                settingsCard
             }
             .padding(Spectral.pageInset)
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
@@ -286,14 +279,8 @@ struct ConnectView: View {
             .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
         }
     }
-}
 
-/// How the router address behaves: port, network sharing, context for models it starts, and which
-/// model answers names it doesn't have. Shown in Settings › Router.
-struct RouterSettings: View {
-    @Environment(AppModel.self) private var app
-    private var models: [ModelRecord] { app.textModels }
-    private var context: Int { app.router.routerContextTokens ?? 32768 }
+    // MARK: 4. settings
 
     /// Tools that have used Ghost State, plus Claude Code (which always sends its own model names).
     private var knownTools: [String] {
@@ -301,11 +288,11 @@ struct RouterSettings: View {
         return Array(seen.union(["Claude Code"])).sorted()
     }
 
-    var body: some View {
+    private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
+            CardTitle(title: "How the address behaves", systemImage: "slider.horizontal.3")
             SettingRow(title: "Port", detail: "Change it if another app needs \(String(app.routerPort)). Tools you set up before then need the new address.") {
                 PortField(current: app.routerPort) { p in var s = GhostSettings(); s.routerPort = p; app.updateRouter(s) }
-                    .labelsHidden()   // the row already says "Port"; a Settings form would repeat it
             }
             if let why = app.router.routerError {
                 Label(why, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Spectral.danger)
@@ -341,6 +328,7 @@ struct RouterSettings: View {
             }
             .padding(.leading, 2)
         }
+        .spectralCard(padding: 22)
     }
 }
 

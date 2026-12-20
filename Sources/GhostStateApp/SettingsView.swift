@@ -120,10 +120,6 @@ struct SettingsView: View {
                 Text("Puts the ghoststate command in \(CommandLineTool.defaultLink), so it works in any Terminal window: ghoststate status, ghoststate claude MODEL, and the rest.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Router") {
-                RouterSettings()
-                    .padding(.vertical, 4)
-            }
             Section("Helper") {
                 LabeledContent("Version", value: app.state?.version ?? "—")
                 LabeledContent("API", value: "http://127.0.0.1:\(app.config.port)/v1")
