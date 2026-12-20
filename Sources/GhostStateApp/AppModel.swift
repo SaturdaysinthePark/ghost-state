@@ -459,6 +459,8 @@ final class AppModel {
             if !choices.isEmpty {
                 let fits = choices.contains { $0.fit.verdict != .tooBig && $0.unsupported == nil }
                 if knownFits[repo] != fits { knownFits[repo] = fits }
+                let now = choices.contains { $0.fit.verdict == .fits && $0.unsupported == nil }
+                if knownFitsNow[repo] != now { knownFitsNow[repo] = now }
             }
             return choices
         } catch { if !check { report(error) }; return [] }
@@ -467,6 +469,14 @@ final class AppModel {
     /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
     /// Discover's list guesses from the parameter count in the name; this replaces the guess (DISC-02).
     private(set) var knownFits: [String: Bool] = [:]
+    /// Whether any of its downloads fits in what is free right now (green), once known.
+    private(set) var knownFitsNow: [String: Bool] = [:]
+    /// Green (true) or amber (false) for a model the Mac can hold: the same answer its card gives.
+    func fitsNow(_ m: HubModel) -> Bool {
+        if let known = knownFitsNow[m.id] { return known }
+        guard let b = m.facts.typicalBytes, let free = state?.system.availableBytes else { return false }
+        return FitEstimate.fitsNow(fileBytes: b, availableBytes: Int64(free))
+    }
     /// Fits, too big, or unknown (nil): the real answer when known, else the guess from the name.
     func likelyFits(_ m: HubModel, memoryBytes: UInt64) -> Bool? {
         knownFits[m.id] ?? m.facts.likelyFits(memoryBytes: memoryBytes)

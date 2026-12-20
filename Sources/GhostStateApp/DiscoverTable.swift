@@ -8,6 +8,8 @@ struct DiscoverRow: Identifiable {
     let model: HubModel
     let engines: [EngineBadge]
     let fits: Bool?
+    /// Fits in the memory free now (green), as opposed to once apps are closed (amber).
+    let fitsNow: Bool
     /// Already downloaded (a model in the library came from this repository).
     let inLibrary: Bool
     var id: String { model.id }
@@ -22,7 +24,7 @@ struct DiscoverRow: Identifiable {
     var likes: Int { model.likes ?? 0 }
     var updated: Date { model.lastModified ?? .distantPast }
     /// Fits first, unknown next, too big last.
-    var fitRank: Int { fits == true ? 0 : fits == nil ? 1 : 2 }
+    var fitRank: Int { fits == true ? (fitsNow ? 0 : 1) : fits == nil ? 2 : 3 }
     /// Engines that run it, the ones installed first when sorting.
     var engineRank: Int { engines.count * 2 + (engines.contains { $0.installed } ? 1 : 0) }
 }
@@ -41,7 +43,8 @@ struct DiscoverTable: View {
             let engines = app.adapters.filter { $0.runsHubRepo(m) }.map { a in
                 DiscoverRow.EngineBadge(id: a.id, name: a.displayName, installed: app.engines.first { $0.id == a.id }?.installed == true)
             }
-            return DiscoverRow(model: m, engines: engines, fits: app.likelyFits(m, memoryBytes: memoryBytes),
+            let fits = app.likelyFits(m, memoryBytes: memoryBytes)
+            return DiscoverRow(model: m, engines: engines, fits: fits, fitsNow: fits == true && app.fitsNow(m),
                                inLibrary: have.contains(m.id.lowercased()))
         }
     }
@@ -97,7 +100,10 @@ struct DiscoverTable: View {
             .width(min: 62, ideal: 80)
             TableColumn("Fits", value: \.fitRank) { r in
                 switch r.fits {
-                case .some(true): Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok).help("Fits this Mac")
+                case .some(true) where r.fitsNow:
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok).help("Fits in the memory free now")
+                case .some(true):
+                    Image(systemName: "checkmark.circle").foregroundStyle(Spectral.amber).help("Fits this Mac if you close apps")
                 case .some(false): Text("Too big").font(.caption).foregroundStyle(Spectral.danger).help("More than this Mac can hold")
                 case .none: Text("–").foregroundStyle(Spectral.inkTertiary).help("Size unknown")
                 }

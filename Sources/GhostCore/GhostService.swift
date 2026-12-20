@@ -157,7 +157,8 @@ public struct HubChoice: Codable, Sendable, Hashable {
             guard FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram) else { break }
             fit.verdict = .tight
             fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(ByteFormat.macMemory(UInt64(ram))), "
-                + "and \(gb(fit.budgetBytes)) is free right now. Close other apps or stop the running model before you start it."
+                + "and \(gb(fit.budgetBytes)) is free right now. Close other apps"
+                + (freedByStopping > 0 ? " or stop the running model" : "") + " before you start it."
         }
         return fit
     }

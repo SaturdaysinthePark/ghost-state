@@ -452,6 +452,13 @@ func makeHubChecks() -> [Check] { [
         // It fits the Mac, not what is free this second: amber, never the red "too big".
         expectEqual(smallest.verdict, .tight)
         expect(smallest.message.hasPrefix("Fits this Mac if you close apps"), smallest.message)
+        // Nothing is running, so there is no model to stop; with one running, stopping it is offered.
+        expect(!smallest.message.contains("running model"), smallest.message)
+        expect(HubChoice.judge(v[0], memory: busy, freedByStopping: 2 << 30).message.contains("stop the running model"), "offered when one runs")
+        // The list's mark says the same as the card: the Mac can hold it, but not with 14.7 GB free (amber).
+        let typical = facts.typicalBytes ?? 0
+        expectEqual(FitEstimate.fitsNow(fileBytes: typical, availableBytes: Int64(busy.availableBytes)), false)
+        expectEqual(FitEstimate.fitsNow(fileBytes: 4 << 30, availableBytes: Int64(busy.availableBytes)), true)
         // Recommended: the largest the Mac can hold (its Q4_K_M is 38.6 GB, too big here), not the worst one.
         let choices = v.map { HubChoice(variant: $0, fit: HubChoice.judge($0, memory: busy, freedByStopping: 0), downloaded: false) }
         expectEqual(Hub.recommended(choices), "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS")

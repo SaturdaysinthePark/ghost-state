@@ -94,6 +94,12 @@ public struct FitEstimate: Codable, Sendable, Hashable {
 
     /// What a GGUF download of `fileBytes` needs at Discover's context, as `estimate` counts it
     /// when the model's layout is not known yet.
+    /// Whether a download of this size fits in what is free now, with room to spare: Discover's
+    /// green mark. The Mac holding it at all (amber) is `macCanHold`.
+    public static func fitsNow(fileBytes: Int64, availableBytes: Int64) -> Bool {
+        roughNeed(fileBytes: fileBytes) + roomToSpare <= availableBytes
+    }
+
     public static func roughNeed(fileBytes: Int64) -> Int64 {
         fileBytes + Int64(1 << 30) + fileBytes / 50 + Int64(discoverContext) * 128 * 1024
     }
