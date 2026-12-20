@@ -47,7 +47,7 @@ struct AppsMemoryCard: View {
                     }
                 }
                 HStack {
-                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so they add up to more than Apps on the Now tab, and quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
+                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so they add up to more than Apps on the Memory card, and quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
                         .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if apps.filter({ $0.bundlePath != nil }).count > 6 {
