@@ -115,10 +115,17 @@ final class AppModel {
                 if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
                 Task { await checkForUpdates() }
                 Task { await refreshVersions() }
+                var lastRetireCheck = Date()
                 for try await s in c.events() {
                     apply(s)
                     connection = .connected
                     delay = 0.5
+                    // An outdated helper that was busy when the app connected (a download, a start) is left
+                    // serving; try again every few minutes, so it does not wait for the next launch (LIFE-02).
+                    if Date().timeIntervalSince(lastRetireCheck) > 300 {
+                        lastRetireCheck = Date()
+                        if await HelperInfo.retireOutdated(helper: Self.helperPath) { break }   // reconnect to the new one
+                    }
                 }
             } catch {
                 connection = .failed(error.localizedDescription)
