@@ -252,8 +252,8 @@ struct ModelsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
                         // Always a second line, so every row is the same height: who made it, and what it is.
-                        Text([m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? nil : "with \(m.usesSummary)"]
-                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(Array(NSOrderedSet(array: [m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
+                                .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if app.isRunning(m) { StatusPill(text: "Running", color: .green) }

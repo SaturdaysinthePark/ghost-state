@@ -310,7 +310,7 @@ struct QuickStartCard: View {
                     FavoriteStar(model: m)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle).help(m.name)
-                        Text([m.parameters, ModelNames.chip(m), ModelNames.size(m)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text([m.parameters, ModelNames.chip(m), m.sizeBytes > 0 ? ModelNames.size(m) : ""].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()

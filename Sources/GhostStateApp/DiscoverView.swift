@@ -128,7 +128,7 @@ struct DiscoverView: View {
                 }
                 DownloadQueue()
             }
-            .frame(minWidth: asTable ? 560 : 440, idealWidth: asTable ? 760 : 440, maxWidth: asTable ? .infinity : 440)
+            .frame(minWidth: asTable ? 400 : 360, idealWidth: asTable ? 760 : 440, maxWidth: asTable ? .infinity : 440)
             Divider()
             Group {
                 if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
@@ -138,7 +138,7 @@ struct DiscoverView: View {
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
                 }
             }
-            .frame(minWidth: asTable ? 380 : nil, idealWidth: asTable ? 420 : nil, maxWidth: asTable ? 460 : .infinity, maxHeight: .infinity)
+            .frame(minWidth: 320, idealWidth: asTable ? 420 : nil, maxWidth: asTable ? 460 : .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
@@ -812,8 +812,9 @@ struct ModelCard: View {
                 Button { withAnimation(Spectral.quick) { index = i } } label: {
                     HStack(spacing: 10) {
                         Circle().fill(ch.unsupported != nil ? Spectral.danger : color(ch.fit.verdict)).frame(width: 7, height: 7)
-                        Text(ch.variant.name).lineLimit(1).truncationMode(.middle)
+                        Text(ch.variant.label).lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(ch.unsupported != nil ? Color.secondary : Color.primary)
+                            .help(ch.variant.name)
                         let tier = QuantTier.label(ch.variant.label)
                         if !tier.isEmpty { Text(tier).font(.caption).foregroundStyle(Spectral.inkTertiary) }
                         if ch.unsupported != nil { Text("Won't run").font(.caption).foregroundStyle(Spectral.danger) }
