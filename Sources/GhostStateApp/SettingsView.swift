@@ -17,7 +17,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Ghost State models") {
+            Section("Downloads go to") {
                 LabeledContent {
                     Button("Show in Finder") {
                         let dir = GhostPaths.modelsDirectory
@@ -28,10 +28,10 @@ struct SettingsView: View {
                     Text(Fmt.path(GhostPaths.modelsDirectory))
                         .font(.callout.monospaced())
                 }
-                Text("Copies Ghost State makes (such as one-file copies for Splash) are kept here. The folder is hidden in Finder, like ~/.ollama and ~/.lmstudio.")
+                Text("Models you download in Discover, and copies Ghost State makes (such as one-file copies for Splash), are kept here. The folder is hidden in Finder, like ~/.ollama and ~/.lmstudio.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Model folders") {
+            Section("Also look in") {
                 Text("Ghost State always looks in its own folder, the Hugging Face cache, LM Studio, Ollama and ComfyUI. Add any other folders that hold GGUF files.")
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(folders, id: \.self) { f in
@@ -46,8 +46,9 @@ struct SettingsView: View {
                 }
                 Button("Add Folder…") { pickFolder() }
             }
-            Section("Memory") {
-                Picker("Stop idle models", selection: Binding(get: { app.idleMinutes ?? 0 }, set: { app.setIdle($0 == 0 ? nil : $0) })) {
+            // Both idle settings in one place (UX S3).
+            Section("When a model sits unused") {
+                Picker("Stop it", selection: Binding(get: { app.idleMinutes ?? 0 }, set: { app.setIdle($0 == 0 ? nil : $0) })) {
                     Text("Never").tag(0)
                     Text("After 15 minutes").tag(15)
                     Text("After 30 minutes").tag(30)
@@ -56,16 +57,16 @@ struct SettingsView: View {
                 }
                 Text("Frees memory when a model has had no requests for a while. Works for any model whose requests go through Ghost State's router, and for engines that report their own activity (llama.cpp, Splash).")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Notifications") {
-                Picker("Remind me about idle models", selection: $reminderMinutes) {
+                Picker("Remind me", selection: $reminderMinutes) {
                     Text("Never").tag(0)
                     Text("After 15 minutes").tag(15)
                     Text("After 30 minutes").tag(30)
                     Text("After 1 hour").tag(60)
                 }
-                Text("A reminder with a Stop button, once per idle stretch. When your Mac is short of memory it comes after 10 minutes. Not sent if Ghost State would stop the model sooner itself.")
+                Text("A notification with a Stop button, once per idle stretch. When your Mac is short of memory it comes after 10 minutes. Not sent if Ghost State would stop the model sooner itself.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Notifications") {
                 Toggle("When a download finishes", isOn: $notifyDownloads).accessibilityLabel("When a download finishes")
                 Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished).accessibilityLabel("When a start, benchmark or other task finishes")
                 Toggle("When memory is short while a model runs (at most once an hour)", isOn: $notifyMemory).accessibilityLabel("When memory is short while a model runs (at most once an hour)")
