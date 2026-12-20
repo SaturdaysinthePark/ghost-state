@@ -489,7 +489,9 @@ struct ModelInspector: View {
                         HStack(spacing: 6) {
                             Text("Also runs on \(model.enginesNotInstalled.map(app.engineName).joined(separator: ", ")), not installed.")
                                 .font(.caption).foregroundStyle(Spectral.inkTertiary)
-                            Button("Engines…") { app.linkScreen = .engines }.buttonStyle(.link).font(.caption)
+                            Button(model.enginesNotInstalled.count == 1 ? "Install…" : "Engines…") { app.showEngine(model.enginesNotInstalled.first) }
+                                .buttonStyle(.link).font(.caption)
+                                .help("Opens Engines on \(app.engineName(model.enginesNotInstalled.first ?? ""))")
                         }
                     }
                 }

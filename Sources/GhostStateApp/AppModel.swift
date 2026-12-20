@@ -16,6 +16,9 @@ final class AppModel {
     var connection: Connection = .connecting
     /// Set by a ghoststate:// link; the main window follows it.
     var linkScreen: SidebarItem?
+    /// The engine the Engines screen should show when it opens (a link from a model to its missing engine).
+    var linkEngine: String?
+    func showEngine(_ id: String?) { linkEngine = id; linkScreen = .engines }
     /// The ⌘K command palette is open.
     var showPalette = false
     /// A start waiting on the "Start model?" preview.

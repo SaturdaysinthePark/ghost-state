@@ -38,7 +38,11 @@ struct EnginesView: View {
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Engines")
-        .onAppear { if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id } }
+        .onAppear {
+            if let id = app.linkEngine { selection = id; app.linkEngine = nil }
+            if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id }
+        }
+        .onChange(of: app.linkEngine) { if let id = app.linkEngine { selection = id; app.linkEngine = nil } }
         .task { await app.refreshVersions() }
     }
 }
