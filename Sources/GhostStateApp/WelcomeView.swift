@@ -45,6 +45,14 @@ struct WelcomeView: View {
 
             step(3, "Use them anywhere", systemImage: "point.3.filled.connected.trianglepath.dotted") {
                 Text("Coding tools and scripts can use any model at \(ConnectGuide.baseURL(port: app.routerPort))/v1; Ghost State starts the model on demand. The Connect screen has settings for Claude Code, OpenCode and Cline.")
+                if app.commandLineStatus != .installed {
+                    // From a disk image the `ghoststate` command is inside the app, not on the PATH (CLI-01).
+                    HStack(spacing: 6) {
+                        Text("Prefer the terminal? Add the ghoststate command.").foregroundStyle(.secondary)
+                        Button("Install Command Line Tool…") { app.installCommandLineTool() }.buttonStyle(.link)
+                    }
+                    .font(.callout)
+                }
             }
 
             Toggle("Open Ghost State at login", isOn: Binding(get: { app.opensAtLogin }, set: { app.opensAtLogin = $0 }))
