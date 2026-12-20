@@ -78,6 +78,7 @@ struct ModelsView: View {
                 .disabled(app.loadingModels)
                 .help("Look for new or removed models")
                 Button { showInspector.toggle() } label: { Label("Details", systemImage: "sidebar.trailing") }
+                    .help(showInspector ? "Hide the model's details" : "Show the selected model's details")
             }
         }
         .onChange(of: selection) { if selection != nil { showInspector = true } }

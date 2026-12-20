@@ -43,6 +43,10 @@ struct HeaderActivity: View {
             let bad = problems(ctx.date)
             Button { open.toggle() } label: { icon(problem: !bad.isEmpty) }
                 .help(running.isEmpty ? "Activity" : "\(running.count) running · click for details")
+                // Its own name: inside the toolbar's single item VoiceOver otherwise read the
+                // neighbouring Start a Model menu's label for it (UX O6).
+                .accessibilityLabel(running.isEmpty ? (bad.isEmpty ? "Activity" : "Activity, \(bad.count) problem\(bad.count == 1 ? "" : "s")")
+                                    : "Activity, \(running.count) running")
                 .popover(isPresented: $open, arrowEdge: .bottom) { content(now: ctx.date) }
         }
     }

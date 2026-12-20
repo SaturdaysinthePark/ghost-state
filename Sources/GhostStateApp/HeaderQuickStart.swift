@@ -49,11 +49,16 @@ struct HeaderQuickStart: View {
                     Label("Start a Model", systemImage: "play.fill").labelStyle(.titleAndIcon)
                 }
                 .help("Start a model. A tick means it fits in memory now; a triangle, that it would squeeze other apps.")
+                .accessibilityLabel("Start a Model")
             }
             HeaderActivity()
             Button { app.showPalette = true } label: { Image(systemName: "magnifyingglass") }
                 .help("Start, stop or find anything (⌘K)")
+                .accessibilityLabel("Search")
+                .accessibilityHint("Start, stop or find anything")
         }
+        // Each control is its own element: as one combined item VoiceOver named them all "Start a Model" (UX O6).
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder private func startItem(_ m: ModelRecord) -> some View {
