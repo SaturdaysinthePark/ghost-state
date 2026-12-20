@@ -102,3 +102,34 @@ extension ModelRecord {
         }
     }
 }
+
+/// Plain words for a quantization, for people who don't read "IQ3_XXS" (UX D3).
+public enum QuantTier {
+    /// "Smallest", "Small", "Balanced", "High quality" or "Best quality"; "" when the label says nothing.
+    public static func label(_ quant: String) -> String {
+        let u = quant.uppercased()
+        guard let bits = bits(u) else { return "" }
+        switch bits {
+        case ..<2.5: return "Smallest"
+        case ..<3.5: return "Small"
+        case ..<4.5: return "Balanced"
+        case ..<7: return "High quality"
+        default: return "Best quality"
+        }
+    }
+
+    /// Roughly how many bits a weight takes, read from the label.
+    static func bits(_ u: String) -> Double? {
+        if u.contains("BF16") || u.contains("F16") || u.contains("F32") { return 16 }
+        if u.contains("FP8") || u.contains("Q8") || u.contains("INT8") || u.contains("8-BIT") || u.contains("8BIT") { return 8 }
+        if u.contains("FP4") || u.contains("INT4") { return 4 }
+        if let r = u.range(of: #"(\d+)\s*-?\s*BIT"#, options: .regularExpression) {
+            return Double(u[r].filter(\.isNumber))
+        }
+        // Q4_K_M, IQ3_XXS, UD-Q2_K_XL, PTQ1_S: the digit after the Q.
+        if let r = u.range(of: #"Q(\d)"#, options: .regularExpression) {
+            return Double(u[r].dropFirst())
+        }
+        return nil
+    }
+}

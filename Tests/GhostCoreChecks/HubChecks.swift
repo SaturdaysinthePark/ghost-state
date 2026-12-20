@@ -77,6 +77,12 @@ func makeHubChecks() -> [Check] { [
         }
         expect(ModelNames.title(name: "Q4-Chat") == "Q4-Chat", "a name that is only a quant-like word is kept")
     }),
+    ("names: quantizations get plain tiers (UX D3)", {
+        let cases = ["IQ1_S": "Smallest", "UD-Q2_K_XL": "Smallest", "IQ3_XXS": "Small", "Q4_K_M": "Balanced", "4-bit": "Balanced",
+                     "Q5_K_M": "High quality", "Q6_K": "High quality", "Q8_0": "Best quality", "BF16": "Best quality", "": "",
+                     "MXFP4": "Balanced", "PTQ1_S": "Smallest"]
+        for (q, want) in cases { expect(QuantTier.label(q) == want, "\(q): \(QuantTier.label(q))") }
+    }),
     ("names: parts are told apart from models, and a model says what it brings in (UX M1)", {
         var m = ModelRecord(id: "a", name: "SuperMuse-Glimmer-1.5-Q4_K_M", path: "/m/a.gguf", sizeBytes: 1, format: .gguf, quant: "Q4_K_M",
                             source: "", sourceKind: .lmstudio, engines: [], notes: "", kind: .text)

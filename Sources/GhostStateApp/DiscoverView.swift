@@ -549,6 +549,7 @@ struct ModelCard: View {
     @State private var loading = true
     @State private var summary = ""
     @State private var index = 0
+    @State private var showAllChoices = false
     @State private var startWhenDone = true
     @State private var verifying = false
 
@@ -710,7 +711,10 @@ struct ModelCard: View {
         return VStack(alignment: .leading, spacing: Spectral.Space.m) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Quality").font(.headline)
-                Text(ch.variant.label).font(.headline).foregroundStyle(Spectral.cobalt)
+                let tier = QuantTier.label(ch.variant.label)
+                if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt) }
+                Text(ch.variant.label).font(tier.isEmpty ? .headline : .callout)
+                    .foregroundStyle(tier.isEmpty ? Spectral.cobalt : Spectral.inkSecondary)
                     .lineLimit(1).truncationMode(.middle)
                 if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
                 Spacer()
@@ -790,15 +794,28 @@ struct ModelCard: View {
         }
     }
 
+    /// The slider already picks a size; the full list is for people who know what each one is,
+    /// so it opens closed, showing only how many there are (UX D2).
     private var allChoices: some View {
+        DisclosureGroup(isExpanded: $showAllChoices) {
+            choiceRows.padding(.top, 6)
+        } label: {
+            Text("All sizes (\(choices.count))").font(.headline)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(Spectral.quick) { showAllChoices.toggle() } }
+        }
+    }
+
+    private var choiceRows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("All downloads").font(.headline).padding(.bottom, 8)
             ForEach(Array(choices.enumerated()), id: \.element.variant.name) { i, ch in
                 Button { withAnimation(Spectral.quick) { index = i } } label: {
                     HStack(spacing: 10) {
                         Circle().fill(ch.unsupported != nil ? Spectral.danger : color(ch.fit.verdict)).frame(width: 7, height: 7)
                         Text(ch.variant.name).lineLimit(1).truncationMode(.middle)
                             .foregroundStyle(ch.unsupported != nil ? Color.secondary : Color.primary)
+                        let tier = QuantTier.label(ch.variant.label)
+                        if !tier.isEmpty { Text(tier).font(.caption).foregroundStyle(Spectral.inkTertiary) }
                         if ch.unsupported != nil { Text("Won't run").font(.caption).foregroundStyle(Spectral.danger) }
                         if i == recommended { Text("Recommended").font(.caption).foregroundStyle(Spectral.mint) }
                         Spacer()
