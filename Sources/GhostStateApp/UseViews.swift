@@ -8,6 +8,9 @@ import SwiftUI
 struct ConnectView: View {
     @Environment(AppModel.self) private var app
     @AppStorage("connectTool") private var toolID = ConnectGuide.Tool.claudeCode.rawValue
+    /// Whether the tool was picked by hand; until then Connect opens on the first tool found on this Mac.
+    @AppStorage("connectToolChosen") private var toolChosen = false
+    @State private var installedTools: [ConnectGuide.Tool] = []
     @State private var modelName = ""
     /// When setup began: "Check it works" counts requests from then on (a tool or model picked now,
     /// or the last ten minutes when the screen opens), never yesterday's.
@@ -39,6 +42,11 @@ struct ConnectView: View {
             }
         }
         .task {
+            let found = await Task.detached { ConnectGuide.Tool.detected() }.value
+            installedTools = found
+            if !toolChosen, let first = found.first { toolID = first.rawValue }
+        }
+        .task {
             // Keep "Check it works" and the connected tools current while this screen is open.
             while !Task.isCancelled {
                 await app.refreshActivity()
@@ -48,6 +56,18 @@ struct ConnectView: View {
         // Picking a tool or a model starts setup over: only what arrives from then on counts.
         .onChange(of: toolID) { setupSince = Date() }
         .onChange(of: modelName) { old, _ in if !old.isEmpty { setupSince = Date() } }
+    }
+
+    /// Every other tool, by group, for the "Something else" menu.
+    private func otherToolOptions(excluding found: [ConnectGuide.Tool]) -> [Dropdown<String>.Option] {
+        var out: [Dropdown<String>.Option] = []
+        for group in ConnectGuide.Tool.Group.allCases {
+            let tools = ConnectGuide.Tool.allCases.filter { $0.group == group && !found.contains($0) }
+            for (i, t) in tools.enumerated() {
+                out.append(.init(value: t.rawValue, title: "\(t.title)  ·  \(group.rawValue)", dividerAfter: i == tools.count - 1))
+            }
+        }
+        return out
     }
 
     // MARK: 1. the address
@@ -86,18 +106,25 @@ struct ConnectView: View {
             CardTitle(title: "Set up a tool", systemImage: "wand.and.stars")
 
             Step(number: 1, title: "Pick what you use") {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(ConnectGuide.Tool.Group.allCases, id: \.self) { group in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(group.rawValue).font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
-                                ForEach(ConnectGuide.Tool.allCases.filter { $0.group == group }) { t in
-                                    ToolTile(tool: t, selected: t == tool, connected: lastRequest(from: t) != nil) {
-                                        withAnimation(Spectral.quick) { toolID = t.rawValue }
-                                    }
+                // Tools found on this Mac as tiles; everything else in one menu, not 17 tiles (UX K1).
+                VStack(alignment: .leading, spacing: 10) {
+                    let found = installedTools
+                    if !found.isEmpty {
+                        Text("On this Mac").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                            ForEach(found) { t in
+                                ToolTile(tool: t, selected: t == tool, connected: lastRequest(from: t) != nil) {
+                                    withAnimation(Spectral.quick) { toolID = t.rawValue; toolChosen = true }
                                 }
                             }
                         }
+                    }
+                    HStack(spacing: 8) {
+                        Text(found.isEmpty ? "App" : "Something else").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                        Dropdown(otherToolOptions(excluding: found), selection: Binding(
+                            get: { found.contains(tool) ? "" : toolID },
+                            set: { if !$0.isEmpty { toolID = $0; toolChosen = true } }), placeholder: "Choose an app")
+                            .frame(maxWidth: 260)
                     }
                 }
             }

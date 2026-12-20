@@ -449,3 +449,48 @@ public enum RouterChat {
         }
     }
 }
+
+extension ConnectGuide.Tool {
+    /// Where this tool shows up when it is installed: programs on PATH, apps, or editor extensions
+    /// (folder name prefixes under ~/.vscode/extensions). Scripts (Python, curl) are never "found":
+    /// they are always there, so they would crowd out the apps people actually use.
+    var footprints: (programs: [String], apps: [String], extensions: [String]) {
+        switch self {
+        case .claudeCode: (["claude"], [], [])
+        case .openCode: (["opencode"], ["OpenCode.app"], [])
+        case .aider: (["aider"], [], [])
+        case .goose: (["goose"], ["Goose.app"], [])
+        case .codex: (["codex"], ["Codex.app"], [])
+        case .xcode: ([], ["Xcode.app"], [])
+        case .zed: (["zed"], ["Zed.app"], [])
+        case .vscode: (["code"], ["Visual Studio Code.app"], [])
+        case .continueDev: ([], [], ["continue.continue-"])
+        case .cline: ([], [], ["saoudrizwan.claude-dev-"])
+        case .roo: ([], [], ["rooveterinaryinc.roo-cline-"])
+        case .openWebUI: (["open-webui"], [], [])
+        case .jan: ([], ["Jan.app"], [])
+        case .raycast: ([], ["Raycast.app"], [])
+        case .llm: (["llm"], [], [])
+        case .python, .curl: ([], [], [])
+        }
+    }
+
+    public static func onPath(_ name: String) -> Bool {
+        Supervisor.resolve(name, path: ProcessInfo.processInfo.environment["PATH"] ?? "") != nil
+    }
+
+    /// Tools installed on this Mac, in gallery order (UX K1).
+    public static func detected(home: String = NSHomeDirectory(),
+                                program: (String) -> Bool = ConnectGuide.Tool.onPath,
+                                exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                                list: (String) -> [String] = { (try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? [] }) -> [ConnectGuide.Tool] {
+        let extensions = list(home + "/.vscode/extensions") + list(home + "/.cursor/extensions")
+        return allCases.filter { tool in
+            let f = tool.footprints
+            if f.programs.contains(where: program) { return true }
+            if tool == .claudeCode, exists(home + "/.claude/local/claude") { return true }
+            if f.apps.contains(where: { exists("/Applications/" + $0) || exists(home + "/Applications/" + $0) }) { return true }
+            return f.extensions.contains { prefix in extensions.contains { $0.hasPrefix(prefix) } }
+        }
+    }
+}

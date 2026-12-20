@@ -77,6 +77,16 @@ func makeHubChecks() -> [Check] { [
         }
         expect(ModelNames.title(name: "Q4-Chat") == "Q4-Chat", "a name that is only a quant-like word is kept")
     }),
+    ("connect: tools on this Mac are found by program, app or editor extension (UX K1)", {
+        let home = "/Users/x"
+        let found = ConnectGuide.Tool.detected(home: home,
+            program: { ["opencode", "codex"].contains($0) },
+            exists: { $0 == "/Applications/Xcode.app" || $0 == home + "/.claude/local/claude" },
+            list: { $0 == home + "/.vscode/extensions" ? ["continue.continue-1.2.3-darwin-arm64", "ms-python.python-2026.1"] : [] })
+        expect(found == [.claudeCode, .openCode, .codex, .xcode, .continueDev], "\(found)")
+        let none = ConnectGuide.Tool.detected(home: home, program: { _ in false }, exists: { _ in false }, list: { _ in [] })
+        expect(none.isEmpty, "scripts are never 'found': \(none)")
+    }),
     ("names: quantizations get plain tiers (UX D3)", {
         let cases = ["IQ1_S": "Smallest", "UD-Q2_K_XL": "Smallest", "IQ3_XXS": "Small", "Q4_K_M": "Balanced", "4-bit": "Balanced",
                      "Q5_K_M": "High quality", "Q6_K": "High quality", "Q8_0": "Best quality", "BF16": "Best quality", "": "",
