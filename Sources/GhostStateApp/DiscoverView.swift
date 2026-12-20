@@ -711,6 +711,7 @@ struct ModelCard: View {
         return VStack(alignment: .leading, spacing: Spectral.Space.m) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Quality").font(.headline)
+                TermHelp(.quantization, .gguf, .mlx)
                 let tier = QuantTier.label(ch.variant.label)
                 if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt) }
                 Text(ch.variant.label).font(tier.isEmpty ? .headline : .callout)

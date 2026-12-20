@@ -179,6 +179,7 @@ struct MemoryFlow: View {
         VStack(alignment: .leading, spacing: Spectral.Space.l) {
             HStack {
                 Text("Where memory goes").font(.title3.weight(.semibold))
+                TermHelp(.context, .wired, .pressure)
                 Spacer()
                 Dropdown([.init(value: "", title: "Now", dividerAfter: true)] + app.textModels.map { .init(value: $0.id, title: "If I start \(ModelNames.line($0))") },
                          selection: $whatIf)

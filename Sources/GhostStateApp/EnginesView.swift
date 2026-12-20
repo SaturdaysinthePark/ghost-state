@@ -38,6 +38,7 @@ struct EnginesView: View {
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Engines")
+        .toolbar { ToolbarItem { TermHelp(.engine) } }
         .onAppear {
             if let id = app.linkEngine { selection = id; app.linkEngine = nil }
             if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id }

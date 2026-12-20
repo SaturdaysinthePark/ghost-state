@@ -92,6 +92,7 @@ struct MemoryCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 CardTitle(title: "Memory", systemImage: "memorychip")
+                TermHelp(.wired, .compressed, .swap, .pressure)
                 Spacer()
                 StatusPill(text: memory.pressure.label, color: memory.pressure.color)
                     .help("Memory pressure, as macOS reports it")

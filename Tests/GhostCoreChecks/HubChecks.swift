@@ -87,6 +87,12 @@ func makeHubChecks() -> [Check] { [
         let none = ConnectGuide.Tool.detected(home: home, program: { _ in false }, exists: { _ in false }, list: { _ in [] })
         expect(none.isEmpty, "scripts are never 'found': \(none)")
     }),
+    ("glossary: every term has a title and a short explanation (UX W2)", {
+        for t in Glossary.Term.allCases {
+            let sentences = t.explanation.split(whereSeparator: { ".!?".contains($0) }).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            expect(!t.title.isEmpty && (1...3).contains(sentences.count) && t.explanation.count < 260, "\(t): \(sentences.count) sentences, \(t.explanation.count) chars")
+        }
+    }),
     ("names: quantizations get plain tiers (UX D3)", {
         let cases = ["IQ1_S": "Smallest", "UD-Q2_K_XL": "Smallest", "IQ3_XXS": "Small", "Q4_K_M": "Balanced", "4-bit": "Balanced",
                      "Q5_K_M": "High quality", "Q6_K": "High quality", "Q8_0": "Best quality", "BF16": "Best quality", "": "",

@@ -203,3 +203,32 @@ struct EmptyState: View {
         ContentUnavailableView(title, systemImage: systemImage, description: Text(message))
     }
 }
+
+/// A small "?" that explains one or more terms in plain words (UX W2, O3).
+struct TermHelp: View {
+    let terms: [Glossary.Term]
+    init(_ terms: Glossary.Term...) { self.terms = terms }
+    @State private var open = false
+    var body: some View {
+        Button { open.toggle() } label: {
+            Image(systemName: "questionmark.circle").foregroundStyle(Spectral.inkTertiary)
+                .frame(minWidth: 20, minHeight: 20).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("What does \(terms.map(\.title).joined(separator: ", ")) mean?")
+        .accessibilityLabel("Explain \(terms.map(\.title).joined(separator: ", "))")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(terms, id: \.self) { t in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(t.title).font(.callout.weight(.semibold))
+                        Text(t.explanation).font(.callout).foregroundStyle(Spectral.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(width: 320)
+        }
+    }
+}

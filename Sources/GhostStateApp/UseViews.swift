@@ -77,6 +77,7 @@ struct ConnectView: View {
             HStack(spacing: 8) {
                 Circle().fill(Spectral.mint).frame(width: 8, height: 8).shadow(color: Spectral.mint, radius: 4)
                 Text("Your local AI address").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+                TermHelp(.router, .context)
                 Spacer()
                 CompatBadge(text: "OpenAI API")
                 CompatBadge(text: "Anthropic API")
