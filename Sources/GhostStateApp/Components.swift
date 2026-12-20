@@ -171,8 +171,9 @@ struct MemoryBar: View {
         let total = max(Double(m.totalBytes), 1)
         let wired = Double(m.wiredBytes) / total, compressed = Double(m.compressedBytes) / total
         let other = max(0, 1 - Double(m.availableBytes) / total - wired - compressed)
-        return [.init(fraction: wired, color: Spectral.lilac), .init(fraction: compressed, color: Spectral.amber),
-                .init(fraction: other, color: Spectral.cobalt)]
+        // Compressed memory is app memory squeezed: the apps colour, half the dots, next to the apps.
+        return [.init(fraction: wired, color: Spectral.lilac), .init(fraction: other, color: Spectral.cobalt),
+                .init(fraction: compressed, color: Spectral.cobalt, sparse: true)]
     }
 }
 

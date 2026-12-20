@@ -116,12 +116,15 @@ struct FilterChips: View {
     }
 }
 
-/// A 3×3 dot swatch: how a series looks in a halftone chart.
+/// A 3×3 dot swatch: how a series looks in a halftone chart. Sparse: every other dot.
 struct HalftoneSwatch: View {
     let color: Color
+    var sparse = false
     var body: some View {
         Canvas { ctx, _ in
-            for x in 0..<3 { for y in 0..<3 { ctx.fill(Path(CGRect(x: Double(x) * 4, y: Double(y) * 4, width: 2.6, height: 2.6)), with: .color(color)) } }
+            for x in 0..<3 { for y in 0..<3 where !sparse || (x + y) % 2 == 0 {
+                ctx.fill(Path(CGRect(x: Double(x) * 4, y: Double(y) * 4, width: 2.6, height: 2.6)), with: .color(color))
+            } }
         }
         .frame(width: 11, height: 11)
         .accessibilityHidden(true)
@@ -283,9 +286,14 @@ struct ChoiceChips: View {
 }
 
 /// A bar made of dots: each segment a run of coloured dot columns over a faint dot floor, which is
-/// what is left (free memory, say).
+/// what is left (free memory, say). Where two parts meet they dither into each other over a few
+/// columns instead of meeting at a hard edge. A sparse segment draws every other dot: the same thing
+/// as its neighbour, thinner (compressed memory next to app memory, say).
 struct HalftoneBar: View {
-    struct Segment: Hashable { var fraction: Double; var color: Color }
+    struct Segment: Hashable {
+        var fraction: Double; var color: Color; var sparse = false
+        init(fraction: Double, color: Color, sparse: Bool = false) { self.fraction = fraction; self.color = color; self.sparse = sparse }
+    }
     let segments: [Segment]
     var height: CGFloat = 14
 
@@ -302,20 +310,40 @@ struct HalftoneBar: View {
         var floor = Path()
         for c in 0..<columns { for r in 0..<rows { floor.addRect(CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: dot, height: dot)) } }
         ctx.fill(floor, with: .color(Spectral.inkTertiary.opacity(0.22)))
+        guard columns > 0 else { return }
+        // Which segment owns each column (-1: the floor).
+        var owner = Array(repeating: -1, count: columns)
         var start = 0
-        for s in segments {
+        for (i, s) in segments.enumerated() {
             let count = Int((Double(columns) * min(1, max(0, s.fraction))).rounded())
             guard count > 0 else { continue }
             let end = min(columns, start + count)
-            var dots = Path()
-            for c in start..<end where !(c == end - 1 && end < columns && count > 1) {   // one empty column between segments
-                for r in 0..<rows { dots.addRect(CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: dot, height: dot)) }
-            }
+            for c in start..<end { owner[c] = i }
             let x0 = CGFloat(start) * step - 1, w = CGFloat(end - start) * step - 1
             ctx.fill(Path(roundedRect: CGRect(x: x0, y: -1, width: w, height: CGFloat(rows) * step), cornerRadius: 3), with: .color(s.color.opacity(0.12)))
-            ctx.fill(dots, with: .color(s.color))
             start = end
         }
+        // Each dot's owner, dithered across a few columns either side of every boundary.
+        let bayer: [[Double]] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+        let band = 4
+        var cell = Array(repeating: owner, count: rows)
+        for e in 1..<columns where owner[e] != owner[e - 1] {
+            let a = owner[e - 1], b = owner[e]
+            for c in max(0, e - band / 2)..<min(columns, e + band / 2) {
+                let t = (Double(c - (e - band / 2)) + 0.5) / Double(band)
+                for r in 0..<rows { cell[r][c] = bayer[r % 4][c % 4] / 16 >= t ? a : b }
+            }
+        }
+        var paths = Array(repeating: Path(), count: segments.count)
+        for r in 0..<rows {
+            for c in 0..<columns {
+                let o = cell[r][c]
+                guard o >= 0 else { continue }
+                if segments[o].sparse, (c + r) % 2 == 1 { continue }
+                paths[o].addRect(CGRect(x: CGFloat(c) * step, y: CGFloat(r) * step, width: dot, height: dot))
+            }
+        }
+        for (i, s) in segments.enumerated() { ctx.fill(paths[i], with: .color(s.color)) }
     }
 }
 
@@ -356,9 +384,10 @@ struct LegendItem: View {
     let name: String
     let value: String
     let color: Color
+    var sparse = false
     var body: some View {
         HStack(spacing: 6) {
-            HalftoneSwatch(color: color)
+            HalftoneSwatch(color: color, sparse: sparse)
             Text(name).foregroundStyle(Spectral.inkSecondary)
             if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink) }
         }

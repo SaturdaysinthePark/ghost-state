@@ -110,8 +110,8 @@ struct MemoryCard: View {
             FlowRow(spacing: 14) {
                 // A running model's weights are held by the GPU, which macOS counts as wired.
                 LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac)
-                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.amber)
                 LegendItem(name: "Apps (in memory now)", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt)
+                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true)
                 LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
             }
             Spacer(minLength: 0)
