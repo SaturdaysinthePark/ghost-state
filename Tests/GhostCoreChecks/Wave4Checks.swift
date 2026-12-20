@@ -135,6 +135,31 @@ func makeLinkChecks() -> [Check] { [
                     "/Applications/Google Chrome.app")
         expectEqual(AppMemory.outerBundle(of: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"), nil)
         expectEqual(AppMemory.outerBundle(of: "/usr/libexec/trustd"), nil)
+        // Root processes (lsiagentd, WindowServer, security agents) cannot be read directly: their
+        // figures come from `top`, which runs as root, and they are named under background processes.
+        let others = AppMemory.parseTop("""
+        Processes: 845 total
+        PID    MEM
+        543    2334M
+        417    1621M+
+        8134   634M-
+        93     12K
+        77     1.5G
+        """)
+        expectEqual(others[543], 2334 << 20); expectEqual(others[417], 1621 << 20); expectEqual(others[8134], 634 << 20)
+        expectEqual(others[93], 12 << 10); expectEqual(others[77], 3 << 29)
+        let snap = AppMemory.snapshot(otherUsers: [1: 900 << 20])            // launchd: root, unreadable to us
+        let launchd = snap.first { $0.name == "launchd" }
+        expectEqual(launchd?.bytes, 900 << 20); expectEqual(launchd?.category, .background)
+        expectEqual(AppMemory.biggestBackground(snap, limit: 1).first?.name, snap.filter { $0.category == .background }.first?.name)
+        // Overview's "macOS and apps": macOS itself is the wired memory a running model's pinned weights do not account for.
+        let gib: UInt64 = 1 << 30
+        let idleMac = MemoryInfo(totalBytes: 36 * gib, availableBytes: 12 * gib, wiredBytes: 6 * gib)
+        expectEqual(idleMac.systemSplit(systemBytes: 24 * gib, modelWeightsBytes: 0).macOS, 6 * gib)
+        expectEqual(idleMac.systemSplit(systemBytes: 24 * gib, modelWeightsBytes: 0).apps, 18 * gib)
+        let loaded = MemoryInfo(totalBytes: 36 * gib, availableBytes: 2 * gib, wiredBytes: 26 * gib)
+        expectEqual(loaded.systemSplit(systemBytes: 14 * gib, modelWeightsBytes: 20 * gib).macOS, 6 * gib)
+        expectEqual(loaded.systemSplit(systemBytes: 4 * gib, modelWeightsBytes: 20 * gib).macOS, 4 * gib)   // never more than the column
         expectEqual(AppMemory.category(bundleID: "com.microsoft.Word", declared: nil, path: "/Applications/Microsoft Word.app"), .office)
         expectEqual(AppMemory.category(bundleID: "com.google.Chrome", declared: "public.app-category.productivity", path: "/x"), .browsers)
         expectEqual(AppMemory.category(bundleID: "x.y", declared: "public.app-category.developer-tools", path: "/x"), .developer)
@@ -347,7 +372,11 @@ func makeRecipeChecks() -> [Check] { [
     ("splash: runs only the GGUF architectures it lists (read from its install, else the known list)", {
         let archs = SplashAdapter.architectures(splash: Files.isFile(atPath: "/opt/homebrew/bin/splash") ? "/opt/homebrew/bin/splash" : nil)
         expect(archs.contains("qwen4exp") && archs.contains("qwen35moe"), "\(archs.sorted())")
-        expect(!archs.contains("muse-glimmer") && !archs.contains("qwen3"), "Muse-Glimmer and Qwen3 are llama.cpp's")
+        expect(!archs.contains("qwen3"), "Qwen3 is llama.cpp's")
+        // Without an install to read, the built-in list (Splash 1.8) stands: no Muse-Glimmer. Splash 1.9
+        // added it, so an installed 1.9 is read as able to run it.
+        let known = SplashAdapter.architectures(splash: nil)
+        expect(known.contains("qwen35moe") && !known.contains("muse-glimmer") && !known.contains("qwen3"), "\(known.sorted())")
     }),
     ("splash: the draft it can't find is read from its startup error", {
         let log = "error: cannot prepare /x/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf: cannot resolve incoai/Qwen3.6-35B-A3B-DFlash2: no draft was given"

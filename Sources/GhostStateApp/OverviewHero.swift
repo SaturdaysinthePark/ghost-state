@@ -130,7 +130,7 @@ struct MemoryFlow: View {
     @State private var moving = true
     @State private var settleTask: Task<Void, Never>?
 
-    struct Stage { var title: String; var bytes: Double; var color: Color }
+    struct Stage { var title: String; var bytes: Double; var color: Color; var detail: String? = nil; var help: String? = nil }
     /// Memory is counted in binary gigabytes, as macOS shows it (a 36 GB Mac has 36 here).
     private let gib = 1_073_741_824.0
 
@@ -142,19 +142,24 @@ struct MemoryFlow: View {
         let footprint = Double(engine?.footprintBytes ?? 0)
         let weights = Double(engine?.weightsBytes ?? 0), working = max(0, footprint - weights)
         let system = max(0, total - free - footprint)
+        // "macOS and apps" in two: wired memory no app owns, and the apps (models' pinned weights come off the wired part).
+        let split = mem.systemSplit(systemBytes: UInt64(system), modelWeightsBytes: UInt64(weights))
+        let systemStage = Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary,
+                                detail: "macOS \(Fmt.memory(Int64(split.macOS))) · apps \(Fmt.memory(Int64(split.apps)))",
+                                help: "macOS: wired memory for the kernel, graphics and system extensions, which no app owns. Apps: everything else in use, including background processes and memory macOS has compressed.")
         if let m = app.model(id: whatIf), let fit = app.fit(m, context: app.router.routerContextTokens ?? 32768,
                                                               options: LaunchOptions(contextTokens: app.router.routerContextTokens ?? 32768)) {
             let w = Double(fit.weightsBytes), k = Double(fit.contextBytes + fit.overheadBytes)
             let left = total - system - w - k
             let note = left < 0 ? "Needs \(Fmt.memory(Int64(-left))) more: macOS would swap" : "\(Fmt.memory(Int64(left))) would be left"
             return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
-                     Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary),
+                     systemStage,
                      Stage(title: "\(m.name) weights", bytes: w, color: Spectral.cobalt),
                      Stage(title: "Context and working", bytes: k, color: Spectral.lilac),
                      Stage(title: "Left", bytes: left, color: left < 0 ? Spectral.danger : Spectral.mint)], left, note)
         }
         return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
-                 Stage(title: "macOS and apps", bytes: system, color: Spectral.inkSecondary),
+                 systemStage,
                  Stage(title: engine?.run.map { "\($0.modelName) weights" } ?? "Model weights", bytes: weights, color: Spectral.cobalt),
                  Stage(title: "Context and working", bytes: working, color: Spectral.lilac),
                  Stage(title: "Free", bytes: free, color: Spectral.mint)], free, nil)
@@ -177,7 +182,11 @@ struct MemoryFlow: View {
                         Text(s.title).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
                         Text(Fmt.memory(Int64(s.bytes))).font(Spectral.number(17))
                             .foregroundStyle(i == st.stages.count - 1 ? s.color : Spectral.ink)
+                        if let d = s.detail {
+                            Text(d).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                        }
                     }
+                    .help(s.help ?? "")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

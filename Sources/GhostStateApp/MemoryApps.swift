@@ -29,6 +29,16 @@ struct AppsMemoryCard: View {
                     if let models = modelsBytes, models > 0 {
                         LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac)
                     }
+                    if let wired = wiredBytes, wired > 0 {
+                        LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor)
+                            .help("Wired memory: the kernel, graphics and system extensions. No app owns it and nothing can quit it.")
+                    }
+                }
+                let background = AppMemory.biggestBackground(apps)
+                if !background.isEmpty {
+                    Text("Biggest background processes: " + background.map { "\($0.name) \(Fmt.memory(Int64($0.bytes)))" }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(2)
+                        .help("Processes outside any app: system services, and agents such as security or management software. Some run as another user and can't be quit from here.")
                 }
                 VStack(spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, a in
@@ -57,6 +67,12 @@ struct AppsMemoryCard: View {
     }
 
     private var modelsBytes: UInt64? { app.engines.compactMap(\.footprintBytes).reduce(0, +) }
+    /// The bar's wired share: the same figure the legend names.
+    private var wiredBytes: UInt64? {
+        guard let m = app.memory else { return nil }
+        return min(m.wiredBytes, m.totalBytes - min(m.totalBytes, m.availableBytes))
+    }
+    static let macOSColor = Spectral.ink.opacity(0.7)
 
     /// Memory in use right now (what is not free).
     private var inUse: Double { app.memory.map { Double($0.totalBytes) - Double($0.availableBytes) } ?? 0 }
@@ -76,7 +92,7 @@ struct AppsMemoryCard: View {
         let scale = sum > 0 ? max(0, used - wired) / sum : 0
         var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: Spectral.lilac)]
         for (c, b) in cats { out.append(.init(fraction: Double(b) * scale / total, color: Self.color(c))) }
-        out.append(.init(fraction: wired / total, color: Spectral.inkSecondary))
+        out.append(.init(fraction: wired / total, color: Self.macOSColor))
         return out
     }
 

@@ -35,7 +35,13 @@ extension AppModel {
     /// Reads every app's memory (off the main thread; about 20 ms).
     func refreshApps() async {
         let engines = Set(engines.compactMap { $0.run?.pid }.filter { $0 > 0 })
-        let apps = await Task.detached(priority: .utility) { AppMemory.snapshot(excluding: engines) }.value
+        // Root's agents and WindowServer are read through `top` (about half a second), once a minute.
+        if Date().timeIntervalSince(otherUsersRead) > 60 {
+            otherUsersRead = Date()
+            otherUsersMemory = await Task.detached(priority: .utility) { AppMemory.otherUsersFootprints() }.value
+        }
+        let others = otherUsersMemory
+        let apps = await Task.detached(priority: .utility) { AppMemory.snapshot(excluding: engines, otherUsers: others) }.value
         appUsage = apps
         appsUpdated = Date()
     }

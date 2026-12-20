@@ -43,7 +43,9 @@ public struct AppUsage: Codable, Sendable, Hashable, Identifiable {
 public enum AppMemory {
     /// Every app and background process this user runs, biggest first, leaving out `excluding`
     /// and their child processes (the model engines, counted separately).
-    public static func snapshot(excluding roots: Set<Int32> = []) -> [AppUsage] {
+    /// `otherUsers` gives figures for processes this user cannot read (root's agents, WindowServer),
+    /// from `otherUsersFootprints()`; without it they are left out.
+    public static func snapshot(excluding roots: Set<Int32> = [], otherUsers: [Int32: UInt64] = [:]) -> [AppUsage] {
         let needed = proc_listallpids(nil, 0)
         guard needed > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(needed) + 64)
@@ -58,7 +60,7 @@ public enum AppMemory {
         }
         var groups: [String: AppUsage] = [:]
         for pid in list where !underRoot(pid) {
-            guard let bytes = Processes.footprint(pid), bytes > 0, let path = executablePath(pid) else { continue }
+            guard let bytes = Processes.footprint(pid) ?? otherUsers[pid], bytes > 0, let path = executablePath(pid) else { continue }
             if let bundle = outerBundle(of: path) {
                 var g = groups[bundle] ?? {
                     let info = Bundle(path: bundle)?.infoDictionary
@@ -90,6 +92,51 @@ public enum AppMemory {
             }
         }
         return groups.values.sorted { $0.bytes > $1.bytes }
+    }
+
+    /// The memory of other users' processes (root's agents, WindowServer…), which this user cannot
+    /// read: from `top`, which runs as root and reports the same footprint Activity Monitor shows.
+    /// Only the biggest are asked for; the rest are small. About half a second, so call it sparingly.
+    public static func otherUsersFootprints(limit: Int = 40) -> [Int32: UInt64] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/top")
+        p.arguments = ["-l", "1", "-stats", "pid,mem", "-o", "mem", "-n", String(limit)]
+        let out = Pipe()
+        p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [:] }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { return [:] }
+        return parseTop(String(decoding: data, as: UTF8.self))
+    }
+
+    /// `top -stats pid,mem` rows ("543    2334M", "417  1621M+") as pid → bytes.
+    public static func parseTop(_ text: String) -> [Int32: UInt64] {
+        var out: [Int32: UInt64] = [:]
+        for line in text.split(separator: "\n") {
+            let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard f.count >= 2, let pid = Int32(f[0]) else { continue }
+            var v = String(f[1]).trimmingCharacters(in: CharacterSet(charactersIn: "+-"))
+            guard let unit = v.last else { continue }
+            let scale: Double
+            switch unit {
+            case "B": scale = 1
+            case "K": scale = 1024
+            case "M": scale = 1_048_576
+            case "G": scale = 1_073_741_824
+            case "T": scale = 1_099_511_627_776
+            default: continue
+            }
+            v.removeLast()
+            guard let n = Double(v) else { continue }
+            out[pid] = UInt64(n * scale)
+        }
+        return out
+    }
+
+    /// The biggest processes outside any app (agents, daemons, WindowServer), to name them.
+    public static func biggestBackground(_ apps: [AppUsage], limit: Int = 3) -> [AppUsage] {
+        Array(apps.filter { $0.category == .background }.sorted { $0.bytes > $1.bytes }.prefix(limit))
     }
 
     /// Totals per category, biggest first.
@@ -214,3 +261,14 @@ extension QuitAdvice {
     }
 }
 
+
+extension MemoryInfo {
+    /// Overview's "macOS and apps", in two: macOS itself (wired memory: the kernel, graphics and
+    /// system extensions, which no app owns and nothing can quit) and apps. A running model's pinned
+    /// weights are wired too but counted as the model, so they come off first.
+    public func systemSplit(systemBytes: UInt64, modelWeightsBytes: UInt64) -> (macOS: UInt64, apps: UInt64) {
+        let wired = wiredBytes > modelWeightsBytes ? wiredBytes - modelWeightsBytes : 0
+        let macOS = min(wired, systemBytes)
+        return (macOS, systemBytes - macOS)
+    }
+}

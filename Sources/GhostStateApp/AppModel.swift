@@ -28,6 +28,9 @@ final class AppModel {
     // What other apps use (see AppModel+Apps.swift).
     var appUsage: [AppUsage] = []
     var appsUpdated: Date?
+    /// Other users' processes' memory (root's agents, WindowServer), from `top`, and when it was read.
+    var otherUsersMemory: [Int32: UInt64] = [:]
+    var otherUsersRead: Date = .distantPast
     /// Shown on Overview when memory is short while a model runs: what quitting would free.
     var pressureNotice: PressureNotice?
     @ObservationIgnored var appLastActive: [String: Date] = [:]
