@@ -762,21 +762,30 @@ struct CompareView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            savedList.frame(width: 230)
+            savedList.frame(width: 200)
             Divider()
             comparison
+                // Never taller or wider than the window: the answers scroll inside their columns.
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         .navigationTitle("Compare")
         .onAppear {
             saved = SavedComparison.loadAll()
-            // The two smallest models that fit (each runs alone, so each needs the whole Mac).
-            let fitting = app.textModels
-                .filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict != .tooBig }
+            guard left.isEmpty && right.isEmpty else { return }
+            // Files only (Apple's built-in model has no size to weigh), smallest first: each runs alone.
+            let files = app.textModels.filter { $0.sizeBytes > 0 }
+            let fitting = files.filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict != .tooBig }
                 .sorted { $0.sizeBytes < $1.sizeBytes }
-            let rest = app.textModels.filter { m in !fitting.contains { $0.id == m.id } }.sorted { $0.sizeBytes < $1.sizeBytes }
+            // What only Ghost State can show: one model on two engines. Else the two smallest that fit.
+            if let m = fitting.first(where: { $0.engines.count >= 2 }) {
+                left = m.name; leftEngine = m.engines[0]
+                right = m.name; rightEngine = m.engines[1]
+                return
+            }
+            let rest = files.filter { m in !fitting.contains { $0.id == m.id } }.sorted { $0.sizeBytes < $1.sizeBytes }
             let names = (fitting + rest).map(\.name)   // fitting first; if only one fits, the next smallest
-            if left.isEmpty { left = names.first ?? "" }
-            if right.isEmpty { right = names.dropFirst().first ?? "" }
+            left = names.first ?? ""
+            right = names.dropFirst().first ?? ""
         }
         .onChange(of: selection) {
             guard let id = selection, id != currentID, let c = saved.first(where: { $0.id == id }) else { return }
@@ -893,8 +902,9 @@ struct CompareView: View {
                 .lineLimit(2...6)
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Text("Each side is started with its engine and context, asked, then the other: each gets the whole Mac's memory. Results are saved on the left.")
+                Text("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
                     .font(.caption).foregroundStyle(Spectral.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if suiteTask != nil {
                     Button("Stop Tests", systemImage: "stop.fill") { suiteTask?.cancel(); suiteTask = nil; running = nil }
@@ -920,6 +930,7 @@ struct CompareView: View {
                 column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
                 column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
         }
         .padding(16)
     }
@@ -944,12 +955,11 @@ struct CompareView: View {
             Dropdown(app.modelPickerOptions() + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
                      selection: selection, placeholder: "Choose a model")
             // The same model can be raced against itself on another engine or context.
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Dropdown([("", "Engine: Ghost State picks")] + engines(for: selection.wrappedValue).map { ($0, "Engine: \(app.engineName($0))") },
                          selection: engine, compact: true)
                 Dropdown([(0, "Context: default")] + [8192, 16384, 32768, 65536, 131072].map { ($0, "Context: \($0 / 1024)K") },
                          selection: context, compact: true)
-                Spacer(minLength: 0)
             }
             .font(.callout)
             if let m = measures[side.key], running != side.key {
@@ -971,7 +981,7 @@ struct CompareView: View {
             }
         }
         .glassCard(cornerRadius: Spectral.Radius.inner, padding: 12)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
     }
 
     /// Starts a side's model on its engine and context, and notes how long that took. Returns the
