@@ -124,6 +124,8 @@ public actor EngineManager {
 
     /// Router requests the engine is answering right now.
     public func inFlight(_ engineID: String) -> Int { routedInFlight[engineID] ?? 0 }
+    /// Router requests being answered right now, on every engine.
+    public func totalInFlight() -> Int { routedInFlight.values.reduce(0, +) }
 
     public func routedRequest(engineID: String, started: Bool, now: Date = Date()) {
         routedInFlight[engineID, default: 0] += started ? 1 : -1

@@ -60,6 +60,24 @@ struct FakeAudioAdapter: EngineAdapter {
 }
 
 func makeRouterChecks() -> [Check] { [
+    ("helper: told to stop, it lets answers being streamed finish first, within a limit (LIFE-02)", {
+        try await RouterHarness.with { r in
+            let engines = await r.h.service.engines
+            await engines.routedRequest(engineID: "fa", started: true)
+            let t0 = Date()
+            Task { try? await Task.sleep(nanoseconds: 600_000_000); await engines.routedRequest(engineID: "fa", started: false) }
+            let left = await r.h.service.drain(timeout: 5)
+            let waited = Date().timeIntervalSince(t0)
+            expectEqual(left, 0)
+            expect(waited >= 0.5 && waited < 2, "waited \(waited) s for a 0.6 s answer")
+            // One that never ends does not hold the helper past the limit.
+            await engines.routedRequest(engineID: "fa", started: true)
+            let t1 = Date()
+            expectEqual(await r.h.service.drain(timeout: 0.5), 1)
+            expect(Date().timeIntervalSince(t1) < 1.5, "drain ignored its limit")
+            await engines.routedRequest(engineID: "fa", started: false)
+        }
+    }),
     ("router: a model that keeps crashing is not restarted at once; one crash is let go (ACT-02, LIFE-04)", {
         let t = Date()
         typealias S = GhostService.RouterSetback

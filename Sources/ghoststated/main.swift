@@ -74,20 +74,29 @@ _ = await listenRouter(port: startCfg.routerPort ?? ModelRouter.defaultPort, sha
 await service.setRouterRestarter { port, share in await listenRouter(port: port, share: share) }
 print("ghoststated \(ghostStateVersion) listening on 127.0.0.1:\(bound), state in \(stateDir.path)")
 
-// Clean shutdown on SIGTERM / SIGINT: remove helper.json, leave engines running.
+// Clean shutdown on SIGTERM / SIGINT: stop taking requests, remove helper.json, let answers being
+// streamed finish (at most 30 s; a second signal ends it at once), leave engines running.
 // (Declared before use: top-level code in main.swift runs strictly in order.)
 nonisolated(unsafe) var signalSources: [DispatchSourceSignal] = []
+nonisolated(unsafe) var stopping = false
 for sig in [SIGTERM, SIGINT] {
     signal(sig, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     source.setEventHandler {
+        if stopping { print("ghoststated stopped at once (engines left running)"); exit(0) }
+        stopping = true
+        // Listeners close now (a new helper can take the ports); connections already open carry on.
         server.stop()
         routerServer.get()?.stop()
         if let data = try? Data(contentsOf: infoURL), let info = try? GhostJSON.decoder().decode(HelperInfo.self, from: data), info.pid == getpid() {
             try? FileManager.default.removeItem(at: infoURL)
         }
-        print("ghoststated stopped (engines left running)")
-        exit(0)
+        Task {
+            let left = await service.drain(timeout: 30)
+            print(left == 0 ? "ghoststated stopped (engines left running)"
+                            : "ghoststated stopped with \(left) answer(s) still streaming (engines left running)")
+            exit(0)
+        }
     }
     source.resume()
     signalSources.append(source)

@@ -114,8 +114,16 @@ public struct HelperInfo: Codable, Sendable, Hashable {
         if let c = await GhostClient.existing(stateDirectory), let s = try? await c.state(),
            s.jobs.contains(where: { $0.status == .running && busyKinds.contains($0.kind) }) { return false }
         kill(info.pid, SIGTERM)
-        for _ in 0..<50 where Processes.isAlive(info.pid) { try? await Task.sleep(nanoseconds: 100_000_000) }
-        return !Processes.isAlive(info.pid)
+        // The old helper gives up its place (closes its ports, removes helper.json) at once, then may stay
+        // a few seconds to let answers it is streaming finish: the new one need not wait for that.
+        func released() -> Bool {
+            guard Processes.isAlive(info.pid) else { return true }
+            guard let d = try? Data(contentsOf: stateDirectory.appendingPathComponent("helper.json")),
+                  let now = try? GhostJSON.decoder().decode(HelperInfo.self, from: d) else { return true }
+            return now.pid != info.pid
+        }
+        for _ in 0..<50 where !released() { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return released()
     }
 }
 
@@ -303,6 +311,19 @@ public actor GhostService {
 
     public func configuredPort() -> Int { config.port }
     public func setBoundPort(_ p: Int) { port = p }
+
+    /// Waits, at most `timeout` seconds, for answers the router is streaming to finish: the helper calls
+    /// this when told to stop (an update, a restart), after it stops taking new requests, so a tool
+    /// mid-answer is not cut off (LIFE-02). Returns how many were still running when it gave up.
+    @discardableResult
+    public func drain(timeout: Double) async -> Int {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await engines.totalInFlight() == 0 { return 0 }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return await engines.totalInFlight()
+    }
     public func authToken() -> String { token }
 
     public func restore() async {
