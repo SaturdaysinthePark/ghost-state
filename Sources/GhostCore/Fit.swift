@@ -118,7 +118,8 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         // of memory). The rest is read from disk as it is needed: slower, but it runs.
         var streamed: Int64 = 0
         if streamsWeights {
-            let cap = options.memoryLimitGB.flatMap { $0 > 0 ? Int64($0 * 1e9) : nil } ?? ram * 3 / 4
+            // Splash reads "12G" as 12 × 1024³ bytes, the same gigabytes Ghost State shows memory in.
+            let cap = options.memoryLimitGB.flatMap { $0 > 0 ? Int64($0 * 1_073_741_824) : nil } ?? ram * 3 / 4
             streamed = max(0, total - cap)
             total = min(total, cap)
         }

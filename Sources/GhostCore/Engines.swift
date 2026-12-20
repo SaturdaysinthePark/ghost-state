@@ -530,7 +530,10 @@ public struct SplashAdapter: EngineAdapter {
         var args = ["serve", "--model", servedModelName(for: model), "--model-dir", model.path,
                     "--host", "127.0.0.1", "--port", String(port),
                     "--max-context", "\((options.contextTokens ?? 65536) / 1024)K"]
-        if let mem = options.memoryLimitGB { args += ["--max-memory", "\(Int(mem))G"] }
+        // Splash takes a fraction (2.5G); "G" is 1024³ bytes in its serve_options.py.
+        if let mem = options.memoryLimitGB, mem > 0 {
+            args += ["--max-memory", mem == mem.rounded() ? "\(Int(mem))G" : String(format: "%.1fG", mem)]
+        }
         if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
         // Splash loads the family's DFlash2 draft on its own; a local copy is used only when chosen.
         if let draft = options.draftModelPath { args += ["--draft-model", draft] }

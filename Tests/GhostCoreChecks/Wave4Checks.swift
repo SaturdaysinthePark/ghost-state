@@ -364,9 +364,10 @@ func makeRecipeChecks() -> [Check] { [
         expectEqual(streamed.verdict, .tight)                      // Splash: macOS squeezes others, the rest from disk
         expectEqual(streamed.totalBytes, 27_000_000_000)           // three quarters of memory
         expect((streamed.streamedBytes ?? 0) > 0 && streamed.message.contains("from disk"), "says what it reads from disk")
-        var capped = LaunchOptions(contextTokens: 16384); capped.memoryLimitGB = 8
+        // A limit is in Splash's gigabytes (1024³ bytes): 7 GB holds 7.5 billion bytes, which fits in 10 with room to spare.
+        var capped = LaunchOptions(contextTokens: 16384); capped.memoryLimitGB = 7
         let c = FitEstimate.estimate(model: m, contextTokens: 16384, options: capped, memory: mem, freedByStopping: 0, streamsWeights: true)
-        expectEqual(c.verdict, .fits); expectEqual(c.totalBytes, 8_000_000_000)
+        expectEqual(c.verdict, .fits); expectEqual(c.totalBytes, 7 << 30)
     }),
     ("helper: outdated when its program file changed since it started, not otherwise", {
         let exe = tempDir() + "/ghoststated"

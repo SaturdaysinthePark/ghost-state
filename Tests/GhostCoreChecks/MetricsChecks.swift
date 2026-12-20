@@ -124,7 +124,22 @@ func makeMetricsChecks() -> [Check] { [
         // Splash keeps to the limit and reads the rest from disk.
         let splash = FitEstimate.estimate(model: model, contextTokens: 16384, options: LaunchOptions(memoryLimitGB: 4), memory: mac,
                                           freedByStopping: 0, streamsWeights: true)
-        expect(splash.totalBytes <= 4_000_000_000 && (splash.streamedBytes ?? 0) > 0, "Splash holds the limit, streams the rest")
+        expect(splash.totalBytes <= 4 * gib && (splash.streamedBytes ?? 0) > 0, "Splash holds the limit, streams the rest")
+    }),
+    ("splash: a memory limit means what Splash reads it as, with fractions kept (MEM-04)", {
+        let gib: Int64 = 1 << 30
+        let model = ModelRecord(id: "q", name: "Q", path: "/m", sizeBytes: 22_400_000_000, format: .gguf, quant: "Q4_K_XL",
+                                source: "", sourceKind: .local, engines: ["splash"], notes: "", kind: .text)
+        let mac = MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(20 * gib))
+        // Splash's serve_options.py: "G" is 1024**3 bytes, and "2.5G" is allowed.
+        let held = FitEstimate.estimate(model: model, contextTokens: 16384, options: LaunchOptions(memoryLimitGB: 12), memory: mac,
+                                        freedByStopping: 0, streamsWeights: true).totalBytes
+        expectEqual(held, 12 * gib)
+        let spec = try SplashAdapter().launchSpec(for: model, port: 9, options: LaunchOptions(memoryLimitGB: 2.5))
+        let i = spec.arguments.firstIndex(of: "--max-memory")
+        expectEqual(i.map { spec.arguments[$0 + 1] }, "2.5G")
+        let whole = try SplashAdapter().launchSpec(for: model, port: 9, options: LaunchOptions(memoryLimitGB: 12))
+        expectEqual(whole.arguments.firstIndex(of: "--max-memory").map { whole.arguments[$0 + 1] }, "12G")
     }),
     ("memory: a quit suggestion's figures add up with the ones beside it (COPY-07, UIB-12)", {
         let gib: Int64 = 1 << 30, mib: Int64 = 1 << 20
