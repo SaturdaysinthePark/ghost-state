@@ -25,7 +25,11 @@ struct DiscoverView: View {
     @State private var capabilities: Set<HubFacts.Capability> = []
     @State private var publisher = ""
     /// Show results as a sortable table (with "Runs on", likes, dates…) instead of the compact list.
-    @AppStorage("discoverTable") private var asTable = false
+    /// The "Add by URL" field under the bar, and what went wrong with the last link, if anything.
+    @State private var showAddURL = false
+    @State private var addURL = ""
+    @State private var addURLProblem: String?
+    @State private var addingURL = false
     /// "" any engine, "installed" one that is installed, or an engine's id.
     @State private var engine = ""
 
@@ -119,16 +123,13 @@ struct DiscoverView: View {
                 searchBar
                 filters
                 Divider().opacity(0.5)
-                if asTable {
-                    // What Ghost State can't run is listed too (dimmed, "Nothing here runs it"), as in the list.
-                    DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes)
-                        .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
-                } else {
-                    resultsList
-                }
+                // One view of the results: the table (it sorts by any column). What Ghost State can't run is
+                // listed too, dimmed ("Nothing here runs it").
+                DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes)
+                    .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
                 DownloadQueue()
             }
-            .frame(minWidth: asTable ? 400 : 360, idealWidth: asTable ? 760 : 440, maxWidth: asTable ? .infinity : 440)
+            .frame(minWidth: 400, idealWidth: 760, maxWidth: .infinity)
             Divider()
             Group {
                 if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
@@ -138,7 +139,7 @@ struct DiscoverView: View {
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
                 }
             }
-            .frame(minWidth: 320, idealWidth: asTable ? 420 : nil, maxWidth: asTable ? 460 : .infinity, maxHeight: .infinity)
+            .frame(minWidth: 320, idealWidth: 420, maxWidth: 460, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
@@ -161,7 +162,7 @@ struct DiscoverView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search, or paste a Hugging Face link", text: $query)
+            TextField("Search Hugging Face", text: $query)
                 .focused($searchFocused)
                 .textFieldStyle(.plain)
                 .onSubmit { Task { await search() } }
@@ -186,12 +187,16 @@ struct DiscoverView: View {
                 MenuButton(title: "Filters", systemImage: "line.3.horizontal.decrease", badge: activeFilters.count) { filterMenu }
                     .help("Format, size, what it does, publisher, and whether it fits this Mac")
                 Spacer(minLength: 0)
-                SegmentChips(options: [(false, "List"), (true, "Table")], selection: $asTable)
-                    .help("Table sorts by any column and shows which engines run each model")
                 if activeFilters.count > 1 {
                     Button("Clear") { clearFilters() }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
                 }
+                Button { withAnimation(Spectral.quick) { showAddURL.toggle(); addURLProblem = nil } } label: {
+                    Label("Add by URL", systemImage: "link")
+                }
+                .controlSize(.small)
+                .help("Open a model from its Hugging Face link")
             }
+            if showAddURL { addByURL }
             if !activeFilters.isEmpty {
                 FlowRow(spacing: 6) {
                     ForEach(activeFilters, id: \.title) { f in
@@ -371,6 +376,50 @@ struct DiscoverView: View {
         }
         // Open on a model, never on an uncensored repack.
         if selected == nil { selected = HubOpening.firstChoice(HubOpening.picks(shown)) }
+    }
+
+    /// A field for a Hugging Face link, right under the bar (not a popup): it opens that model's card.
+    private var addByURL: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Hugging Face link or name").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+            HStack(spacing: 8) {
+                TextField("https://huggingface.co/owner/model", text: $addURL)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .onSubmit { Task { await openURL() } }
+                    .onChange(of: addURL) { addURLProblem = nil }
+                if addingURL { ProgressView().controlSize(.small) }
+                Button("Open") { Task { await openURL() } }
+                    .disabled(addURL.trimmingCharacters(in: .whitespaces).isEmpty || addingURL)
+            }
+            if let addURLProblem {
+                Text(addURLProblem).font(.caption).foregroundStyle(Spectral.danger)
+            } else {
+                Text("Also takes owner/name, or a link to one file. Opens the model's card with its sizes and what fits.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+    }
+
+    private func openURL() async {
+        guard let repo = HubModel.repo(fromInput: addURL) else {
+            addURLProblem = "That isn't a Hugging Face model link. Try https://huggingface.co/owner/model or owner/model."
+            return
+        }
+        addingURL = true
+        defer { addingURL = false }
+        guard let m = await app.hubModel(repo) else {
+            addURLProblem = "Couldn't find \(repo) on Hugging Face. Check the link, or whether the model is private."
+            return
+        }
+        // Its name goes in the search box, so the table lists it (with no search, the table shows trending).
+        query = m.id
+        if !isUnrunnable(m) || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
+        selected = m.id
+        addURL = ""
+        withAnimation(Spectral.quick) { showAddURL = false }
     }
 
     private func search() async {
