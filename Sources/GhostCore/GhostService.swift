@@ -152,12 +152,12 @@ public struct HubChoice: Codable, Sendable, Hashable {
         switch fit.verdict {
         case .fits:
             fit.message = "Fits this Mac: " + fit.message.prefix(1).lowercased() + fit.message.dropFirst()
-        case .tight, .tooBig where FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram):
+        case .tight, .tooBig:
+            // Red only when this Mac cannot hold it at all (an estimate's "tight" always can).
+            guard FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram) else { break }
             fit.verdict = .tight
             fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(ByteFormat.macMemory(UInt64(ram))), "
                 + "and \(gb(fit.budgetBytes)) is free right now. Close other apps or stop the running model before you start it."
-        default:
-            break
         }
         return fit
     }
@@ -872,7 +872,6 @@ public actor GhostService {
             for await (name, types) in group { typesByVariant[name] = types }
         }
         let prismReady = engines.adapters.first { $0.id == "prismml" }?.detect().installed ?? false
-        let checked = check
         return variants.map { v in
             let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }

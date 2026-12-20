@@ -194,7 +194,7 @@ struct ChatView: View {
         let id = convo.id
         streamingID = id
         task = Task {
-            func show() { if current.id == id { current.turns = convo.turns } }
+            @MainActor func show() { if current.id == id { current.turns = convo.turns } }
             do {
                 for try await event in RouterChat.stream(model: model, messages: history, port: port) {
                     switch event {

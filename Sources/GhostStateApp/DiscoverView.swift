@@ -343,6 +343,7 @@ struct DiscoverView: View {
     /// GGUF and/or MLX results for the same query, together, most downloaded (or by the chosen sort) first.
     private func both(_ q: String, limit: Int) async -> [HubModel] {
         let s = q.isEmpty && sort == .downloads ? .trending : sort
+        let format = format   // read once here: the async lets below run off the main actor
         async let gguf = format == "mlx" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: limit)
         async let mlx = format == "gguf" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
         async let muse = format == "both" || format == "muse" ? app.hubSearch(q, sort: s, limit: format == "muse" ? limit : 4, muse: true) : []
