@@ -31,6 +31,17 @@ guesses at memory on its own, so starting a second model can push a Mac into swa
 you which of your 150 GB of downloads still matters. Ghost State puts all of it in one place and
 treats memory as the scarce resource it is on a Mac.
 
+**It works with the tools you have, not instead of them.** LM Studio, Ollama and llama.cpp keep doing
+what they do; Ghost State finds their models, starts them on the engine that suits them, and gives
+every tool one address.
+
+- **LM Studio** and **Ollama** are engines to Ghost State: their models appear in its library, and it
+  starts them through LM Studio's `lms` tool and Ollama's server.
+- **llama.cpp, MLX and Splash** run models Ghost State finds anywhere on the Mac, including the Hugging
+  Face cache and other apps' folders, with a memory check before each start.
+- **Proxies such as llama-swap** switch models behind one address; Ghost State's router does that across
+  every engine, for both OpenAI- and Anthropic-style tools, and stops one model before starting the next.
+
 ## Download
 
 > **Status: early development.** A signed, notarized `.dmg` will be published on the
@@ -249,6 +260,24 @@ Both update checks can be turned off in **Settings › Updates**; then nothing i
 Tagging a version builds the DMG and creates a draft release; see [docs/RELEASING.md](docs/RELEASING.md),
 including how to sign and notarize it. The app checks GitHub Releases for new versions and links to
 them; it never installs updates by itself.
+
+## Uninstall
+
+1. In the menu bar, choose **Quit › Stop models and quit**.
+2. If you added Ghost State to OpenCode, remove it first in Connect (your original settings are in
+   `~/.config/opencode/opencode.json.ghoststate-backup`). If you installed the command, remove the link:
+   `sudo rm /usr/local/bin/ghoststate`.
+3. Delete `Ghost State.app`, and if it is still running, stop the helper: `pkill -x ghoststated`.
+4. Remove its settings and history: `~/Library/Application Support/GhostState`.
+5. `~/.ghoststate` holds models you downloaded with Ghost State (`models/`), installed app recipes
+   (`apps/`, `recipes/`) and a PrismML engine (`engines/`). Delete what you no longer want; models in
+   other apps' folders are never touched.
+
+## More
+
+- [Troubleshooting](docs/TROUBLESHOOTING.md): what to do when a model won't start or a tool gets errors.
+- [The helper's API](docs/API.md), for scripts, and [app recipes](docs/RECIPES.md), to add your own.
+- [Changelog](CHANGELOG.md) and [security policy](SECURITY.md).
 
 ## Contributing
 

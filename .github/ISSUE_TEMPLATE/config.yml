@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/SaturdaysinthePark/ghost-state/security/advisories/new
+    about: Please report vulnerabilities privately, not in an issue.
+  - name: Troubleshooting
+    url: https://github.com/SaturdaysinthePark/ghost-state/blob/main/docs/TROUBLESHOOTING.md
+    about: Common problems and what to do about them.

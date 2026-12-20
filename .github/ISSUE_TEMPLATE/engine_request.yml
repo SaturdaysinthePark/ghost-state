@@ -1,0 +1,23 @@
+name: Engine request
+description: Ask for an inference engine Ghost State doesn't support yet.
+labels: [engine]
+body:
+  - type: input
+    id: engine
+    attributes:
+      label: Engine
+      description: Its name and a link to its source or website.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What it would add
+      description: Which models it runs that the current engines can't, or what it does better.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How it runs
+      description: How it is installed (Homebrew, uv, an app…), how a model is started, and whether it serves an OpenAI-compatible API.

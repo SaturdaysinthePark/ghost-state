@@ -1,0 +1,30 @@
+name: Bug report
+description: Something in Ghost State doesn't work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Ghost State's view
+      description: |
+        The output of `ghoststate version`, `ghoststate status` and `ghoststate engines`.
+        Check it for anything private (folder or model names) before posting.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Engine log
+      description: If a model failed, the last lines of its engine's output (Engines screen, or `ghoststate logs ENGINE`).
+      render: text
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      description: For example "MacBook Pro M3 Max, 36 GB, macOS 26.2".

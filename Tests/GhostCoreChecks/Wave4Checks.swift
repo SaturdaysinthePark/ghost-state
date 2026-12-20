@@ -369,6 +369,16 @@ func makeSuiteChecks() -> [Check] { [
 ] }
 
 func makeRecipeChecks() -> [Check] { [
+    ("recipes: the example in docs/RECIPES.md is a recipe Ghost State loads, matching the built-in FLiTo", {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let doc = try String(contentsOf: root.appendingPathComponent("docs/RECIPES.md"), encoding: .utf8)
+        guard let open = doc.range(of: "```json\n"), let close = doc.range(of: "\n```", range: open.upperBound..<doc.endIndex) else {
+            expect(false, "no JSON example in docs/RECIPES.md"); return
+        }
+        let recipe = try JSONDecoder().decode(AppRecipe.self, from: Data(doc[open.upperBound..<close.lowerBound].utf8))
+        expectEqual(recipe.id, AppRecipes.flito.id); expectEqual(recipe.start, AppRecipes.flito.start)
+        expectEqual(recipe.setup, AppRecipes.flito.setup); expectEqual(recipe.kind, AppRecipes.flito.kind)
+    }),
     ("splash: runs only the GGUF architectures it lists (read from its install, else the known list)", {
         let archs = SplashAdapter.architectures(splash: Files.isFile(atPath: "/opt/homebrew/bin/splash") ? "/opt/homebrew/bin/splash" : nil)
         expect(archs.contains("qwen4exp") && archs.contains("qwen35moe"), "\(archs.sorted())")

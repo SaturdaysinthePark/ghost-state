@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
+
+## Unreleased
+
+Getting ready for the first release, after a full review of the app.
+
+**Discover**
+- Download choices are grouped by folder, so a quantization kept in two folders is two choices and
+  its size is no longer added together. Files that are not quantizations (multi-token prediction
+  helpers, small steering files) are not offered.
+- "Fits my Mac" and each model's card give the same answer: green when it fits in the memory free
+  now, amber when it fits once other apps are closed, red only when the Mac can't hold it.
+- The opening lists show one row per model (with how many other copies there are) and leave out
+  repositories with almost no downloads.
+- A failed download says why on its card, with Try Again.
+
+**Memory**
+- Free memory matches Activity Monitor; a running model is counted once, including models split into
+  several files and mixture-of-experts models that hold only part of their weights.
+- Sizes use one formatter everywhere: memory as macOS counts it, files as Finder does.
+- What's using memory names the biggest background processes (including system agents) and shows
+  macOS's own memory.
+
+**Starting and running models**
+- The command line starts a model on the same engine and context as the app, and asks before starting
+  one that doesn't fit.
+- A start can be cancelled, from Overview or the menu bar.
+- A crash is explained (out of memory, crash or quit), kept in Activity and notified; the router waits
+  before starting a model that keeps failing.
+- Restarting the helper no longer loses a starting model, the download queue, or answers being streamed.
+- An engine that isn't installed is never offered, and files Ghost State can't identify are not offered
+  to any engine.
+
+**Tools and the router**
+- A reasoning effort a model's template refuses is moved to the nearest one it accepts, and an engine's
+  refusal reaches the tool with its reason.
+- Connect: Codex shows as connected, "Check it works" judges only new requests and says why one failed,
+  and snippets that belong inside an existing settings file say so.
+- Chat keeps each answer with its own conversation, and answers are no longer cut off at 2,048 tokens.
+
+**Engines and the command line**
+- Install the `ghoststate` command from the app (Ghost State › Install Command Line Tool…); it finds its
+  helper from any folder.
+- A newer copy of Ghost State replaces an older helper; running models carry on.
+- Engine updates from Homebrew taps (Splash) are found without `brew update`.
+- Settings › Updates can turn off automatic update checks.
+
+## 0.1.0 — not yet released
+
+The first public version: the work in the [roadmap](docs/ROADMAP.md) phases 0–7 and waves 1–10.
