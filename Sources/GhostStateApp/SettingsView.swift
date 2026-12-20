@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @AppStorage("showInDock") private var showInDock = true
+    @AppStorage("autoCheckUpdates") private var autoCheckUpdates = true
     @State private var folders: [String] = []
     @State private var loginItem = false
     @AppStorage("idleReminderMinutes") private var reminderMinutes = 30
@@ -92,6 +93,9 @@ struct SettingsView: View {
                     Button("Check Now") { Task { await app.checkForUpdates(force: true) } }
                     if let s = app.lastUpdateCheck { Text(s).font(.caption).foregroundStyle(.secondary) }
                 }
+                Toggle("Check for updates automatically", isOn: $autoCheckUpdates)
+                Text("Once a day for Ghost State (GitHub) and every 6 hours for engines (Homebrew, PyPI, GitHub). Only version numbers are asked for; nothing about you or your models is sent. Off, nothing is checked until you ask.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Command line") {
                 LabeledContent("ghoststate") {

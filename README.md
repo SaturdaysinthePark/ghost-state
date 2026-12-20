@@ -216,13 +216,33 @@ Ghost State.app (SwiftUI)        ghoststate (CLI)        Claude Code · OpenCode
 
 ## Privacy and security
 
-- Everything runs on your Mac. Ghost State sends no telemetry and needs no account.
-- The local API listens on `127.0.0.1` only, requires a random 256-bit token stored owner-only
-  (`~/Library/Application Support/GhostState`), and rejects requests not addressed to localhost.
-- The model router also listens on `127.0.0.1` only, and refuses browser requests, so a web page
-  cannot start or use your models.
-- Files Ghost State creates go to `~/.ghoststate/models`; it never writes into other apps' folders.
-- Deleting always means moving to the Trash, after checks.
+**Your prompts, answers and models never leave your Mac.** Ghost State sends no telemetry, has no
+account and never uploads anything. It does contact the internet in these cases, and only these:
+
+| When | Where | What is sent |
+|---|---|---|
+| Once a day, on launch | `api.github.com` | A request for Ghost State's latest release |
+| Every 6 hours, or when you refresh Engines | `formulae.brew.sh`, `pypi.org`, `raw.githubusercontent.com`, `api.github.com`, `git ls-remote` | Requests for each installed engine's latest version |
+| When you use Discover or download | `huggingface.co` | Your searches and the repositories you open; your Hugging Face token if you have signed in with `hf auth login` or set `HF_TOKEN` (for gated models) |
+| When you install or update an engine (after you confirm) | Homebrew, `uv` (PyPI) or GitHub | What that tool downloads |
+
+Both update checks can be turned off in **Settings › Updates**; then nothing is checked until you ask.
+
+**Files.** Ghost State keeps its own files in `~/.ghoststate` and
+`~/Library/Application Support/GhostState`. It writes elsewhere only when you ask:
+- **Add to OpenCode** adds Ghost State to `~/.config/opencode/opencode.json`, after copying the file
+  to `opencode.json.ghoststate-backup`, and keeps its model list current until you remove it.
+- **Install Command Line Tool** links `/usr/local/bin/ghoststate` to the copy inside the app (macOS asks
+  for your password).
+- Installing an engine runs Homebrew or `uv`, which write where they always do.
+- Deleting a model always means moving it to the Trash, after checks.
+
+**Network access.**
+- The helper's API listens on `127.0.0.1` only, needs a random 256-bit token stored owner-only, and
+  rejects requests not addressed to localhost.
+- The model router listens on `127.0.0.1` and refuses browser requests, so a web page cannot start or
+  use your models. **Share with other devices** (Connect, off by default) opens it to your network;
+  every request from another device must then carry a key Ghost State makes for you.
 
 ## Releases
 

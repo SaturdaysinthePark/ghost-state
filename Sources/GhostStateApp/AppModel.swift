@@ -400,10 +400,14 @@ final class AppModel {
 
     /// A newer release on GitHub, when there is one.
     var update: UpdateCheck.Release?
+    /// Settings › Updates: check GitHub (Ghost State) and each engine's source (engines) without being
+    /// asked. Off, nothing is checked until Check Now or an engine's refresh button.
+    var autoCheckUpdates: Bool { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
     var lastUpdateCheck: String?
 
     /// Checks GitHub Releases at most once a day unless asked.
     func checkForUpdates(force: Bool = false) async {
+        guard force || autoCheckUpdates else { return }
         let key = "lastUpdateCheck"
         if !force, let last = UserDefaults.standard.object(forKey: key) as? Date, Date().timeIntervalSince(last) < 86_400 { return }
         UserDefaults.standard.set(Date(), forKey: key)
@@ -599,7 +603,7 @@ final class AppModel {
     var versions: [EngineVersion] = []
     var checkingVersions = false
     func refreshVersions(force: Bool = false) async {
-        guard let client else { return }
+        guard let client, force || autoCheckUpdates else { return }
         checkingVersions = true
         defer { checkingVersions = false }
         if let v = try? await client.engineVersions(refresh: force) { versions = v }

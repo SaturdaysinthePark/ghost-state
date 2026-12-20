@@ -57,7 +57,7 @@ struct WelcomeView: View {
 
             Toggle("Open Ghost State at login", isOn: Binding(get: { app.opensAtLogin }, set: { app.opensAtLogin = $0 }))
             HStack {
-                Text("Ghost State runs on this Mac only. No account, no telemetry.").font(.caption).foregroundStyle(.secondary)
+                Text("Your prompts, answers and models stay on this Mac. No account, no telemetry.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let m = firstModel, let engine = app.preferredEngine(m) {
                     Button("Later") { welcomed = true; dismiss() }
