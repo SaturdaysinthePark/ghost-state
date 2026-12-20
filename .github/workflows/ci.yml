@@ -27,6 +27,16 @@ jobs:
           scripts/build-app.sh debug
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststated"
           test -x "dist/Ghost State.app/Contents/MacOS/ghoststate-apple"
+      - name: Command line through a link on the PATH, from another folder (CLI-01, CLI-02)
+        # What "Install Command Line Tool…" sets up after a disk-image install: it must find the
+        # helper inside the app, not in the folder it is run from.
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/elsewhere" "$RUNNER_TEMP/state"
+          ln -s "$PWD/dist/Ghost State.app/Contents/MacOS/ghoststate" "$RUNNER_TEMP/bin/ghoststate"
+          cd "$RUNNER_TEMP/elsewhere"
+          GHOSTSTATE_HOME="$RUNNER_TEMP/state" PATH="$RUNNER_TEMP/bin:$PATH" ghoststate status
+          grep -q '"executable" : ".*Ghost State.app/Contents/MacOS/ghoststated"' "$RUNNER_TEMP/state/helper.json"
+          kill "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['pid'])" "$RUNNER_TEMP/state/helper.json")"
       - name: Screens render (and controls have VoiceOver labels, where macOS builds the tree)
         timeout-minutes: 8
         run: '"dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens"'
