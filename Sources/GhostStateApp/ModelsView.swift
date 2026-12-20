@@ -10,6 +10,10 @@ struct ModelsView: View {
     /// or unless the Kind filter picks them: none of them can be started (UIB-05).
     @AppStorage("modelsShowUnrecognised") private var showUnrecognised = false
     private var unrecognisedCount: Int { app.models.filter { $0.kind == .unknown }.count }
+    /// Projectors, drafts and engram tables are listed under the model that uses them, not as
+    /// models of their own, unless asked for or picked by the Kind filter (UX M1).
+    @AppStorage("modelsShowParts") private var showParts = false
+    private var partCount: Int { app.models.filter(\.isPart).count }
     @State private var engineFilter: String? = nil
     @State private var sizeFilter: SizeBand? = nil
     @State private var paramFilter: ParamBand? = nil
@@ -24,8 +28,7 @@ struct ModelsView: View {
 
     private var filtered: [ModelRecord] {
         app.models
-            .filter { kind == nil || $0.kind == kind }
-            .filter { showUnrecognised || kind == .unknown || $0.kind != .unknown }
+            .filter(shownByKind)
             .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
             .filter { sizeFilter == nil || sizeFilter!.contains($0.sizeBytes) }
             .filter { paramFilter == nil || paramFilter!.contains(billions: Self.billions($0.parameters)) }
@@ -34,6 +37,13 @@ struct ModelsView: View {
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
                 || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
             .sorted(using: sortOrder)
+    }
+
+    private func shownByKind(_ m: ModelRecord) -> Bool {
+        if let kind { return m.kind == kind }
+        if m.kind == .unknown && !showUnrecognised { return false }
+        if m.isPart && !showParts { return false }
+        return true
     }
 
     var body: some View {
@@ -182,6 +192,11 @@ struct ModelsView: View {
                 }
                 .buttonStyle(.link).font(.callout)
             }
+            if partCount > 0, kind == nil {
+                Button(showParts ? "Hide parts" : "Show \(partCount) part\(partCount == 1 ? "" : "s")") { showParts.toggle() }
+                    .buttonStyle(.link).font(.callout)
+                    .help("Vision projectors, draft models and engram tables. Ghost State loads them with the model that uses them, so they are not listed as models of their own.")
+            }
             if unrecognisedCount > 0, kind == nil {
                 Button(showUnrecognised ? "Hide unrecognised files" : "Show \(unrecognisedCount) unrecognised file\(unrecognisedCount == 1 ? "" : "s")") {
                     showUnrecognised.toggle()
@@ -236,7 +251,8 @@ struct ModelsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
                         // Always a second line, so every row is the same height: who made it, and what it is.
-                        Text([m.owner, m.architecture.isEmpty ? m.formatLabel : m.architecture].compactMap { $0 }.joined(separator: " · "))
+                        Text([m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? nil : "with \(m.usesSummary)"]
+                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if app.isRunning(m) { StatusPill(text: "Running", color: .green) }
@@ -248,12 +264,6 @@ struct ModelsView: View {
             // A table cell is built apart from the rest of the window: hand it the model explicitly.
             TableColumn(Text(Image(systemName: "star"))) { m in FavoriteStar(model: m).environment(app) }
                 .width(28)
-            TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
-                .width(min: 90, ideal: 110, max: 130)
-            TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
-                .width(min: 60, ideal: 70, max: 90)
-            TableColumn("Quant", value: \.quant) { m in Text(m.quant).monospaced() }
-                .width(min: 60, ideal: 90, max: 120)
             TableColumn("Size", value: \.sizeBytes) { m in
                 Text(m.sizeLabel).monospacedDigit().foregroundStyle(m.sizeBytes == 0 ? .secondary : .primary)
             }
@@ -268,6 +278,10 @@ struct ModelsView: View {
                           : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
             }
             .width(min: 80, ideal: 140, max: 220)
+            TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
+                .width(min: 90, ideal: 110, max: 130)
+            TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
+                .width(min: 60, ideal: 70, max: 90)
         }
         // No striped empty rows under the last model.
         .alternatingRowBackgrounds(.disabled)

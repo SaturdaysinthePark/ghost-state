@@ -77,6 +77,17 @@ func makeHubChecks() -> [Check] { [
         }
         expect(ModelNames.title(name: "Q4-Chat") == "Q4-Chat", "a name that is only a quant-like word is kept")
     }),
+    ("names: parts are told apart from models, and a model says what it brings in (UX M1)", {
+        var m = ModelRecord(id: "a", name: "SuperMuse-Glimmer-1.5-Q4_K_M", path: "/m/a.gguf", sizeBytes: 1, format: .gguf, quant: "Q4_K_M",
+                            source: "", sourceKind: .lmstudio, engines: [], notes: "", kind: .text)
+        m.companions = ModelCompanions(engram: nil, visionProjector: "/m/mmproj.gguf", draftIDs: ["d"])
+        expect(!m.isPart && m.usesSummary == "vision · draft" && m.sourceLabel == "LM Studio", "\(m.usesSummary) \(m.sourceLabel)")
+        for k in [ModelKind.component, .draft] {
+            let p = ModelRecord(id: "p", name: "mmproj-x", path: "/m/p.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "",
+                                sourceKind: .local, engines: [], notes: "", kind: k)
+            expect(p.isPart, "\(k) is a part")
+        }
+    }),
     ("hub: a dropped connection is tried again; other errors are not", {
         let tries = LockedBox(0)
         try await Hub.retryingDrops(tries: 3, isCancelled: { false }) {

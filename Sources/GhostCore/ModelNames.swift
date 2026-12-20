@@ -75,3 +75,30 @@ public enum ModelNames {
         m.sizeBytes <= 0 ? "—" : ByteFormat.disk(m.sizeBytes)
     }
 }
+
+extension ModelRecord {
+    /// A file that only helps another model run (vision projector, draft, engram table or other
+    /// component): the Models list tucks these under their model instead of listing them as peers.
+    public var isPart: Bool { kind == .component || kind == .draft }
+
+    /// What this model brings in with it, for a list's second line: "vision · draft · engram table".
+    public var usesSummary: String {
+        var out: [String] = []
+        if companions.visionProjector != nil { out.append("vision") }
+        if !companions.draftIDs.isEmpty { out.append("draft") }
+        if companions.engram != nil { out.append("engram table") }
+        return out.joined(separator: " · ")
+    }
+
+    /// Where the file came from, in words: "LM Studio", "Hugging Face", "Ollama", "Folder".
+    public var sourceLabel: String {
+        if path.hasPrefix("apple://") { return "Built into macOS" }
+        switch sourceKind {
+        case .lmstudio: return "LM Studio"
+        case .huggingface: return "Hugging Face"
+        case .ollama: return "Ollama"
+        case .comfyui: return "ComfyUI"
+        case .local: return "Folder"
+        }
+    }
+}
