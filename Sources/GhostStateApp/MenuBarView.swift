@@ -31,7 +31,19 @@ struct MenuBarView: View {
 
                 Divider()
 
-                if let e = app.runningEngine, let run = e.run {
+                if let e = app.engines.first(where: { $0.status == .starting }) {
+                    // A start in progress can be cancelled from here too, not only from Overview (LIFE-03).
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Starting \(e.run?.modelName ?? "a model")").font(.callout.weight(.medium)).lineLimit(2)
+                            Text("on \(e.name)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Cancel") { app.stop(e.id) }.controlSize(.small)
+                            .help("Stops \(e.name) and frees what it has loaded so far")
+                    }
+                } else if let e = app.runningEngine, let run = e.run {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
