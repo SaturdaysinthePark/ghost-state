@@ -1,89 +1,205 @@
 import GhostCore
 import SwiftUI
 
-/// Shown on first launch: what Ghost State found, what is missing, and how to use it.
+/// First run, as three short steps (UX W1): what Ghost State found, start one model, then use it
+/// from the tools on this Mac. Every step can be skipped, and Help › Welcome Guide opens it again.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @AppStorage("welcomed") private var welcomed = false
+    @AppStorage("connectTool") private var connectTool = ConnectGuide.Tool.claudeCode.rawValue
+    @AppStorage("connectToolChosen") private var connectToolChosen = false
     var onDiscover: () -> Void = {}
+    var onGo: (SidebarItem) -> Void = { _ in }
 
-    /// The smallest runnable language model that fits: the one-click first start.
-    private var firstModel: ModelRecord? {
-        app.textModels.filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict == .fits }
-            .min { $0.sizeBytes < $1.sizeBytes }
+    @State private var page = 0
+    @State private var pick: String?
+    @State private var tools: [ConnectGuide.Tool] = []
+
+    /// Up to three models that fit now, smallest first: the smallest starts fastest, so it is the default.
+    private var suggestions: [ModelRecord] {
+        let fitting = app.textModels.filter { app.fitVerdict($0) == .fits }.sorted { $0.sizeBytes < $1.sizeBytes }
+        guard fitting.count > 3 else { return fitting }
+        return [fitting[0], fitting[fitting.count / 2], fitting[fitting.count - 1]]
+    }
+    private var chosen: ModelRecord? {
+        suggestions.first { $0.id == pick } ?? suggestions.first
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 14) {
-                GhostOrb(mode: .idle, size: 72)
+                GhostOrb(mode: .idle, size: 56)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to Ghost State").font(.title.weight(.semibold))
+                    Text("Welcome to Ghost State").font(.title2.weight(.semibold))
                     Text("Every local model and engine on this Mac, in one place.").foregroundStyle(.secondary)
                 }
-            }
-
-            step(1, "Your models", systemImage: "shippingbox") {
-                if let lib = app.library {
-                    Text("Found \(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) in the Hugging Face cache, LM Studio, Ollama, ComfyUI and Ghost State's own folder.")
-                } else {
-                    Text("Looking for models…")
-                }
-                Text("Keep models elsewhere? Add the folder in Settings. Need one? Use Discover.").foregroundStyle(.secondary)
-            }
-
-            step(2, "Your engines", systemImage: "gearshape.2") {
-                let installed = app.engines.filter(\.installed).map(\.name)
-                let missing = app.engines.filter { !$0.installed }.map(\.name)
-                Text(installed.isEmpty ? "No engines found yet." : "Ready: \(installed.joined(separator: ", ")).")
-                if !missing.isEmpty {
-                    Text("Not installed: \(missing.joined(separator: ", ")). The Engines screen shows how to get each one; Ghost State installs nothing without asking.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            step(3, "Use them anywhere", systemImage: "point.3.filled.connected.trianglepath.dotted") {
-                Text("Coding tools and scripts can use any model at \(ConnectGuide.baseURL(port: app.routerPort))/v1; Ghost State starts the model on demand. The Connect screen has settings for Claude Code, OpenCode and Cline.")
-                if app.commandLineStatus != .installed {
-                    // From a disk image the `ghoststate` command is inside the app, not on the PATH (CLI-01).
-                    HStack(spacing: 6) {
-                        Text("Prefer the terminal? Add the ghoststate command.").foregroundStyle(.secondary)
-                        Button("Install Command Line Tool…") { app.installCommandLineTool() }.buttonStyle(.link)
-                    }
-                    .font(.callout)
-                }
-            }
-
-            Toggle("Open Ghost State at login", isOn: Binding(get: { app.opensAtLogin }, set: { app.opensAtLogin = $0 }))
-            HStack {
-                Text("Your prompts, answers and models stay on this Mac. No account, no telemetry.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if let m = firstModel, let engine = app.preferredEngine(m) {
-                    Button("Later") { welcomed = true; dismiss() }
-                    Button("Start \(m.name)") { welcomed = true; dismiss(); app.requestStart(m, on: engine) }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .help("Starts the smallest model that fits comfortably, so you can try it in Chat or from a tool")
-                } else {
-                    Button("Later") { welcomed = true; dismiss() }
-                    Button("Find a Model") { welcomed = true; dismiss(); onDiscover() }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
+                StepDots(count: 3, current: page)
+            }
+            Group {
+                switch page {
+                case 0: found
+                case 1: start
+                default: connect
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: 250, alignment: .topLeading)
+            footer
         }
         .padding(28)
-        .frame(width: 560)
+        .frame(width: 580)
+        .task {
+            tools = await Task.detached { ConnectGuide.Tool.detected() }.value
+            if pick == nil { pick = suggestions.first?.id }
+        }
     }
 
-    private func step<Content: View>(_ n: Int, _ title: String, systemImage: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: systemImage).font(.title2).foregroundStyle(.tint).frame(width: 30)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                content().font(.callout).fixedSize(horizontal: false, vertical: true)
+    // MARK: 1. what was found
+
+    private var found: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("1  Here's what's on this Mac").font(.headline)
+            if let lib = app.library {
+                let sources = Array(Set(app.models.map(\.sourceLabel))).sorted()
+                Text("\(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) in \(ListFormatter.localizedString(byJoining: sources)).")
+            } else {
+                HStack { ProgressView().controlSize(.small); Text("Looking for models…") }
+            }
+            let ready = app.engines.filter(\.installed).map(\.name)
+            Text(ready.isEmpty ? "No engines found yet. The Engines screen shows how to get one; nothing is installed without asking."
+                 : "Engines ready: \(ListFormatter.localizedString(byJoining: ready)).")
+                .foregroundStyle(.secondary)
+            if suggestions.isEmpty {
+                Text("None of your models fits in the memory free right now. Discover finds one that does.")
+                    .foregroundStyle(Spectral.amber)
+            } else {
+                Text("These fit in memory now:").font(.callout.weight(.semibold)).padding(.top, 4)
+                ForEach(suggestions) { m in
+                    Button { pick = m.id } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: chosen?.id == m.id ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(chosen?.id == m.id ? Spectral.cobalt : Spectral.inkTertiary)
+                            FitDot(verdict: .fits)
+                            Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
+                            Text(ModelNames.chip(m)).font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Text(ModelNames.size(m)).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6).padding(.horizontal, 10)
+                        .background(chosen?.id == m.id ? Spectral.inset : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(m.name)
+                }
             }
         }
+        .font(.callout)
+    }
+
+    // MARK: 2. start one
+
+    private var start: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("2  Start a model").font(.headline)
+            if let m = chosen, let engine = app.preferredEngine(m) {
+                let running = app.isRunning(m)
+                let starting = app.engines.contains { $0.status == .starting && $0.run?.modelID == m.id }
+                Text("\(ModelNames.title(m)) on \(app.engineName(engine)). Ghost State loads it into memory; it stays there until you stop it.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    if running {
+                        Label("Running", systemImage: "checkmark.circle.fill").foregroundStyle(Spectral.ok)
+                        Button("Open Chat") { finish(); onGo(.chat) }
+                    } else if starting {
+                        ProgressView().controlSize(.small)
+                        Text("Starting…").foregroundStyle(.secondary)
+                    } else {
+                        Button("Start \(ModelNames.title(m))") { app.requestStart(m, on: engine) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                Text("Once it runs, Chat is one place to try it. Tools on this Mac can use it too: that's the next step.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("No model that fits is ready to start.")
+                Button("Find a Model") { finish(); onDiscover() }
+            }
+        }
+        .font(.callout)
+    }
+
+    // MARK: 3. use it from your tools
+
+    private var connect: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("3  Use it from your tools").font(.headline)
+            Text("Tools send requests to \(ConnectGuide.baseURL(port: app.routerPort))/v1, and Ghost State starts the model they name.")
+                .fixedSize(horizontal: false, vertical: true)
+            if tools.isEmpty {
+                Text("No coding tools or chat apps found on this Mac. Connect has setup for 17 of them, and for scripts.")
+                    .foregroundStyle(.secondary)
+                Button("Open Connect") { finish(); onGo(.connect) }
+            } else {
+                Text("Found on this Mac:").font(.callout.weight(.semibold))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                    ForEach(tools) { t in
+                        Button {
+                            connectTool = t.rawValue; connectToolChosen = true
+                            finish(); onGo(.connect)
+                        } label: {
+                            Label("Set up \(t.title)", systemImage: "arrow.right.circle")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+            if app.commandLineStatus != .installed {
+                // From a disk image the `ghoststate` command is inside the app, not on the PATH (CLI-01).
+                HStack(spacing: 6) {
+                    Text("Prefer the terminal?").foregroundStyle(.secondary)
+                    Button("Install Command Line Tool…") { app.installCommandLineTool() }.buttonStyle(.link)
+                }
+            }
+            Toggle("Open Ghost State at login", isOn: Binding(get: { app.opensAtLogin }, set: { app.opensAtLogin = $0 }))
+        }
+        .font(.callout)
+    }
+
+    // MARK: footer
+
+    private var footer: some View {
+        HStack {
+            Text("Your prompts, answers and models stay on this Mac. No account, no telemetry.")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if page > 0 { Button("Back") { withAnimation(Spectral.quick) { page -= 1 } } }
+            Button("Skip") { finish() }
+                .help("Close the guide. Help › Welcome Guide opens it again.")
+            Button(page == 2 ? "Done" : "Next") {
+                if page == 2 { finish() } else { withAnimation(Spectral.quick) { page += 1 } }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func finish() { welcomed = true; dismiss() }
+}
+
+/// Which of a few steps is showing.
+private struct StepDots: View {
+    let count: Int
+    let current: Int
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle().fill(i == current ? Spectral.cobalt : Spectral.hairline).frame(width: 7, height: 7)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(current + 1) of \(count)")
     }
 }

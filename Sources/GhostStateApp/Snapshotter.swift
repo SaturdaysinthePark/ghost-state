@@ -20,7 +20,7 @@ import SwiftUI
             }
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
             await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
-            await render(WelcomeView().environment(app), size: NSSize(width: 560, height: 560), to: "\(dir)/welcome.png")
+            await render(WelcomeView().environment(app), size: NSSize(width: 580, height: 480), to: "\(dir)/welcome.png")
             for item in [SidebarItem.overview, .activity, .discover] {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                              to: "\(dir)/\(item.rawValue)-light.png", light: true)
@@ -103,7 +103,7 @@ import SwiftUI
             }
             screens += [("menubar", AnyView(MenuBarView().environment(app)), NSSize(width: 320, height: 420)),
                         ("settings", AnyView(SettingsView().environment(app)), NSSize(width: 560, height: 680)),
-                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 560, height: 560))]
+                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 580, height: 480))]
             for (name, view, size) in screens {
                 for light in [false, true] {
                     let path = "\(dir)/\(name)\(light ? "-light" : "").png"

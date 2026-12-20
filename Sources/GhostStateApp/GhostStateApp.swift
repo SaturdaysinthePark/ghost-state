@@ -22,6 +22,9 @@ struct GhostStateApp: App {
             CommandGroup(after: .appSettings) {
                 Button("Install Command Line Tool…") { app.installCommandLineTool() }
             }
+            CommandGroup(replacing: .help) {
+                Button("Welcome Guide") { app.showWelcomeGuide = true }
+            }
             CommandGroup(after: .newItem) {
                 Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
                     .keyboardShortcut("r")
@@ -144,7 +147,8 @@ struct MainView: View {
         .alert("Link not opened", isPresented: Binding(get: { app.linkProblem != nil }, set: { if !$0 { app.linkProblem = nil } })) {
             Button("OK") { app.linkProblem = nil }
         } message: { Text(app.linkProblem ?? "") }
-        .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }) }
+        .sheet(isPresented: $showWelcome) { WelcomeView(onDiscover: { section = .discover }, onGo: { section = $0 }) }
+        .onChange(of: app.showWelcomeGuide) { if app.showWelcomeGuide { showWelcome = true; app.showWelcomeGuide = false } }
         .sheet(item: Binding(get: { app.pendingStart }, set: { app.pendingStart = $0 })) { p in
             StartPreview(pending: p).environment(app)
         }
