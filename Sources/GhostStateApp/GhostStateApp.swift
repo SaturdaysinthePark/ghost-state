@@ -80,8 +80,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
     /// The sidebar, grouped by what you are doing.
     static let groups: [(title: String, items: [SidebarItem])] = [
-        // Discover is a tab of Models ("Get more"), not a sidebar item of its own (UX N1).
-        ("", [.overview]), ("Library", [.models]), ("Use", [.chat, .compare, .connect]), ("System", [.engines, .activity]),
+        ("", [.overview]), ("Library", [.models, .discover]), ("Use", [.chat, .compare, .connect]), ("System", [.engines, .activity]),
     ]
     var symbol: String {
         switch self {
@@ -106,8 +105,7 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView {
-            // On Discover, the Models row stays selected: it is that row's second tab.
-            List(selection: Binding(get: { section == .discover ? .models : section }, set: { section = $0 })) {
+            List(selection: $section) {
                 ForEach(SidebarItem.groups, id: \.title) { group in
                     Section(group.title) {
                         ForEach(group.items) { s in
@@ -122,7 +120,8 @@ struct MainView: View {
         } detail: {
             switch section ?? .overview {
             case .overview: OverviewView()
-            case .models, .discover: LibraryScreen(section: Binding(get: { section ?? .models }, set: { section = $0 }))
+            case .models: ModelsView()
+            case .discover: DiscoverView()
             case .chat: ChatView()
             case .compare: CompareView()
             case .connect: ConnectView()
@@ -201,26 +200,5 @@ struct SidebarStatus: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Models and Discover as one sidebar item: what is on this Mac, and where to get more (UX N1).
-struct LibraryScreen: View {
-    @Binding var section: SidebarItem
-    var body: some View {
-        Group {
-            if section == .discover { DiscoverView() } else { ModelsView() }
-        }
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Library", selection: $section) {
-                    Text("On this Mac").tag(SidebarItem.models)
-                    Text("Get more").tag(SidebarItem.discover)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .help("Your models, or find more on Hugging Face")
-            }
-        }
     }
 }
