@@ -26,14 +26,14 @@ struct OverviewView: View {
                         RunningEngineCard(engine: e)
                     }
                     if app.runningEngine == nil { QuickStartCard() }
-                    MemoryFlow()
-                    AppsMemoryCard()
-                    // Side by side at the same height.
+                    // Side by side at the same height: the headline numbers first.
                     HStack(alignment: .top, spacing: 16) {
                         MemoryCard(memory: app.memory ?? s.system, modelRunning: app.runningEngine != nil)
                         LibraryCard()
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    MemoryFlow()
+                    AppsMemoryCard()
                     HistoryChart()
                     RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
                 } else {
