@@ -70,7 +70,13 @@ struct AppsMemoryCard: View {
     /// The bar's wired share: the same figure the legend names.
     private var wiredBytes: UInt64? {
         guard let m = app.memory else { return nil }
-        return min(m.wiredBytes, m.totalBytes - min(m.totalBytes, m.availableBytes))
+        // A model's mapped weights are wired while it runs; they are counted as the model.
+        let models = app.engines.reduce(UInt64(0)) { sum, e in
+            guard let f = e.footprintBytes, let k = e.workingBytes else { return sum }
+            return sum + (f > k ? f - k : 0)
+        }
+        let wired = m.wiredBytes > models ? m.wiredBytes - models : 0
+        return min(wired, m.totalBytes - min(m.totalBytes, m.availableBytes))
     }
     static let macOSColor = Spectral.ink.opacity(0.7)
 
@@ -86,7 +92,7 @@ struct AppsMemoryCard: View {
         // Everyone's figures (models' included) count memory macOS compressed or swapped to disk, so
         // together they add up to more than is in use: share what is in use out in proportion.
         let used = total - Double(m.availableBytes)
-        let wired = min(Double(m.wiredBytes), used)
+        let wired = min(Double(wiredBytes ?? 0), used)
         let models = Double(modelsBytes ?? 0)
         let sum = models + Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
         let scale = sum > 0 ? max(0, used - wired) / sum : 0

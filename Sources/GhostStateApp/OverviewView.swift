@@ -240,7 +240,11 @@ struct RunningEngineCard: View {
                     if let f = engine.footprintBytes {
                         GridRow {
                             Text("Memory").foregroundStyle(.secondary)
-                            if let w = engine.weightsBytes, let k = engine.workingBytes, f > k {
+                            if let m = engine.weightsInMemoryBytes, let k = engine.workingBytes, let w = engine.weightsBytes, m > 0, Double(m) < 0.9 * Double(w) {
+                                // A mixture-of-experts model holds only the experts it has used so far.
+                                Text("\(Fmt.memory(f)) (model \(Fmt.memory(m)) of \(Fmt.memory(w)) in memory, working \(Fmt.memory(k)))").monospacedDigit()
+                                    .help("Only the parts of the model it has used so far are in memory. The rest is read from disk when needed.")
+                            } else if let w = engine.weightsBytes, let k = engine.workingBytes, f > k {
                                 Text("\(Fmt.memory(f)) (model \(Fmt.memory(w)), working \(Fmt.memory(k)))").monospacedDigit()
                             } else {
                                 Text(Fmt.memory(f)).monospacedDigit()

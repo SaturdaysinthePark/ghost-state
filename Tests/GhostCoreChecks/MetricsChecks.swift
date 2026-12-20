@@ -89,6 +89,11 @@ func makeMetricsChecks() -> [Check] { [
         let linked = Processes.mappedResidentOfGroup(getpgrp(), files: EngineMemory.files(of: snapshot + "/model.gguf")) ?? 0
         expect(linked >= 7 << 20, "through a symlink: \(linked) bytes")
         expectEqual(Processes.mappedResidentOfGroup(getpgrp(), under: snapshot), linked)
+        // A model split into numbered files: llama.cpp maps all of them (Pack-of-Pups-Q2_K, 4 files:
+        // 14.0 GB in memory, of which only the first file's 4.4 GB was counted).
+        let split = tempDir()
+        for i in 1...3 { try Data([1]).write(to: URL(fileURLWithPath: split + String(format: "/M-Q2_K-%05d-of-00003.gguf", i))) }
+        expectEqual(EngineMemory.files(of: split + "/M-Q2_K-00001-of-00003.gguf").count, 3)
     }),
     ("llama.cpp: its prompt cache is bounded and counted in the fit (MEM-05)", {
         // Measured 2026-12-19 with llama-server 1.2.0 and Qwen3-0.6B at 16K: started as Ghost State

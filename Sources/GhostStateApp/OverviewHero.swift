@@ -140,7 +140,8 @@ struct MemoryFlow: View {
         let total = Double(mem.totalBytes), free = Double(mem.availableBytes)
         let engine = app.runningEngine
         let footprint = Double(engine?.footprintBytes ?? 0)
-        let weights = Double(engine?.weightsBytes ?? 0), working = max(0, footprint - weights)
+        // What of the model is in memory now (a mixture-of-experts model holds only the experts it has used).
+        let weights = min(footprint, Double(engine?.weightsInMemoryBytes ?? engine?.weightsBytes ?? 0)), working = max(0, footprint - weights)
         let system = max(0, total - free - footprint)
         // "macOS and apps" in two: wired memory no app owns, and the apps (models' pinned weights come off the wired part).
         let split = mem.systemSplit(systemBytes: UInt64(system), modelWeightsBytes: UInt64(weights))

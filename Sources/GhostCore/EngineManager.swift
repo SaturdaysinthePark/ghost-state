@@ -51,6 +51,9 @@ public struct EngineState: Codable, Sendable, Hashable, Identifiable {
     public var footprintBytes: UInt64?
     public var weightsBytes: UInt64?
     public var workingBytes: UInt64?
+    /// How much of the model's files is in memory now, when measured. A mixture-of-experts model
+    /// holds only the experts it has used, so this can be well under `weightsBytes` (the files).
+    public var weightsInMemoryBytes: UInt64?
     /// Generation speed over the last few seconds, when the engine reports its counters.
     public var liveTokensPerSecond: Double?
     /// When the engine last worked on a request (or was started), when it reports counters.
@@ -278,6 +281,7 @@ public actor EngineManager {
                                    executablePath: install.executablePath, status: status, run: run,
                                    footprintBytes: footprint,
                                    weightsBytes: run?.weightsBytes.map { UInt64(max(0, $0)) }, workingBytes: working,
+                                   weightsInMemoryBytes: mapped,
                                    liveTokensPerSecond: run == nil ? nil : activity[a.id]?.tokensPerSecond,
                                    lastActive: run == nil ? nil : lastActive(a.id),
                                    reportsActivity: run == nil ? nil : activity[a.id] != nil || routedLast[a.id] != nil,
@@ -628,7 +632,8 @@ public enum EngineMemory {
 
     /// A model's files as the kernel names them: a folder's files, or the file, symlinks resolved.
     public static func files(of modelPath: String) -> Set<String> {
-        Files.isDirectory(atPath: modelPath) ? Processes.modelFiles(in: modelPath) : [Files.realPath(modelPath)]
+        // A split model's other numbered files are mapped too.
+        Files.isDirectory(atPath: modelPath) ? Processes.modelFiles(in: modelPath) : Set(Shards.siblings(of: modelPath).map(Files.realPath))
     }
 
     /// What the model files on the engine's command line hold in memory (see `heldWeights`).
