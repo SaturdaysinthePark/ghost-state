@@ -168,6 +168,13 @@ struct InstallPanel: View {
                         .foregroundStyle(.secondary)
                     Link(destination: url) { Label("Download \(engine.name)", systemImage: "arrow.down.app") }
                         .buttonStyle(.borderedProminent)
+                    if let command = recipe.terminalCommand {
+                        Text("Or install it yourself in Terminal (Ghost State doesn't run this):").foregroundStyle(.secondary)
+                        HStack {
+                            Text(command).font(.callout.monospaced()).textSelection(.enabled)
+                            CopyButton(text: command)
+                        }
+                    }
                 }
             }
             }

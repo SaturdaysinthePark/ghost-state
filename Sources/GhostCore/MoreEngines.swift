@@ -366,6 +366,175 @@ public struct LMStudioAdapter: ServiceEngineAdapter {
     }
 }
 
+// MARK: - Magnitude
+
+/// Magnitude (magnitude.dev): an engine that spreads a model across GPU, RAM and SSD, streaming the
+/// experts of large MoE models from disk. It runs as one service (`magnitude serve`, or its desktop app)
+/// with its OpenAI API under /inference/v1, and runs GGUF files in place: the Hugging Face cache,
+/// LM Studio's folder and folders it is told to watch. Ghost State uses a server already running, or
+/// starts `magnitude serve`, then asks it for the model by Magnitude's own ID.
+public struct MagnitudeAdapter: ServiceEngineAdapter {
+    public let id = "magnitude"
+    public let displayName = "Magnitude"
+    public let defaultPort: Int
+    public let startupTimeout: Double = 600
+    public var healthPath: String { "/inference/v1/models" }
+    public var apiPath: String { "/inference/v1" }
+    /// Discover's "Runs on": GGUF repositories (which family a repository holds shows only once it is downloaded).
+    public var hubFormats: Set<HubFormat> { [.gguf] }
+    public let install: InstallRecipe? = InstallRecipe(method: .download, url: "https://magnitude.dev/download",
+                                                        terminalCommand: "curl -fsSL https://magnitude.dev/install.sh | sh")
+    let executable: String?
+    let appPath: String
+    /// Seconds to wait for Magnitude to find a model in a folder it was just told to watch.
+    let scanWait: Double
+    /// Magnitude's ID for each model file Ghost State loaded, by path; IDs come from the server.
+    static let resolvedIDs = LockedBox([String: String]())
+
+    /// `executable` and `appPath` override discovery (tests use a stand-in server).
+    public init(port: Int = 10100, executable: String? = nil, appPath: String = "/Applications/Magnitude.app", scanWait: Double = 30) {
+        self.defaultPort = port; self.executable = executable; self.appPath = appPath; self.scanWait = scanWait
+    }
+
+    /// The GGUF architectures Magnitude's model families claim (its engine's family registry, December 2026).
+    /// Drafters (`dflash`) run beside a model, never on their own.
+    public static let architectures: Set<String> = [
+        "qwen35", "qwen35moe", "qwen4exp", "llama", "nemotron_h_moe", "lfm2", "lfm2moe", "lfm3", "gemma4",
+        "muse-glimmer", "deepseek41", "glm5-next", "inkling2", "inkling2_loop", "ergo", "nemochonk", "mistral5",
+    ]
+
+    /// The `magnitude` command: the CLI-only install keeps it in ~/.magnitude/bin, the desktop app registers it.
+    var cli: String? {
+        if let executable { return Supervisor.resolve(executable, path: "") }
+        return Supervisor.resolve("magnitude", path: (ProcessInfo.processInfo.environment["PATH"] ?? "") + ":" + NSHomeDirectory() + "/.magnitude/bin")
+    }
+    var appInstalled: Bool { executable == nil && Files.isDirectory(atPath: appPath) }
+
+    public func detect() -> EngineInstall {
+        let path = cli ?? (appInstalled ? appPath : nil)
+        return EngineInstall(installed: path != nil, executablePath: path)
+    }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
+        guard model.format == .gguf, model.sourceKind != .ollama, Files.isFile(atPath: model.path) else {
+            return .incompatible("Magnitude runs GGUF files; this model is \(model.sourceKind == .ollama ? "in Ollama's store" : model.format.rawValue).")
+        }
+        if let why = model.customQuantReason { return .incompatible(why) }
+        if model.name.lowercased().hasPrefix("mmproj") || model.architecture == "dflash" {
+            return .incompatible("This is a helper file (vision projector or draft model), not a model on its own.")
+        }
+        guard Self.architectures.contains(model.architecture) else {
+            return .incompatible(model.architecture.isEmpty
+                ? "Magnitude runs the model families it has kernels for, and this file doesn't name its architecture."
+                : "Magnitude doesn't run the \(model.architecture) architecture; use llama.cpp.")
+        }
+        return .compatible
+    }
+
+    public func servedModelName(for model: ModelRecord) -> String {
+        Self.resolvedIDs.get()[model.path] ?? Self.huggingFaceID(path: model.path) ?? model.name
+    }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        throw EngineError.requestFailed("Magnitude loads models through its server.")
+    }
+
+    func url(_ port: Int, _ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+
+    public func serverRunning(port: Int) async -> Bool { await HTTPClient.isHealthy(url(port, healthPath)) }
+
+    public func serverLaunchSpec(port: Int) -> LaunchSpec? {
+        guard let cli else { return nil }
+        return LaunchSpec(executable: cli, arguments: ["serve"], environment: ["MAGNITUDE_PORT": String(port)])
+    }
+
+    /// Only the desktop app is installed: open it in the background; it serves while it is open.
+    public func startServer(port: Int) async throws {
+        guard appInstalled else { throw EngineError.notInstalled(displayName) }
+        let r = try await Exec.run("/usr/bin/open", ["-g", "-a", appPath], timeout: 30)
+        guard r.code == 0 else { throw EngineError.requestFailed("Magnitude did not open:\n" + r.output) }
+    }
+
+    /// Runs a `magnitude` command against the service on `port`.
+    func magnitude(_ args: [String], port: Int, timeout: Double = 120) async throws -> Exec.Result? {
+        guard let cli else { return nil }
+        return try await Exec.run(cli, args, timeout: timeout, environment: ["MAGNITUDE_PORT": String(port)])
+    }
+
+    /// Model IDs the server serves, or nil if it cannot be asked.
+    func servedIDs(port: Int) async -> [String]? {
+        guard let resp = try? await HTTPClient.request(url(port, "/inference/v1/models"), timeout: 5), resp.status == 200,
+              case .array(let models)? = resp.json?["data"] else { return nil }
+        return models.compactMap { $0["id"]?.stringValue }
+    }
+
+    /// Magnitude's ID for a file in the Hugging Face cache: `hf:<owner>/<repo>/<file in the snapshot>`.
+    public static func huggingFaceID(path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard let i = parts.lastIndex(where: { $0.hasPrefix("models--") }), parts.count > i + 3, parts[i + 1] == "snapshots" else { return nil }
+        let repo = parts[i].dropFirst("models--".count).components(separatedBy: "--")
+        guard repo.count >= 2, !repo[0].isEmpty else { return nil }
+        return "hf:" + repo[0] + "/" + repo[1...].joined(separator: "--") + "/" + parts[(i + 3)...].joined(separator: "/")
+    }
+
+    /// The ID among `ids` that names `model`: its Hugging Face ID, else the one `local:<name>-<quant>:<hash>`
+    /// whose name matches the file's. Nil when none matches, or more than one does.
+    public static func matchID(for model: ModelRecord, among ids: [String]) -> String? {
+        if let hf = huggingFaceID(path: model.path), ids.contains(hf) { return hf }
+        func norm(_ s: String) -> String {
+            s.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        }
+        let file = (model.path as NSString).lastPathComponent
+        let names = Set([norm((file as NSString).deletingPathExtension), norm(model.name)])
+        let matches = ids.filter { id in
+            guard id.hasPrefix("local:"), let colon = id.lastIndex(of: ":"), colon > id.index(id.startIndex, offsetBy: 5) else { return false }
+            return names.contains(norm(String(id[id.index(id.startIndex, offsetBy: 6)..<colon])))
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// The folder Magnitude should watch for a model it does not list: Ghost State's models folder, else the file's own.
+    static func folderToWatch(for model: ModelRecord, modelsDirectory: String = GhostPaths.modelsDirectory) -> String {
+        model.path.hasPrefix(modelsDirectory + "/") ? modelsDirectory : (model.path as NSString).deletingLastPathComponent
+    }
+
+    /// Finds the model's ID, asking Magnitude to watch its folder when it does not list it yet.
+    func resolveID(for model: ModelRecord, port: Int) async throws -> String {
+        if let id = Self.matchID(for: model, among: await servedIDs(port: port) ?? []) { return id }
+        if let r = try await magnitude(["models", "folders", "add", Self.folderToWatch(for: model)], port: port, timeout: 60), r.code == 0 {
+            let deadline = Date().addingTimeInterval(scanWait)
+            repeat {
+                if let id = Self.matchID(for: model, among: await servedIDs(port: port) ?? []) { return id }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            } while Date() < deadline
+        }
+        throw EngineError.requestFailed("Magnitude does not list \(model.name). It may not run this model's architecture or quant yet: "
+                                        + "`magnitude models list --all` says why.")
+    }
+
+    public func load(_ model: ModelRecord, port: Int, options: LaunchOptions) async throws {
+        let id = try await resolveID(for: model, port: port)
+        Self.resolvedIDs.update { $0[model.path] = id }
+        // The context stays Magnitude's own choice: `models context` would pin it in Magnitude's settings for good.
+        // Without the CLI (desktop app only), Magnitude loads the model on its first request.
+        if let r = try await magnitude(["models", "load", id], port: port, timeout: startupTimeout), r.code != 0 {
+            throw EngineError.requestFailed("Magnitude could not load \(model.name):\n" + LMStudioAdapter.clean(r.output))
+        }
+    }
+
+    public func unload(servedName: String, port: Int) async throws {
+        if let r = try await magnitude(["models", "stop", servedName], port: port, timeout: 60), r.code != 0 {
+            throw EngineError.requestFailed("Magnitude could not stop \(servedName):\n" + LMStudioAdapter.clean(r.output))
+        }
+    }
+
+    /// The models Magnitude can answer for. It loads one on its first request and unloads it when idle,
+    /// so a model it still lists stays running here.
+    public func loadedModels(port: Int) async -> [String]? { await servedIDs(port: port) }
+}
+
 // MARK: - MLX Audio
 
 /// mlx-audio's server: read aloud (text-to-speech: Kokoro, Qwen3-TTS…) and transcription

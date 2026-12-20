@@ -212,7 +212,7 @@ public actor Supervisor {
         }
         // Apps started from Finder get a minimal PATH, so also look where installers put engines.
         let home = NSHomeDirectory()
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.lmstudio/bin"]
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.lmstudio/bin", "\(home)/.magnitude/bin"]
         where access("\(dir)/\(name)", X_OK) == 0 {
             return "\(dir)/\(name)"
         }
