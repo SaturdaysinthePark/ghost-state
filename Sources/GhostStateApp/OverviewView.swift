@@ -26,15 +26,9 @@ struct OverviewView: View {
                         RunningEngineCard(engine: e)
                     }
                     if app.runningEngine == nil { QuickStartCard() }
-                    MemoryFlow()
-                    AppsMemoryCard()
-                    // Side by side at the same height.
-                    HStack(alignment: .top, spacing: 16) {
-                        MemoryCard(memory: app.memory ?? s.system, modelRunning: app.runningEngine != nil)
-                        LibraryCard()
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    HistoryChart()
+                    // Memory once, with a tab for each view of it, instead of four cards (UX O1, O5).
+                    // The library's size lives on Models, at the foot of its list.
+                    MemoryTabs(system: s.system)
                     RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
                 } else {
                     ConnectionCard()
@@ -498,6 +492,32 @@ struct EngineFixRow: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Ghost State will run:\n\(app.engineUpdateCommand(engine.id))\n\nIt downloads the new version from the same place it came from. Your models are not touched.")
+        }
+    }
+}
+
+/// Overview's memory: one tab strip over the four views of it (now, what's using it, where it would
+/// go, and history), remembered between launches.
+struct MemoryTabs: View {
+    @Environment(AppModel.self) private var app
+    let system: MemoryInfo
+    enum Tab: String, CaseIterable { case now = "Now", apps = "What's using it", flow = "Where it goes", history = "History" }
+    @AppStorage("overviewMemoryTab") private var tab = Tab.now
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Memory", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            switch tab {
+            case .now: MemoryCard(memory: app.memory ?? system, modelRunning: app.runningEngine != nil)
+            case .apps: AppsMemoryCard()
+            case .flow: MemoryFlow()
+            case .history: HistoryChart()
+            }
         }
     }
 }
