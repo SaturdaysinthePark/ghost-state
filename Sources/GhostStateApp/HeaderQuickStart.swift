@@ -58,7 +58,7 @@ struct HeaderQuickStart: View {
 
     @ViewBuilder private func startItem(_ m: ModelRecord) -> some View {
         Button { if let engine = app.preferredEngine(m) { app.requestStart(m, on: engine) } } label: {
-            Label("\(m.name) · \(Fmt.disk(m.sizeBytes))", systemImage: fitSymbol(m))
+            Label("\(ModelNames.line(m)) · \(ModelNames.size(m))", systemImage: fitSymbol(m))
         }
     }
 

@@ -52,6 +52,31 @@ final class FakeHub: @unchecked Sendable {
 }
 
 func makeHubChecks() -> [Check] { [
+    ("names: lists show a readable title and the quantization as a chip (UX O7, C3)", {
+        func rec(_ name: String, quant: String = "", format: ModelFormat = .gguf, id: String = "x") -> ModelRecord {
+            ModelRecord(id: id, name: name, path: "/m/\(name)", sizeBytes: 1, format: format, quant: quant, source: "",
+                        sourceKind: .local, engines: [], notes: "")
+        }
+        let cases: [(ModelRecord, String, String)] = [
+            (rec("Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M-merged", quant: "Q4_K_M"), "Qwen4-35B-A3B-Fable-5-Coding-Distilled", "Q4_K_M · merged"),
+            (rec("Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M", quant: "Q4_K_M"), "Qwen4-35B-A3B-Fable-5-Coding-Distilled", "Q4_K_M"),
+            (rec("Qwen3.6-35B-A3B-UD-Q4_K_XL", quant: "Q4_K_XL"), "Qwen3.6-35B-A3B", "Q4_K_XL"),
+            (rec("mlx-community/Qwen3-0.6B-4bit", quant: "4-bit", format: .safetensors), "Qwen3-0.6B", "4-bit"),
+            (rec("meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", format: .other), "Muse-Glimmer-1.5-30B", "ExecuTorch"),
+            (rec("Muse-Glimmer-1.5-30B-INT4-Q4_K"), "Muse-Glimmer-1.5-30B", "Q4_K"),
+            (rec("pack-of-pups-PTQ1_S"), "pack-of-pups", "PTQ1_S"),
+            (rec("Pack-of-Pups-Q2_K", quant: "Q2_K"), "Pack-of-Pups", "Q2_K"),
+            (rec("Qwen3-0.6B-Q8_0", quant: "Q8_0"), "Qwen3-0.6B", "Q8_0"),
+            (rec("Systran/faster-whisper-small", format: .other), "faster-whisper-small", ""),
+            (rec("FLiTo · flito_1step", format: .other), "FLiTo · flito_1step", ""),
+            (rec("Apple on-device", format: .other, id: AppleOnDevice.modelID), "Apple on-device", "Built into macOS"),
+        ]
+        for (m, title, chip) in cases {
+            expect(ModelNames.title(m) == title, "\(m.name): title \(ModelNames.title(m))")
+            expect(ModelNames.chip(m) == chip, "\(m.name): chip \(ModelNames.chip(m))")
+        }
+        expect(ModelNames.title(name: "Q4-Chat") == "Q4-Chat", "a name that is only a quant-like word is kept")
+    }),
     ("hub: a dropped connection is tried again; other errors are not", {
         let tries = LockedBox(0)
         try await Hub.retryingDrops(tries: 3, isCancelled: { false }) {

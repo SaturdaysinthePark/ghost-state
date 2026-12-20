@@ -234,7 +234,7 @@ struct ModelsView: View {
                 HStack(spacing: 8) {
                     Image(systemName: m.kind.symbol).foregroundStyle(m.kind.tint).frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(m.shortName).lineLimit(1).truncationMode(.middle)
+                        Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
                         // Always a second line, so every row is the same height: who made it, and what it is.
                         Text([m.owner, m.architecture.isEmpty ? m.formatLabel : m.architecture].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -517,7 +517,7 @@ struct ModelInspector: View {
                 if !drafts.isEmpty || app.adapter(engineID)?.hasBuiltInDraft == true {
                     settingRow("Draft") {
                         Dropdown([("", app.adapter(engineID)?.hasBuiltInDraft == true ? "Built in" : "None")]
-                                    + drafts.map { ($0.id, "\($0.name) · \(Fmt.disk($0.sizeBytes))") }, selection: $draftID)
+                                    + drafts.map { ($0.id, "\(ModelNames.line($0)) · \(Fmt.disk($0.sizeBytes))") }, selection: $draftID)
                             .help("A small model of the same family drafts tokens that the big one checks: same answers, often much faster.")
                     }
                 }
@@ -802,7 +802,7 @@ struct UnusedSheet: View {
                         if i > 0 { Rectangle().fill(Spectral.hairline).frame(height: 1) }
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(m.name).lineLimit(1).truncationMode(.middle)
+                                Text(ModelNames.line(m)).lineLimit(1).truncationMode(.middle).help(m.name)
                                 Text([Fmt.disk(m.sizeBytes), m.sourceKind == .lmstudio ? "LM Studio" : m.sourceKind == .huggingface ? "Hugging Face cache" : "Folder"]
                                     .joined(separator: " · ")).font(.caption).foregroundStyle(Spectral.inkSecondary)
                             }

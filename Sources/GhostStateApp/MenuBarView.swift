@@ -36,7 +36,7 @@ struct MenuBarView: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Starting \(e.run?.modelName ?? "a model")").font(.callout.weight(.medium)).lineLimit(2)
+                            Text("Starting \(e.run.map { ModelNames.title(name: $0.modelName) } ?? "a model")").font(.callout.weight(.medium)).lineLimit(2)
                             Text("on \(e.name)").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -49,7 +49,7 @@ struct MenuBarView: View {
                             StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
                             Text(e.name).foregroundStyle(.secondary)
                         }
-                        Text(run.modelName).font(.callout.weight(.medium)).lineLimit(2)
+                        Text(ModelNames.title(name: run.modelName)).font(.callout.weight(.medium)).lineLimit(2).help(run.modelName)
                         HStack(spacing: 6) {
                             Text(verbatim: "127.0.0.1:\(run.port)").font(.caption.monospaced()).foregroundStyle(.secondary)
                             CopyButton(text: "http://127.0.0.1:\(run.port)/v1")
@@ -73,7 +73,7 @@ struct MenuBarView: View {
                     Text("No model running").foregroundStyle(.secondary).font(.callout)
                     ForEach(app.textModels.prefix(5)) { m in
                         HStack {
-                            Text(m.name).lineLimit(1).truncationMode(.middle).font(.callout)
+                            Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle).font(.callout).help(m.name)
                             Spacer()
                             StartButton(model: m, size: 24)
                         }

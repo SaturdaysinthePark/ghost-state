@@ -104,7 +104,7 @@ struct ConnectView: View {
 
             Step(number: 2, title: "Pick a model") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Dropdown(models.map { ($0.name, "\($0.name)  ·  \(Fmt.disk($0.sizeBytes))") }, selection: $modelName, placeholder: "Choose a model")
+                    Dropdown(models.map { ($0.name, "\(ModelNames.line($0))  ·  \(ModelNames.size($0))") }, selection: $modelName, placeholder: "Choose a model")
                         .frame(maxWidth: 440)
                     if let m = models.first(where: { $0.name == modelName }),
                        let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {
@@ -280,7 +280,7 @@ struct ConnectView: View {
             Rectangle().fill(Spectral.hairline).frame(height: 1)
             SettingRow(title: "When a tool asks for a model it doesn't have",
                        detail: "Some tools send their own model names (like gpt-4o). Pick what answers them.") {
-                Dropdown([("", "Use the running model")] + models.map { ($0.id, "Use \($0.name)") },
+                Dropdown([("", "Use the running model")] + models.map { ($0.id, "Use \(ModelNames.line($0))") },
                          selection: Binding(get: { app.router.routerDefaultModelID ?? "" }, set: { app.updateRouter(defaultModelID: $0) }))
                     .frame(maxWidth: 300)
             }
@@ -290,7 +290,7 @@ struct ConnectView: View {
                     HStack {
                         Text(t).foregroundStyle(Spectral.inkSecondary)
                         Spacer()
-                        Dropdown([("", "As above")] + models.map { ($0.id, $0.name) },
+                        Dropdown([("", "As above")] + models.map { ($0.id, ModelNames.line($0)) },
                                  selection: Binding(get: { app.router.routerToolModels?[t] ?? "" },
                                                     set: { var s = GhostSettings(); s.routerToolModels = [t: $0]; app.updateRouter(s) }))
                             .frame(maxWidth: 300)
@@ -845,7 +845,7 @@ struct CompareView: View {
     private func column(selection: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let gone = !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
-            Dropdown(app.textModels.map { ($0.name, $0.name) } + (gone ? [(selection.wrappedValue, "\(selection.wrappedValue) (no longer on this Mac)")] : []),
+            Dropdown(app.textModels.map { ($0.name, ModelNames.line($0)) } + (gone ? [(selection.wrappedValue, "\(selection.wrappedValue) (no longer on this Mac)")] : []),
                      selection: selection, placeholder: "Choose a model")
             ScrollView {
                 Group {

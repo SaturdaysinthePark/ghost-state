@@ -111,7 +111,7 @@ struct ChatView: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             HStack {
-                Dropdown(app.textModels.map { ($0.name, $0.name) }, selection: $current.model, placeholder: "Choose a model")
+                Dropdown(app.textModels.map { ($0.name, ModelNames.line($0)) }, selection: $current.model, placeholder: "Choose a model")
                     .frame(maxWidth: 380)
                 TextField("System prompt (optional)", text: $current.system).textFieldStyle(.roundedBorder)
             }

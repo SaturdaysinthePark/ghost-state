@@ -44,7 +44,7 @@ struct LiveCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkle").foregroundStyle(Spectral.mint)
-                    Text("\(run.modelName) is live on \(engine.name)").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text("\(ModelNames.title(name: run.modelName)) is live on \(engine.name)").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if generating, let t = engine.liveTokensPerSecond {
@@ -93,7 +93,7 @@ struct StartingCard: View {
                 GhostOrb(mode: .loading(p), size: 110)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text("Starting \(engine.run?.modelName ?? "a model") on \(engine.name)").font(.title3.weight(.semibold))
+                        Text("Starting \(engine.run.map { ModelNames.title(name: $0.modelName) } ?? "a model") on \(engine.name)").font(.title3.weight(.semibold))
                         Spacer()
                         // A big model started by mistake: stop it before it fills memory.
                         Button("Cancel") { app.stop(engine.id) }
@@ -155,7 +155,7 @@ struct MemoryFlow: View {
             let note = left < 0 ? "Needs \(Fmt.memory(Int64(-left))) more: macOS would swap" : "\(Fmt.memory(Int64(left))) would be left"
             return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
                      systemStage,
-                     Stage(title: "\(m.name) weights", bytes: w, color: Spectral.cobalt),
+                     Stage(title: "\(ModelNames.title(m)) weights", bytes: w, color: Spectral.cobalt),
                      Stage(title: "Context and working", bytes: k, color: Spectral.lilac),
                      Stage(title: "Left", bytes: left, color: left < 0 ? Spectral.danger : Spectral.mint)], left, note)
         }
@@ -172,7 +172,7 @@ struct MemoryFlow: View {
             HStack {
                 Text("Where memory goes").font(.title3.weight(.semibold))
                 Spacer()
-                Dropdown([.init(value: "", title: "Now", dividerAfter: true)] + app.textModels.map { .init(value: $0.id, title: "If I start \($0.name)") },
+                Dropdown([.init(value: "", title: "Now", dividerAfter: true)] + app.textModels.map { .init(value: $0.id, title: "If I start \(ModelNames.line($0))") },
                          selection: $whatIf)
                     .frame(maxWidth: 280)
                 if let p = app.memory?.pressure { StatusPill(text: "Pressure: \(p.label)", color: p.color) }

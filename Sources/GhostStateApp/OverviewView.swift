@@ -207,7 +207,7 @@ struct RunningEngineCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(engine.run?.modelName ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(engine.run.map { ModelNames.title(name: $0.modelName) } ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     Label("On \(engine.name)", systemImage: "gearshape.2").foregroundStyle(Spectral.inkSecondary)
                 }
                 Spacer()
@@ -303,8 +303,8 @@ struct QuickStartCard: View {
                 HStack {
                     FavoriteStar(model: m)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(m.name).lineLimit(1)
-                        Text([m.parameters, m.quant, Fmt.disk(m.sizeBytes)].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle).help(m.name)
+                        Text([m.parameters, ModelNames.chip(m), ModelNames.size(m)].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
