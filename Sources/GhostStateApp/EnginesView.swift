@@ -12,7 +12,7 @@ struct EnginesView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(e.name).font(.headline)
-                        Text(e.installed ? (e.executablePath ?? "") : "Not installed")
+                        Text(e.installed ? Fmt.path(e.executablePath ?? "") : "Not installed")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                     Spacer()

@@ -25,7 +25,7 @@ struct SettingsView: View {
                         NSWorkspace.shared.open(URL(fileURLWithPath: dir))
                     }
                 } label: {
-                    Text(GhostPaths.modelsDirectory.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    Text(Fmt.path(GhostPaths.modelsDirectory))
                         .font(.callout.monospaced())
                 }
                 Text("Copies Ghost State makes (such as one-file copies for Splash) are kept here. The folder is hidden in Finder, like ~/.ollama and ~/.lmstudio.")
@@ -37,7 +37,7 @@ struct SettingsView: View {
                 ForEach(folders, id: \.self) { f in
                     HStack {
                         Image(systemName: "folder").foregroundStyle(.secondary)
-                        Text(f).lineLimit(1).truncationMode(.middle)
+                        Text(Fmt.path(f)).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Show") { app.reveal(f) }.buttonStyle(.borderless)
                         Button { app.removeFolder(f); reload() } label: { Image(systemName: "minus.circle") }

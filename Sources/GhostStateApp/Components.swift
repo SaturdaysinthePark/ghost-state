@@ -4,6 +4,11 @@ import SwiftUI
 // MARK: formatting
 
 enum Fmt {
+    /// A path with the home folder shown as ~, so screens (and screenshots of them) never show the user's name.
+    static func path(_ p: String) -> String {
+        let home = NSHomeDirectory()
+        return p == home ? "~" : p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p
+    }
     /// Memory, as Activity Monitor counts it (see ByteFormat).
     static func memory(_ b: Int64) -> String { ByteFormat.memory(b) }
     static func memory(_ b: UInt64) -> String { ByteFormat.memory(b) }

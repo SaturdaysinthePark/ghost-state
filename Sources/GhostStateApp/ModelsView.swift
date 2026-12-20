@@ -422,7 +422,7 @@ struct ModelInspector: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("File")
             // The whole path, wrapped: cut in the middle it hid the part that tells copies apart (UI-07).
-            Text(model.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            Text(Fmt.path(model.path))
                 .font(.caption.monospaced()).foregroundStyle(Spectral.inkSecondary)
                 .lineLimit(4).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled).help(model.path)
@@ -745,7 +745,7 @@ struct DuplicatesSheet: View {
                                     Image(systemName: i == 0 ? "star.fill" : "doc").foregroundStyle(i == 0 ? Spectral.mint : .secondary)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(app.model(id: id).map { sourceName($0) } ?? "").font(.callout)
-                                        Text(g.paths[i].replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                        Text(Fmt.path(g.paths[i]))
                                             .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                     }
                                     Spacer()
