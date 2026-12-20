@@ -49,6 +49,34 @@ public enum EngineUpdates {
         return a != b
     }
 
+    /// Where a tap formula ("user/tap/name") lives on GitHub: github.com/user/homebrew-tap, in Formula/ or at the top.
+    public static func tapFormulaURLs(_ package: String) -> [URL] {
+        let p = package.split(separator: "/").map(String.init)
+        guard p.count == 3 else { return [] }
+        let base = "https://raw.githubusercontent.com/\(p[0])/homebrew-\(p[1])/HEAD/"
+        return ["Formula/\(p[2]).rb", "\(p[2]).rb"].compactMap { URL(string: base + $0) }
+    }
+
+    /// A formula's stable version: its `version "…"` line, or else the version in its first `url`, as Homebrew reads it.
+    public static func formulaVersion(_ rb: String) -> String? {
+        func first(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]),
+                  let m = re.firstMatch(in: rb, range: NSRange(rb.startIndex..., in: rb)), m.numberOfRanges > 1,
+                  let r = Range(m.range(at: 1), in: rb) else { return nil }
+            return String(rb[r])
+        }
+        if let v = first(#"^\s*version\s+"([^"]+)""#) { return v }
+        guard let url = first(#"^\s*url\s+"([^"]+)""#) else { return nil }
+        let name = url.split(separator: "/").last.map(String.init) ?? url
+        return first(in: name, #"(\d+(?:\.\d+)+)"#) ?? first(in: url, #"/v?(\d+(?:\.\d+)+)/"#)
+        func first(in s: String, _ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+                  let r = Range(m.range(at: 1), in: s) else { return nil }
+            return String(s[r])
+        }
+    }
+
     public static func check(_ adapter: any EngineAdapter) async -> EngineVersion {
         let id = adapter.id
         func v(_ installed: String?, _ latest: String?, _ method: String, note: String? = nil) -> EngineVersion {
@@ -73,12 +101,19 @@ public enum EngineUpdates {
             guard adapter.detect().installed, let brew = tool("brew") else { return v(nil, nil, "homebrew") }
             let installed = try? await Exec.run(brew, ["list", "--versions", recipe.package], timeout: 30, environment: env)
             let iv = installed?.output.split(separator: " ").dropFirst().last.map(String.init)
-            // Core formulae: Homebrew's own online index (no need to update the local one). Taps: what brew knows.
+            // Core formulae: Homebrew's own online index. Taps: the formula in the tap's own GitHub
+            // repository. Neither needs `brew update`; brew's local copy is only the fallback.
             var latest: String?
             if !recipe.package.contains("/"), let url = URL(string: "https://formulae.brew.sh/api/formula/\(recipe.package).json"),
                let data = try? await Hub.get(url), let json = try? JSONDecoder().decode(JSONValue.self, from: data) {
                 latest = json["versions"]?["stable"]?.stringValue
-            } else if let info = try? await Exec.run(brew, ["info", "--json=v2", recipe.package], timeout: 30, environment: env),
+            }
+            if latest == nil, recipe.package.contains("/") {
+                for url in tapFormulaURLs(recipe.package) {
+                    if let data = try? await Hub.get(url), let v = formulaVersion(String(decoding: data, as: UTF8.self)) { latest = v; break }
+                }
+            }
+            if latest == nil, let info = try? await Exec.run(brew, ["info", "--json=v2", recipe.package], timeout: 30, environment: env),
                       let json = try? JSONDecoder().decode(JSONValue.self, from: Data(info.output.utf8)),
                       case .array(let formulae)? = json["formulae"], let f = formulae.first {
                 latest = f["versions"]?["stable"]?.stringValue

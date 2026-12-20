@@ -385,6 +385,25 @@ func makeRecipeChecks() -> [Check] { [
         expect(EngineUpdates.isNewer("0.32.10", than: "0.32.2"), "numbers, not text")
         expect(!EngineUpdates.isNewer("v1.8.2", than: "1.8.2_1"), "v prefix and Homebrew revision ignored")
         expect(!EngineUpdates.isNewer("1.1.1", than: "1.2.0"), "older is not newer")
+        // A tap formula's latest version comes from the tap's repository, not brew's local copy (Splash 1.9).
+        expectEqual(EngineUpdates.tapFormulaURLs("incoai/tap/splash").map(\.absoluteString),
+                    ["https://raw.githubusercontent.com/incoai/homebrew-tap/HEAD/Formula/splash.rb",
+                     "https://raw.githubusercontent.com/incoai/homebrew-tap/HEAD/splash.rb"])
+        expectEqual(EngineUpdates.tapFormulaURLs("llama.cpp"), [])
+        let splashRB = """
+        class Splash < Formula
+          desc "Local inference server"
+          satisfy(build_env: false) { OS.mac? && MacOS.full_version >= "26.4" }
+          url "https://github.com/incoai/splash/releases/download/1.9.0/splash-1.9.0-arm64-macos26.tar.gz"
+          sha256 "abc"
+          bottle do
+            root_url "https://github.com/incoai/splash/releases/download/1.9.0"
+          end
+        end
+        """
+        expectEqual(EngineUpdates.formulaVersion(splashRB), "1.9.0")
+        expectEqual(EngineUpdates.formulaVersion("  url \"https://x.org/a.tar.gz\"\n  version \"2.1\"\n"), "2.1")
+        expectEqual(EngineUpdates.formulaVersion("  url \"https://github.com/o/r/archive/refs/tags/v0.4.12.tar.gz\"\n"), "0.4.12")
         expectEqual(EngineUpdates.command(for: LlamaCppAdapter()), ["brew", "upgrade", "llama.cpp"])
         expectEqual(EngineUpdates.command(for: MLXAdapter()), ["uv", "tool", "upgrade", "mlx-lm"])
         expectEqual(EngineUpdates.command(for: AppleOnDeviceAdapter()), nil)   // updates with macOS
