@@ -103,10 +103,9 @@ struct ConnectView: View {
     private var setupCard: some View {
         let snip = ConnectGuide.snippet(for: tool, model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort, contextTokens: context,
                                         allModels: models.map(\.name))
-        return VStack(alignment: .leading, spacing: 20) {
-            CardTitle(title: "Set up a tool", systemImage: "wand.and.stars")
-
-            Step(number: 1, title: "Pick what you use") {
+        // Each step is its own card, numbered, one under the other; everything stays on the page.
+        return VStack(alignment: .leading, spacing: 16) {
+            Step(number: 1, title: "Choose your tool") {
                 // Tools found on this Mac as tiles; everything else in one menu, not 17 tiles (UX K1).
                 VStack(alignment: .leading, spacing: 10) {
                     let found = installedTools
@@ -130,7 +129,7 @@ struct ConnectView: View {
                 }
             }
 
-            Step(number: 2, title: "Pick a model") {
+            Step(number: 2, title: "Choose a model") {
                 VStack(alignment: .leading, spacing: 8) {
                     Dropdown(app.modelPickerOptions().filter { o in models.contains { $0.name == o.value } }, selection: $modelName, placeholder: "Choose a model")
                         .frame(maxWidth: 440)
@@ -146,7 +145,7 @@ struct ConnectView: View {
             }
 
             if let why = tool.unsupportedReason {
-                Step(number: 3, title: "Not yet", last: true) {
+                Step(number: 3, title: "Not yet") {
                     Label(why, systemImage: "clock").font(.callout).foregroundStyle(Spectral.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -177,14 +176,12 @@ struct ConnectView: View {
                     }
                     .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.hairline))
-                }
-            }
 
-            if tool == .claudeCode {
-                Step(number: 4, title: "Or use one short command") {
+                if tool == .claudeCode {
                     // The short command once it is on PATH (Settings › Command line), else the full path.
                     let cli = "\(app.commandLineName) claude \"\(modelName)\""
                     VStack(alignment: .leading, spacing: 8) {
+                        Text("Or use one short command").font(.callout.weight(.semibold)).padding(.top, 6)
                         Text("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code (for example -- --resume).")
                             .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                         HStack(alignment: .top) {
@@ -197,14 +194,13 @@ struct ConnectView: View {
                         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
                     }
                 }
-            }
-
-            Step(number: tool == .claudeCode ? 5 : 4, title: "Check it works", last: true) {
+                Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.top, 4)
+                Text("Check it works").font(.callout.weight(.semibold))
                 checkRow
+                }
             }
             }
         }
-        .spectralCard(padding: 22)
     }
 
     private func label(for t: ConnectGuide.Tool) -> String {
@@ -440,24 +436,24 @@ private struct NetworkSharing: View {
 }
 
 /// A numbered step in a guided setup, with a rail joining it to the next.
+/// One step of setting up a tool, as its own card: a number, a title, and what to do.
 private struct Step<Content: View>: View {
     let number: Int
     let title: String
-    var last = false
     @ViewBuilder let content: Content
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
                 Text("\(number)").font(Spectral.number(13)).foregroundStyle(Spectral.surface)
-                    .frame(width: 24, height: 24).background(Circle().fill(Spectral.ink))
-                if !last { Rectangle().fill(Spectral.hairline).frame(width: 1).frame(maxHeight: .infinity) }
+                    .frame(width: 26, height: 26).background(Circle().fill(Spectral.ink))
+                Text(title).font(.title3.weight(.semibold)).foregroundStyle(Spectral.ink)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.headline).foregroundStyle(Spectral.ink).padding(.top, 2)
-                content
-            }
-            .padding(.bottom, last ? 0 : 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            content
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .spectralCard(padding: 22)
     }
 }
 
