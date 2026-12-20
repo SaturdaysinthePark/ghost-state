@@ -15,18 +15,20 @@ public struct EngineRun: Codable, Sendable, Hashable {
     public var weightsBytes: Int64? = nil
     /// False while the engine is still loading the model; nil or true once it answers.
     public var ready: Bool? = nil
+    /// Where the engine's OpenAI API lives, when not at /v1 (Magnitude: /inference/v1).
+    public var apiPath: String? = nil
 
     public init(engineID: String, modelID: String, modelName: String, modelPath: String, port: Int,
                 servedModelName: String, options: LaunchOptions, pid: Int32, startedAt: Date) {
         self.engineID = engineID; self.modelID = modelID; self.modelName = modelName; self.modelPath = modelPath
         self.port = port; self.servedModelName = servedModelName; self.options = options; self.pid = pid; self.startedAt = startedAt
     }
-    public var baseURL: String { "http://127.0.0.1:\(port)/v1" }
+    public var baseURL: String { "http://127.0.0.1:\(port)" + (apiPath ?? "/v1") }
 
     // Key names that survive the snake_case round trip ("modelID" would come back as "modelId").
     enum CodingKeys: String, CodingKey {
         case engineID = "engineId", modelID = "modelId"
-        case modelName, modelPath, port, servedModelName, options, pid, startedAt, weightsBytes, ready
+        case modelName, modelPath, port, servedModelName, options, pid, startedAt, weightsBytes, ready, apiPath
     }
 }
 
@@ -149,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -396,6 +398,7 @@ public actor EngineManager {
                             port: port, servedModelName: svc.servedModelName(for: model), options: options,
                             pid: pid, startedAt: Date())
         run.weightsBytes = EngineMemory.heldWeights(model, engram: nil, projector: nil, draftBytes: 0)
+        if svc.apiPath != "/v1" { run.apiPath = svc.apiPath }
         runs[svc.id] = run
         save()
         return run

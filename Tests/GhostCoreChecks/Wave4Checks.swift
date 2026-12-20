@@ -329,7 +329,7 @@ func makeLinkChecks() -> [Check] { [
         var voice = HubModel(id: "mlx-community/Kokoro-82M-bf16", pipelineTag: "text-to-speech"); voice.libraryName = "mlx"
         var muse = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", pipelineTag: "image-text-to-text"); muse.tags = ["executorch", "muse-inference"]
         let nothing = HubModel(id: "o/Diffusion", pipelineTag: "text-to-image")
-        expectEqual(runs(gguf), ["llamacpp", "splash"])
+        expectEqual(runs(gguf), ["llamacpp", "splash", "magnitude"])
         expectEqual(runs(mlx), ["mlx", "splash"])
         expectEqual(runs(voice), ["mlx-audio"])
         expectEqual(runs(muse), ["muse"])

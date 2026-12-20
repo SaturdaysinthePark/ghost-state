@@ -72,9 +72,12 @@ public struct InstallRecipe: Codable, Sendable, Hashable {
 
     /// More arguments for the install command (uv: `--with misaki`).
     public var arguments: [String]?
+    /// For a download: the project's own terminal install command, shown for the person to run
+    /// themselves. Ghost State never runs it.
+    public var terminalCommand: String?
 
-    public init(method: Method, package: String = "", url: String, arguments: [String]? = nil) {
-        self.method = method; self.package = package; self.url = url; self.arguments = arguments
+    public init(method: Method, package: String = "", url: String, arguments: [String]? = nil, terminalCommand: String? = nil) {
+        self.method = method; self.package = package; self.url = url; self.arguments = arguments; self.terminalCommand = terminalCommand
     }
 
     /// The tool's own name, without extras: "mlx-audio[server]" → "mlx-audio".
@@ -141,6 +144,8 @@ public protocol EngineAdapter: Sendable {
     var healthPath: String { get }
     var install: InstallRecipe? { get }
     var api: EngineAPI { get }
+    /// Where its OpenAI-compatible API lives on its port: "/v1" for nearly all of them.
+    var apiPath: String { get }
     /// Whether this engine can use `draft` to speed up a model (speculative decoding).
     func acceptsDraft(_ draft: ModelRecord) -> Bool
     /// Whether the engine picks a draft by itself when none is chosen (Splash's DFlash2).
@@ -164,6 +169,7 @@ public protocol EngineAdapter: Sendable {
 public extension EngineAdapter {
     var install: InstallRecipe? { nil }
     var api: EngineAPI { .openAI }
+    var apiPath: String { "/v1" }
     func acceptsDraft(_ draft: ModelRecord) -> Bool { false }
     var hasBuiltInDraft: Bool { false }
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
