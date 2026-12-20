@@ -135,10 +135,16 @@ struct SwapLine: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
                 Text("Swap").font(.callout.weight(.semibold))
-                Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary)
-                Spacer()
+                // The explanation gives way first; the figure never truncates (UX O4).
+                ViewThatFits(in: .horizontal) {
+                    Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize()
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .help("Memory macOS has moved to disk")
+                Spacer(minLength: 4)
                 Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.memory(memory.swapUsedBytes)) of \(Fmt.memory(memory.swapTotalBytes))")
                     .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
+                    .fixedSize().layoutPriority(1)
             }
             if memory.swapTotalBytes > 0 {
                 HalftoneBar(segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)], height: 10)
