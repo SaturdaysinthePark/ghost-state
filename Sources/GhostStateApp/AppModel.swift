@@ -636,6 +636,26 @@ final class AppModel {
         return StartImpact.make(fit: fit, model: model, stopping: other, speed: speed, lastStart: last)
     }
 
+    /// An engine's memory right now, read from the helper (not the last pushed state).
+    func engineMemory(_ engineID: String) async -> UInt64? {
+        guard let client, let state = try? await client.state() else { return nil }
+        return state.engines.first { $0.id == engineID }?.footprintBytes
+    }
+
+    /// Starts a model and waits until it runs or fails, for Compare: returns how long loading took.
+    /// Throws the start's own error when it fails.
+    func startAndWait(_ model: ModelRecord, on engineID: String, options: LaunchOptions) async throws -> Double {
+        guard let client else { throw EngineError.requestFailed("The helper is not connected.") }
+        let t0 = Date()
+        var job = try await client.start(engineID: engineID, modelID: model.id, options: options)
+        while job.status == .running {
+            try Task.checkCancellation()
+            job = try await client.job(job.id, wait: true)
+        }
+        if job.status == .failed { throw EngineError.requestFailed(job.error ?? "Could not start \(model.name).") }
+        return Date().timeIntervalSince(t0)
+    }
+
     func start(_ model: ModelRecord, on engineID: String, options: LaunchOptions = LaunchOptions()) {
         perform { try await $0.start(engineID: engineID, modelID: model.id, options: options) }
     }

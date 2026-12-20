@@ -618,6 +618,8 @@ struct SuiteGrid: View {
 struct ResultStrip: View {
     let left: (String, RouterChat.Stats)
     let right: (String, RouterChat.Stats)
+    /// Load time and memory for each side, when Compare started them itself.
+    var measures: (CompareMeasure?, CompareMeasure?) = (nil, nil)
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
             GridRow {
@@ -629,6 +631,12 @@ struct ResultStrip: View {
             row("First token", left.1.timeToFirstToken, right.1.timeToFirstToken, higherIsBetter: false) { String(format: "%.2f s", $0) }
             row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
             row("Answer length", left.1.completionTokens.map(Double.init), right.1.completionTokens.map(Double.init), higherIsBetter: nil) { "\(Int($0)) tokens" }
+            if measures.0?.loadSeconds != nil || measures.1?.loadSeconds != nil {
+                row("Load time", measures.0?.loadSeconds, measures.1?.loadSeconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
+            }
+            if measures.0?.memoryBytes != nil || measures.1?.memoryBytes != nil {
+                row("Memory", measures.0?.memoryBytes.map(Double.init), measures.1?.memoryBytes.map(Double.init), higherIsBetter: false) { Fmt.memory(UInt64($0)) }
+            }
         }
         .font(.callout)
         .spectralCard(padding: 14, radius: Spectral.Radius.inner)
@@ -667,6 +675,28 @@ struct StatsLine: View {
 // MARK: - Compare
 
 /// A finished comparison, kept as JSON in Ghost State's data folder so it can be reopened later.
+/// One column of a comparison: a model, and optionally the engine and context to run it with.
+/// The same model can sit in both columns on different engines or contexts.
+struct CompareSide: Codable, Hashable {
+    var model: String
+    /// "" lets Ghost State pick the engine, as a tool's request would.
+    var engine: String = ""
+    /// nil uses the context the router would start the model with.
+    var context: Int? = nil
+
+    /// How results are keyed: the model's name alone for a plain column (as older comparisons were saved).
+    var key: String {
+        engine.isEmpty && context == nil ? model : [model, engine.isEmpty ? "auto" : engine, context.map { "\($0 / 1024)K" } ?? "default"].joined(separator: " · ")
+    }
+}
+
+/// What starting a column's setup cost.
+struct CompareMeasure: Codable, Hashable {
+    var engine: String?
+    var loadSeconds: Double?
+    var memoryBytes: UInt64?
+}
+
 struct SavedComparison: Identifiable, Codable, Hashable {
     var id = UUID()
     var prompt: String
@@ -674,6 +704,10 @@ struct SavedComparison: Identifiable, Codable, Hashable {
     var answers: [String: ChatTurn]
     var suite: [String: [CodingSuite.Result]]
     var updated: Date
+    /// The model, engine and context each column ran with (older comparisons have none: models only).
+    var sides: [CompareSide]? = nil
+    /// Load time and memory for each column, keyed like `answers`.
+    var measures: [String: CompareMeasure]? = nil
 
     var title: String {
         let line = prompt.split(separator: "\n").first.map(String.init) ?? prompt
@@ -705,6 +739,11 @@ struct CompareView: View {
     @Environment(AppModel.self) private var app
     @State private var left = ""
     @State private var right = ""
+    @State private var leftEngine = ""
+    @State private var rightEngine = ""
+    @State private var leftContext = 0
+    @State private var rightContext = 0
+    @State private var measures: [String: CompareMeasure] = [:]
     @State private var prompt = "Write a Python function that returns the n-th Fibonacci number iteratively, with a docstring and two doctests."
     @State private var results: [String: ChatTurn] = [:]
     @State private var running: String?
@@ -715,6 +754,11 @@ struct CompareView: View {
     /// The saved comparison on screen, if any (a new run on the same prompt and models updates it).
     @State private var currentID: UUID?
     @State private var selection: UUID?
+
+    private var leftSide: CompareSide { CompareSide(model: left, engine: leftEngine, context: leftContext == 0 ? nil : leftContext) }
+    private var rightSide: CompareSide { CompareSide(model: right, engine: rightEngine, context: rightContext == 0 ? nil : rightContext) }
+    private var sides: [CompareSide] { [leftSide, rightSide] }
+    private var ready: Bool { !left.isEmpty && !right.isEmpty && leftSide.key != rightSide.key }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -738,8 +782,11 @@ struct CompareView: View {
             guard let id = selection, id != currentID, let c = saved.first(where: { $0.id == id }) else { return }
             open(c)
         }
-        .onChange(of: left) { detachIfChanged() }
-        .onChange(of: right) { detachIfChanged() }
+        .onChange(of: leftSide) { detachIfChanged() }
+        .onChange(of: rightSide) { detachIfChanged() }
+        // A model change resets its engine to one that can run it.
+        .onChange(of: left) { if !engines(for: left).contains(leftEngine) { leftEngine = "" } }
+        .onChange(of: right) { if !engines(for: right).contains(rightEngine) { rightEngine = "" } }
     }
 
     // MARK: saved comparisons
@@ -748,7 +795,7 @@ struct CompareView: View {
         VStack(spacing: 0) {
             Button {
                 stopAll()
-                results = [:]; suite = [:]; currentID = nil; selection = nil
+                results = [:]; suite = [:]; measures = [:]; currentID = nil; selection = nil
             } label: {
                 Label("New Comparison", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
             }
@@ -757,7 +804,7 @@ struct CompareView: View {
                 ForEach(saved) { c in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(c.title).lineLimit(2)
-                        Text(c.models.joined(separator: " vs ")).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
+                        Text((c.sides?.map(sideTitle) ?? c.models).joined(separator: " vs ")).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 6) {
                             Text(c.updated.formatted(.relative(presentation: .named)))
                             if !c.suite.isEmpty {
@@ -788,10 +835,12 @@ struct CompareView: View {
         stopAll()
         prompt = c.prompt
         currentID = c.id   // set first, so the model changes below keep it
-        left = c.models.first ?? ""
-        right = c.models.dropFirst().first ?? ""
+        let s = c.sides ?? c.models.map { CompareSide(model: $0) }
+        left = s.first?.model ?? ""; leftEngine = s.first?.engine ?? ""; leftContext = s.first?.context ?? 0
+        right = s.dropFirst().first?.model ?? ""; rightEngine = s.dropFirst().first?.engine ?? ""; rightContext = s.dropFirst().first?.context ?? 0
         results = c.answers
         suite = c.suite
+        measures = c.measures ?? [:]
     }
 
     private func delete(_ c: SavedComparison) {
@@ -802,8 +851,9 @@ struct CompareView: View {
 
     /// Picking other models starts a new comparison rather than changing a saved one.
     private func detachIfChanged() {
-        guard let id = currentID, let c = saved.first(where: { $0.id == id }), c.models != [left, right] else { return }
-        currentID = nil; selection = nil; results = [:]; suite = [:]
+        guard let id = currentID, let c = saved.first(where: { $0.id == id }),
+              (c.sides ?? c.models.map { CompareSide(model: $0) }) != sides else { return }
+        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]
     }
 
     /// Saves what is on screen: a new record, or the open one when the prompt and models match.
@@ -811,7 +861,8 @@ struct CompareView: View {
         guard !results.isEmpty || !suite.isEmpty else { return }
         let models = [left, right]
         var record: SavedComparison
-        if let id = currentID, let i = saved.firstIndex(where: { $0.id == id }), saved[i].prompt == prompt, saved[i].models == models {
+        if let id = currentID, let i = saved.firstIndex(where: { $0.id == id }), saved[i].prompt == prompt,
+           (saved[i].sides ?? saved[i].models.map { CompareSide(model: $0) }) == sides {
             record = saved[i]
             saved.remove(at: i)
         } else {
@@ -819,6 +870,8 @@ struct CompareView: View {
         }
         if !results.isEmpty { record.answers = results }
         if !suite.isEmpty { record.suite = suite }
+        record.sides = sides
+        if !measures.isEmpty { record.measures = measures }
         record.updated = Date()
         record.save()
         saved.insert(record, at: 0)
@@ -840,14 +893,14 @@ struct CompareView: View {
                 .lineLimit(2...6)
                 .textFieldStyle(.roundedBorder)
             HStack {
-                Text("Models run one after the other, so each gets the whole Mac's memory. Results are saved on the left.")
+                Text("Each side is started with its engine and context, asked, then the other: each gets the whole Mac's memory. Results are saved on the left.")
                     .font(.caption).foregroundStyle(Spectral.inkSecondary)
                 Spacer()
                 if suiteTask != nil {
                     Button("Stop Tests", systemImage: "stop.fill") { suiteTask?.cancel(); suiteTask = nil; running = nil }
                 } else {
                     Button("Coding Tests", systemImage: "checklist") { runSuite() }
-                        .disabled(left.isEmpty || right.isEmpty || left == right || task != nil)
+                        .disabled(!ready || task != nil)
                         .help("\(CodingSuite.tasks.count) small Python tasks for each model; their code is checked in a sandbox (no network, no writes outside a scratch folder)")
                 }
                 if task != nil {
@@ -855,31 +908,60 @@ struct CompareView: View {
                 } else {
                     Button("Compare", systemImage: "play.fill", action: run)
                         .buttonStyle(.borderedProminent)
-                        .disabled(left.isEmpty || right.isEmpty || left == right || prompt.isEmpty || suiteTask != nil)
+                        .disabled(!ready || prompt.isEmpty || suiteTask != nil)
                 }
             }
-            if !suite.isEmpty { SuiteGrid(models: [left, right], results: suite, running: suiteTask != nil ? running : nil) }
-            if let a = results[left]?.stats, let b = results[right]?.stats, running == nil {
-                ResultStrip(left: (left, a), right: (right, b))
+            if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
+            if let a = results[leftSide.key]?.stats, let b = results[rightSide.key]?.stats, running == nil {
+                ResultStrip(left: (sideTitle(leftSide), a), right: (sideTitle(rightSide), b),
+                            measures: (measures[leftSide.key], measures[rightSide.key]))
             }
             HStack(alignment: .top, spacing: 12) {
-                column(selection: $left)
-                column(selection: $right)
+                column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
+                column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
             }
         }
         .padding(16)
     }
 
-    private func column(selection: Binding<String>) -> some View {
+    /// Engines that can run a model, by id.
+    private func engines(for model: String) -> [String] {
+        app.textModels.first { $0.name == model }?.engines ?? []
+    }
+
+    /// "Qwen3-0.6B on llama.cpp, 16K", for headers and the saved list.
+    private func sideTitle(_ side: CompareSide) -> String {
+        let name = app.textModels.first { $0.name == side.model }.map(ModelNames.title) ?? ModelNames.title(name: side.model)
+        var parts = [name]
+        if !side.engine.isEmpty { parts.append("on " + app.engineName(side.engine)) }
+        if let c = side.context { parts.append("\(c / 1024)K") }
+        return parts.joined(separator: " ")
+    }
+
+    private func column(selection: Binding<String>, engine: Binding<String>, context: Binding<Int>, side: CompareSide) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let gone = !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
             Dropdown(app.modelPickerOptions() + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
                      selection: selection, placeholder: "Choose a model")
+            // The same model can be raced against itself on another engine or context.
+            HStack(spacing: 8) {
+                Dropdown([("", "Engine: Ghost State picks")] + engines(for: selection.wrappedValue).map { ($0, "Engine: \(app.engineName($0))") },
+                         selection: engine, compact: true)
+                Dropdown([(0, "Context: default")] + [8192, 16384, 32768, 65536, 131072].map { ($0, "Context: \($0 / 1024)K") },
+                         selection: context, compact: true)
+                Spacer(minLength: 0)
+            }
+            .font(.callout)
+            if let m = measures[side.key], running != side.key {
+                Text([m.engine.map { "Ran on \(app.engineName($0))" }, m.loadSeconds.map { String(format: "loaded in %.1f s", $0) },
+                      m.memoryBytes.map { Fmt.memory($0) + " in memory" }].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(Spectral.inkSecondary)
+            }
             ScrollView {
                 Group {
-                    if let r = results[selection.wrappedValue] {
+                    if let r = results[side.key] {
                         TurnView(turn: r)
-                    } else if running == selection.wrappedValue {
+                    } else if running == side.key {
                         HStack { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(Spectral.inkSecondary) }
                     } else {
                         Text("No answer yet.").foregroundStyle(Spectral.inkTertiary)
@@ -892,16 +974,42 @@ struct CompareView: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    /// Starts a side's model on its engine and context, and notes how long that took. Returns the
+    /// engine it runs on, or nil (with the reason in `results`) when it could not start.
+    private func prepare(_ side: CompareSide) async -> String? {
+        guard let model = app.textModels.first(where: { $0.name == side.model }) else {
+            results[side.key] = ChatTurn(role: "assistant", text: "", error: "\(side.model) is no longer on this Mac.")
+            return nil
+        }
+        guard let engine = side.engine.isEmpty ? app.preferredEngine(model) : side.engine else {
+            results[side.key] = ChatTurn(role: "assistant", text: "", error: "No installed engine can run \(ModelNames.title(model)).")
+            return nil
+        }
+        let context = side.context ?? app.router.routerModelContext?[model.id] ?? app.router.routerContextTokens ?? 32768
+        do {
+            let seconds = try await app.startAndWait(model, on: engine, options: LaunchOptions(contextTokens: context))
+            measures[side.key] = CompareMeasure(engine: engine, loadSeconds: seconds)
+            return engine
+        } catch is CancellationError {
+            return nil
+        } catch {
+            results[side.key] = ChatTurn(role: "assistant", text: "", error: error.localizedDescription)
+            return nil
+        }
+    }
+
     private func runSuite() {
-        suite = [:]
-        let models = [left, right], port = app.routerPort
+        suite = [:]; measures = [:]
+        let sides = sides, port = app.routerPort
         suiteTask = Task {
-            for m in models {
+            for side in sides {
                 if Task.isCancelled { break }
-                running = m
-                suite[m] = []
-                _ = await CodingSuite.run(model: m, port: port) { r in
-                    Task { @MainActor in suite[m, default: []].append(r) }
+                running = side.key
+                guard await prepare(side) != nil else { continue }
+                suite[side.key] = []
+                let key = side.key
+                _ = await CodingSuite.run(model: side.model, port: port) { r in
+                    Task { @MainActor in suite[key, default: []].append(r) }
                 }
             }
             let finished = !Task.isCancelled
@@ -915,15 +1023,18 @@ struct CompareView: View {
     }
 
     private func run() {
-        results = [:]
-        let models = [left, right], text = prompt, port = app.routerPort
+        results = [:]; measures = [:]
+        let sides = sides, text = prompt, port = app.routerPort
         task = Task {
-            for m in models {
+            for side in sides {
                 if Task.isCancelled { break }
+                let m = side.key
                 running = m
+                // Start this side's exact setup first: the router then answers on it.
+                guard let engine = await prepare(side) else { continue }
                 results[m] = ChatTurn(role: "assistant", text: "")
                 do {
-                    for try await event in RouterChat.stream(model: m, messages: [.init(role: "user", content: text)], temperature: 0, port: port, client: "Ghost State Compare") {
+                    for try await event in RouterChat.stream(model: side.model, messages: [.init(role: "user", content: text)], temperature: 0, port: port, client: "Ghost State Compare") {
                         switch event {
                         case .thinking(let t): results[m]?.thinking += t
                         case .text(let t): results[m]?.text += t
@@ -934,6 +1045,8 @@ struct CompareView: View {
                 } catch {
                     results[m]?.error = error.localizedDescription
                 }
+                // Memory once it has answered, so the context it filled is counted.
+                measures[m]?.memoryBytes = await app.engineMemory(engine)
             }
             let finished = !Task.isCancelled
             running = nil
