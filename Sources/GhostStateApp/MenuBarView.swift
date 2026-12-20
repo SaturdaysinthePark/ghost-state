@@ -71,8 +71,10 @@ struct MenuBarView: View {
                     }
                 } else {
                     Text("No model running").foregroundStyle(.secondary).font(.callout)
-                    ForEach(app.textModels.prefix(5)) { m in
+                    // Favorites, then recent, then the smallest; each with whether it fits now (UX B1).
+                    ForEach(app.quickStartModels.prefix(5)) { m in
                         HStack {
+                            FitDot(verdict: app.fitVerdict(m))
                             Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle).font(.callout).help(m.name)
                             Spacer()
                             StartButton(model: m, size: 24)
@@ -122,5 +124,21 @@ struct MenuBarIcon: View {
         Image(systemName: running ? "brain.head.profile.fill" : "brain.head.profile")
             .symbolEffect(.pulse, isActive: app.isBusy)
             .accessibilityLabel(running ? "Ghost State: model running" : "Ghost State")
+    }
+}
+
+/// A small dot for whether a model fits in memory now: green, amber or red; grey when unknown.
+struct FitDot: View {
+    let verdict: FitEstimate.Verdict?
+    var body: some View {
+        let (color, words): (Color, String) = switch verdict {
+        case .fits?: (Spectral.ok, "Fits in memory now")
+        case .tight?: (Spectral.amber, "Fits if you close apps")
+        case .tooBig?: (Spectral.danger, "Too big for this Mac right now")
+        case nil: (Spectral.inkTertiary, "Fit not known")
+        }
+        Circle().fill(color).frame(width: 7, height: 7)
+            .help(words)
+            .accessibilityLabel(words)
     }
 }
