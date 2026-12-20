@@ -58,7 +58,7 @@ struct ConnectView: View {
         .onChange(of: modelName) { old, _ in if !old.isEmpty { setupSince = Date() } }
     }
 
-    /// Every other tool, by group, for the "Something else" menu.
+    /// Every other tool, by group, for the "Other apps" menu.
     private func otherToolOptions(excluding found: [ConnectGuide.Tool]) -> [Dropdown<String>.Option] {
         var out: [Dropdown<String>.Option] = []
         for group in ConnectGuide.Tool.Group.allCases {
@@ -121,10 +121,10 @@ struct ConnectView: View {
                         }
                     }
                     HStack(spacing: 8) {
-                        Text(found.isEmpty ? "App" : "Something else").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                        Text(found.isEmpty ? "Apps" : "Other apps").font(.callout).foregroundStyle(Spectral.inkSecondary)
                         Dropdown(otherToolOptions(excluding: found), selection: Binding(
                             get: { found.contains(tool) ? "" : toolID },
-                            set: { if !$0.isEmpty { toolID = $0; toolChosen = true } }), placeholder: "Choose an app")
+                            set: { if !$0.isEmpty { toolID = $0; toolChosen = true } }), placeholder: "Choose from \(ConnectGuide.Tool.allCases.count - found.count) more")
                             .frame(maxWidth: 260)
                     }
                 }
