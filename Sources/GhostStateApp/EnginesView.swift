@@ -12,8 +12,8 @@ struct EnginesView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(e.name).font(.headline)
-                        Text(e.installed ? Fmt.path(e.executablePath ?? "") : "Not installed")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(rowDetail(e))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer()
                     if e.installed, app.version(e.id)?.updateAvailable == true {
@@ -45,6 +45,32 @@ struct EnginesView: View {
         }
         .onChange(of: app.linkEngine) { if let id = app.linkEngine { selection = id; app.linkEngine = nil } }
         .task { await app.refreshVersions() }
+    }
+
+    /// Under the engine's name: its version, how many of your models it runs, and what it is running.
+    private func rowDetail(_ e: EngineState) -> String {
+        if !e.installed {
+            let could = app.models.filter { !$0.isPart && $0.enginesNotInstalled.contains(e.id) }.count
+            return could > 0 ? "Not installed · could run \(could) of your models" : "Not installed"
+        }
+        var parts: [String] = []
+        if let v = app.version(e.id), let installed = v.installed {
+            parts.append(v.updateAvailable == true ? "\(installed) · \(v.latest ?? "newer") available" : installed)
+        }
+        parts.append(EngineFacts.runsLabel(app.models, e.id))
+        if let run = e.run { parts.append("running \(ModelNames.title(name: run.modelName))") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Small facts about an engine shared by its list row and its summary card.
+enum EngineFacts {
+    static func runsCount(_ models: [ModelRecord], _ id: String) -> Int {
+        models.filter { !$0.isPart && $0.engines.contains(id) }.count
+    }
+    static func runsLabel(_ models: [ModelRecord], _ id: String) -> String {
+        let n = runsCount(models, id)
+        return n == 1 ? "runs 1 model" : "runs \(n) models"
     }
 }
 
@@ -78,10 +104,7 @@ struct EngineDetail: View {
                 Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }
                     .buttonStyle(.borderedProminent)
             }
-            if let run = engine.run {
-                Text("\(run.modelName) · port \(String(run.port))\(engine.footprintBytes.map { " · " + Fmt.memory($0) + " in memory" } ?? "")")
-                    .foregroundStyle(.secondary)
-            }
+            if engine.installed { summary }
             if let why = engine.lastExit {
                 Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -116,6 +139,39 @@ struct EngineDetail: View {
         }
     }
 
+    /// What the engine is doing and where it lives, all at once: model, memory, speed, port, how many of
+    /// your models it runs, its last crash and its folder.
+    private var summary: some View {
+        let cols = [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading),
+                    GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)]
+        return VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: cols, alignment: .leading, spacing: 12) {
+                fact("Model", engine.run.map { ModelNames.title(name: $0.modelName) } ?? "None running")
+                fact("Memory now", engine.footprintBytes.map { Fmt.memory($0) } ?? "—")
+                fact("Speed now", engine.liveTokensPerSecond.map { $0 > 0.5 ? String(format: "%.0f tok/s", $0) : "Idle" } ?? (engine.run == nil ? "—" : "Idle"))
+                fact("Port", engine.run.map { String($0.port) } ?? "—")
+                fact("Runs", "\(EngineFacts.runsCount(app.models, engine.id)) of your models")
+                fact("Last crash", engine.lastExit == nil ? "None" : "See below")
+                fact("Installed at", engine.executablePath.map { Fmt.path($0) } ?? "—", mono: true)
+                    .gridCellColumns(2)
+            }
+            if let path = engine.executablePath {
+                Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
+            }
+        }
+        .padding(14)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+    }
+
+    private func fact(_ label: String, _ value: String, mono: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(Spectral.inkTertiary)
+            Text(value).font(mono ? .callout.monospaced() : .callout.weight(.semibold))
+                .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+        }
+    }
 }
 
 /// How to get a missing engine: run its Homebrew or uv command (after confirming), or open its site.
