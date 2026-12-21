@@ -59,9 +59,9 @@ public actor ModelRouter {
         let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
         let contentType = req.headers["content-type"] ?? ""
         // Transcription uploads a file as a form; everything else is JSON.
-        if req.method == "POST", path == "/audio/transcriptions" {
+        if req.method == "POST", path == "/audio/transcriptions" || path == "/audio/translations" {
             guard contentType.contains("multipart/form-data") else { return openAIError(415, "Send the audio as multipart/form-data") }
-            return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool)
+            return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool, translate: path == "/audio/translations")
         }
         if req.method == "POST", path == "/images/edits", contentType.contains("multipart/form-data") {
             return await ImageRoutes.edit(form: req.body, contentType: contentType, router: self, tool: tool)

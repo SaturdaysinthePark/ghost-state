@@ -1,7 +1,8 @@
 import Foundation
 
 /// OpenAI's audio API on the router: `/v1/audio/speech` (read text aloud) and
-/// `/v1/audio/transcriptions` (speech to text), answered by MLX Audio. Requests name a model
+/// `/v1/audio/transcriptions` and `/v1/audio/translations` (speech to text, and to English text),
+/// answered by MLX Audio or whisper.cpp. Requests name a model
 /// Ghost State has, or OpenAI's own names ("tts-1", "whisper-1"), which get the first voice or
 /// speech model.
 enum AudioRoutes {
@@ -22,7 +23,7 @@ enum AudioRoutes {
                              tool: tool, fallbackType: "audio/\(format == "mp3" ? "mpeg" : format)")
     }
 
-    static func transcribe(path: String, body: Data, contentType: String, router: ModelRouter, tool: String) async -> HTTPResponse {
+    static func transcribe(path: String, body: Data, contentType: String, router: ModelRouter, tool: String, translate: Bool = false) async -> HTTPResponse {
         guard let boundary = Multipart.boundary(contentType) else { return router.openAIError(400, "The form has no boundary") }
         var form = Multipart.parse(body, boundary: boundary)
         guard form.contains(where: { $0.name == "file" }) else { return router.openAIError(400, "Send the audio as the \"file\" field") }
@@ -30,18 +31,40 @@ enum AudioRoutes {
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: requested, tool: tool, kinds: [.speech]) }
         catch { return router.openAIError(503, noModel(error, kind: "speech-to-text")) }
+        let whisper = target.run.engineID == "whispercpp"
+        if translate {
+            guard whisper else { return router.openAIError(400, "Translating speech needs a Whisper model on whisper.cpp. \(target.model.name) runs on MLX Audio, which writes down what is said.") }
+            guard !WhisperCppAdapter.englishOnly(target.model.name) else { return router.openAIError(400, "\(target.model.name) knows English only. Use a Whisper model without \".en\" in its name.") }
+            Multipart.set(&form, "translate", "true")
+        }
+        if whisper, let i = form.firstIndex(where: { $0.name == "file" }), !SpeechAudio.readable(form[i].data) {
+            guard let wav = await SpeechAudio.wav(form[i].data) else { return router.openAIError(400, "That recording isn't in a format macOS can read. WAV, MP3, M4A and FLAC work.") }
+            form[i].data = wav
+        }
         Multipart.set(&form, "model", await router.servedName(target.model, on: target.run))
         // OpenAI answers JSON by default; mlx-audio's own default is a stream of lines.
         if !form.contains(where: { $0.name == "response_format" }) { Multipart.set(&form, "response_format", "json") }
-        return await forward(path: "/audio/transcriptions", body: Multipart.encode(form, boundary: boundary),
+        let format = form.first { $0.name == "response_format" }.map { String(decoding: $0.data, as: UTF8.self) } ?? "json"
+        let answer = await forward(path: "/audio/transcriptions", body: Multipart.encode(form, boundary: boundary),
                              contentType: "multipart/form-data; boundary=\(boundary)", target: target, router: router,
                              tool: tool, fallbackType: "application/json")
+        return whisper ? tidied(answer, format: format) : answer
+    }
+
+    /// whisper.cpp starts each piece of text with a space, ends with a line break and calls plain text HTML.
+    static func tidied(_ r: HTTPResponse, format: String) -> HTTPResponse {
+        guard r.status == 200, case .data(let data) = r.body else { return r }
+        func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n ", with: "\n") }
+        if format == "text" { return HTTPResponse(status: 200, headers: ["Content-Type": "text/plain; charset=utf-8"], body: .data(Data(trim(String(decoding: data, as: UTF8.self)).utf8))) }
+        guard format == "json" || format == "verbose_json", case .object(var json)? = try? JSONDecoder().decode(JSONValue.self, from: data), let text = json["text"]?.stringValue else { return r }
+        json["text"] = .string(trim(text))
+        return .json(.object(json) as JSONValue)
     }
 
     static let openAIVoices: Set<String> = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]
 
     static func noModel(_ error: Error, kind: String) -> String {
-        if case EngineError.unknownModel = error { return "Ghost State has no \(kind) model. Download one in Discover (MLX), such as mlx-community/Kokoro-82M-bf16 or mlx-community/whisper-large-v3-turbo-asr-fp16." }
+        if case EngineError.unknownModel = error { return "Ghost State has no \(kind) model. Download one in Discover, such as mlx-community/Kokoro-82M-bf16 (voice) or ggerganov/whisper.cpp (speech-to-text)." }
         return error.localizedDescription
     }
 
@@ -59,7 +82,7 @@ enum AudioRoutes {
             return HTTPResponse(status: r.status, headers: ["Content-Type": type], body: .data(r.body))
         } catch {
             meter.finish(status: 0)
-            return router.openAIError(502, "MLX Audio stopped before answering (\(error.localizedDescription)). Its output in Ghost State's Engines screen says why.")
+            return router.openAIError(502, "The speech engine stopped before answering (\(error.localizedDescription)). Its output in Ghost State's Engines screen says why.")
         }
     }
 }

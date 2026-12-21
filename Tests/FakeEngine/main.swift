@@ -37,7 +37,21 @@ if let s = arg("--exit-after").flatMap(Double.init) {
 /// which is the request itself so a check can read what arrived.
 let pictureJobs = LockedBox<[String: (body: JSONValue, started: Date, cancelled: Bool)]>([:])
 
+/// As whisper.cpp's --request-path: everything is under it, and nothing is anywhere else.
+let under = arg("--request-path")
+
 let server = HTTPServer(port: port, bodyLimit: 16 << 20) { req in
+    var req = req
+    if let under {
+        guard req.path.hasPrefix(under + "/") else { return .error(404, "not here") }
+        req.path = String(req.path.dropFirst(under.count))
+        if req.path == "/audio/transcriptions" {
+            // whisper.cpp's own untidy way, with the form and arguments for the check to read.
+            let form = String(decoding: req.body, as: UTF8.self)
+            if form.contains("\r\n\r\nsrt\r\n") { return HTTPResponse(status: 200, headers: ["Content-Type": "application/x-subrip"], body: .data(Data("1\n00:00 --> 00:01\n heard\n\n".utf8))) }
+            return .json(["text": " heard\n you\n", "form": .string(form), "args": .string(CommandLine.arguments.joined(separator: " "))] as JSONValue)
+        }
+    }
     if req.path.hasPrefix("/sdcpp/v1/jobs/") {
         let parts = req.path.split(separator: "/").map(String.init)
         guard let job = pictureJobs.get()[parts[3]] else { return .error(404, "no such job") }

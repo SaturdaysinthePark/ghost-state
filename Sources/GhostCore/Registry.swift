@@ -209,7 +209,8 @@ public enum Registry {
                 if let n = o.notes { record.notes = n }
                 if let k = o.kind { record.kind = k }
             }
-            record.engines = overrides[path]?.engines ?? engines(for: record.format, kind: record.kind)
+            // Told by the file itself: other tools' Whisper folders (faster-whisper) have the same kind and format.
+            record.engines = overrides[path]?.engines ?? (format == .other && record.kind == .speech && WhisperCppAdapter.isModel(path) ? ["whispercpp"] : engines(for: record.format, kind: record.kind))
             results.append(record)
         }
 
@@ -226,6 +227,16 @@ public enum Registry {
                 let all = Shards.siblings(of: file)
                 accept(path: file, name: shard.name, format: .gguf, quant: Quant.guess(base), source: "", kind: .local,
                        size: all.reduce(0) { $0 + Files.size(atPath: $1) }, parts: Array(all.dropFirst()))
+            }
+        }
+
+        // a0) The same folders: Whisper models for whisper.cpp, one file each.
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            for file in Files.walkFiles(dir) where WhisperCppAdapter.isModel(file) {
+                let folder = (file as NSString).deletingLastPathComponent
+                let repo = folder.hasPrefix(dir + "/") ? String(folder.dropFirst(dir.count + 1)) : ""
+                accept(path: file, name: WhisperCppAdapter.modelName(file: file), format: .other, quant: Quant.guess((file as NSString).lastPathComponent),
+                       source: repo.split(separator: "/").count == 2 ? "https://huggingface.co/\(repo)" : "", kind: .local, forcedKind: .speech)
             }
         }
 
@@ -310,6 +321,14 @@ public enum Registry {
                     .filter { Files.isDirectory(atPath: $0) }
                 guard let newest = snaps.max(by: { Files.modificationTime(atPath: $0) < Files.modificationTime(atPath: $1) }) else { continue }
                 let files = Files.walkFiles(newest)
+                let whisper = files.filter { WhisperCppAdapter.isModel($0) }
+                if !whisper.isEmpty {   // a repository of many sizes: each file is a model
+                    for file in whisper {
+                        accept(path: file, name: WhisperCppAdapter.modelName(file: file), format: .other, quant: Quant.guess((file as NSString).lastPathComponent),
+                               source: "https://huggingface.co/\(owner)/\(repo)", kind: .huggingface, forcedKind: .speech)
+                    }
+                    continue
+                }
                 let format: ModelFormat = files.contains { $0.hasSuffix(".gguf") } ? .gguf
                     : files.contains { $0.hasSuffix(".safetensors") } ? .safetensors : .other
                 var quant = Quant.guess(repo)

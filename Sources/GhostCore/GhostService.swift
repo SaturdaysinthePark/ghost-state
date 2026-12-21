@@ -173,9 +173,9 @@ public struct HubChoice: Codable, Sendable, Hashable {
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
     /// this second, so the yardstick is the Mac: green when it fits now, amber when it fits once
     /// other apps are closed, red only when this Mac cannot hold it at all.
-    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64, image: Bool = false, extraBytes: Int64 = 0) -> FitEstimate {
+    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64, kind: ModelKind = .text, extraBytes: Int64 = 0) -> FitEstimate {
         let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes + extraBytes, format: ["mlx", "mflux"].contains(v.format ?? "") ? .safetensors : .gguf, quant: v.quant,
-                                source: "", sourceKind: .local, engines: [], notes: "", kind: image ? .image : .text)
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: kind)
         var fit = FitEstimate.estimate(model: model, contextTokens: FitEstimate.discoverContext, memory: memory, freedByStopping: freedByStopping)
         let ram = Int64(memory.totalBytes)
         let gb = { (b: Int64) in ByteFormat.memory(b) }
@@ -943,10 +943,10 @@ public actor GhostService {
         let isImage = imageSet != nil || variants.contains { $0.format == "mflux" }
         return variants.map { v in
             // Judged with every part, here already or not: all are held in memory.
-            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed, image: isImage, extraBytes: imageSet?.parts.reduce(0) { $0 + $1.file.bytes } ?? 0)
+            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: isImage ? .image : v.format == "whisper" ? .speech : .text, extraBytes: imageSet?.parts.reduce(0) { $0 + $1.file.bytes } ?? 0)
             // A model that is a whole repository may already be here from another tool (the Hugging Face cache).
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
-                || (v.format != nil && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
+                || (v.format != nil && v.format != "whisper" && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
             let types = typesByVariant[v.name] ?? []
             let refused = GGUFHeader.stockRefuses(types)
             // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).

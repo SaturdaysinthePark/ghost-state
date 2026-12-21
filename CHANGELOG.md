@@ -15,6 +15,12 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early
   views while it draws when a tool asks for them. Hanging up stops the drawing.
 
+**Speech to text**
+- whisper.cpp runs Whisper models as single files, downloaded in Discover (search "whisper"). It writes text or
+  subtitles, tells which language it hears, and translates into English at `/v1/audio/translations`.
+- M4A recordings (iPhone, Voice Memos) work: macOS converts them.
+- `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
+
 **Discover**
 - Image models are marked "Makes pictures" and shown with the engines that really run them. One that comes in
   separate files brings the others it needs; one nothing here runs says so, and lists versions that do run.

@@ -5,8 +5,8 @@ import Foundation
 /// (`EngineAdapter.hubFormats`); Discover's "Runs on" column and filter come from that, so a new
 /// engine appears there without Discover being changed.
 public enum HubFormat: String, Codable, Sendable, CaseIterable {
-    case gguf, mlx, muse, mflux
-    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse"; case .mflux: "mflux" } }
+    case gguf, mlx, muse, mflux, whisper
+    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse"; case .mflux: "mflux"; case .whisper: "Whisper" } }
 }
 
 /// A model repository on Hugging Face, as search returns it.
@@ -36,12 +36,15 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case muse
         /// An image model saved by mflux, one Ghost State knows the settings of.
         case mflux
+        /// Whisper models as whisper.cpp's single files, several sizes to a repository.
+        case whisper
         /// Nothing here runs it; the reason in plain words.
         case no(String)
     }
 
     public var runnable: Runnable {
         let t = Set((tags ?? []).map { $0.lowercased() })
+        if id.lowercased().hasSuffix("/whisper.cpp") || (id.lowercased().contains("whisper") && id.lowercased().contains("ggml")) { return .whisper }
         if libraryName == "mflux" || t.contains("mflux") {
             return ImageModelSet.of(folder: id) != nil ? .mflux
                 : .no("This is an image model for mflux that Ghost State doesn't know the settings of yet. On mflux it runs \(ImageModelSet.names(on: "mflux")).")
@@ -77,6 +80,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case .mlx: return .mlx
         case .muse: return .muse
         case .mflux: return .mflux
+        case .whisper: return .whisper
         case .no: return nil
         }
     }
@@ -93,7 +97,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// What Ghost State runs, shown under any "can't run" reason.
-    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through stable-diffusion.cpp and mflux (the Images screen lists them) or ComfyUI."
+    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech models with whisper.cpp or as MLX (MLX Audio), voices as MLX, and image models through stable-diffusion.cpp and mflux (the Images screen lists them) or ComfyUI."
 
     /// The repository's model name without its format or size suffix, to find other versions of it:
     /// "Muse-Glimmer-1.5-30B-GGUF" and "…-30B-INT4" → "Muse-Glimmer-1.5-30B".
@@ -325,6 +329,15 @@ public enum Hub {
     public static func variants(from files: [HubFile], repo: String? = nil) -> [HubVariant] {
         let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
         if ggufs.isEmpty, files.contains(where: { $0.path.hasSuffix(".pte") }) { return museVariants(from: files) }
+        // Whisper models: one file per size and quality.
+        let whisper = files.filter { f in
+            let n = (f.path as NSString).lastPathComponent.lowercased()
+            return n.hasPrefix("ggml-") && n.hasSuffix(".bin") && !n.contains("silero")
+        }
+        if ggufs.isEmpty, !whisper.isEmpty {
+            return whisper.map { HubVariant(name: WhisperCppAdapter.modelName(file: $0.path), quant: Quant.guess($0.path), files: [$0], format: "whisper") }
+                .sorted { ($0.totalBytes, $0.name) < ($1.totalBytes, $1.name) }
+        }
         // An image model mflux saved: every part in its own folder, all needed.
         if ggufs.isEmpty, files.contains(where: { $0.path == "transformer/0.safetensors" }) {
             let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "mflux"

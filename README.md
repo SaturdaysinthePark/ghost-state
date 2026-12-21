@@ -159,6 +159,7 @@ every tool one address.
 | [oMLX](https://github.com/jundot/omlx) | MLX models, remembering long prompts on the SSD so coding tools don't wait for them again | Runs `omlx serve` with its own settings folder, apart from an oMLX you run yourself; keeps at most 20 GB of saved prompts in `~/Library/Application Support/GhostState/omlx/cache` |
 | [MLX Vision](https://github.com/Blaizzy/mlx-vlm) (mlx-vlm) | MLX models that read images or sound as well as text | Starts `mlx_vlm.server` with a private key, so only Ghost State's router can use it |
 | llama.cpp Embeddings | Embedding models in GGUF format (Qwen3-Embedding, nomic-embed…), beside the chat model, for tools that search documents or code | Same as llama.cpp |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Whisper speech-to-text models as single files, with subtitles (SRT, VTT) and translation into English | Starts `whisper-server` at a secret path, since on its own any website could call it; reached at `/v1/audio` beside the language model |
 | [MLX Audio](https://github.com/Blaizzy/mlx-audio) | Speech models in MLX format: read aloud (Kokoro, Qwen3-TTS…) and transcription (Whisper, Parakeet…) | Starts `mlx_audio.server` once for every audio model, reached at `/v1/audio` beside the language model |
 | [Magnitude](https://github.com/magnitudedev/magnitude) | GGUF models larger than free memory, read from the SSD as it runs | Uses your running Magnitude or starts its server; installed with its own script, which Ghost State shows you but never runs |
 | Apple on-device | The model built into macOS 26+ (Apple Intelligence on) | Nothing to download; answers through the same router address |
@@ -182,6 +183,7 @@ ghoststate download unsloth/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0
 ghoststate connect zed                    # settings for an app (claudecode, xcode, zed, aider, ...)
 ghoststate claude Qwen3-0.6B              # one Claude Code session on a local model
 ghoststate chat Qwen3.6 "Explain this regex: ^a+$"
+ghoststate transcribe interview.m4a --srt    # speech to text, or subtitles
 ghoststate models                         # every model, grouped by kind, and which engines run it
 ghoststate fit Qwen3.6 --context 32768    # will it fit in memory right now?
 ghoststate start Qwen3.6 --engine llamacpp

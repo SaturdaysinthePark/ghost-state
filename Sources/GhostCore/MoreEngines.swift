@@ -580,7 +580,7 @@ public struct MLXAudioAdapter: EngineAdapter {
             return .incompatible("MLX Audio runs speech-to-text and text-to-speech models.")
         }
         guard model.format == .safetensors, Files.isDirectory(atPath: model.path), Files.isFile(atPath: model.path + "/config.json") else {
-            return .incompatible("MLX Audio runs MLX model folders (a config.json and safetensors weights).")
+            return .incompatible("MLX Audio runs MLX model folders (a config.json and safetensors weights). whisper.cpp runs ggml-….bin files.")
         }
         return .compatible
     }

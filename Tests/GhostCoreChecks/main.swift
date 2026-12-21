@@ -252,7 +252,7 @@ func fakeRecord() -> ModelRecord {
 
 // `NAME` runs the checks whose name contains it; `--part 2/4` runs a quarter of them (scripts/check.sh runs all four at once).
 var filter = CommandLine.arguments.dropFirst().first
-var allChecks = checks + makeEngineChecks() + makeServiceChecks() + makeLibraryChecks() + makeMoreEngineChecks() + makeMagnitudeChecks() + makeMergeChecks() + makeMetricsChecks() + makeRouterChecks() + makeHubChecks() + makeWave4Checks() + makeLinkChecks() + makeSuiteChecks() + makeRecipeChecks() + makeImageChecks()
+var allChecks = checks + makeEngineChecks() + makeServiceChecks() + makeLibraryChecks() + makeMoreEngineChecks() + makeMagnitudeChecks() + makeMergeChecks() + makeMetricsChecks() + makeRouterChecks() + makeHubChecks() + makeWave4Checks() + makeLinkChecks() + makeSuiteChecks() + makeRecipeChecks() + makeImageChecks() + makeSpeechChecks()
 if filter == "--part" {
     let part = (CommandLine.arguments.dropFirst(2).first ?? "").split(separator: "/").compactMap { Int($0) }
     guard part.count == 2, part[1] > 0, (1...part[1]).contains(part[0]) else { print("--part needs i/n, such as 2/4"); exit(2) }

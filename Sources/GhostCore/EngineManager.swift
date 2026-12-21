@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), WhisperCppAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -357,6 +357,7 @@ public actor EngineManager {
                             port: port, servedModelName: a.servedModelName(for: model), options: options,
                             pid: proc.pid, startedAt: Date())
         run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        if a.apiPath != "/v1" { run.apiPath = a.apiPath }
         run.ready = false
         pending[engineID] = run
         save()

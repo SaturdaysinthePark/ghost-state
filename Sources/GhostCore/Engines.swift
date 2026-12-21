@@ -354,7 +354,7 @@ extension Compatibility {
         case .text: return nil
         case .unknown: return .incompatible(unrecognised)
         case .image: return .incompatible("This is an image model; \(engine) runs language models. stable-diffusion.cpp, mflux or ComfyUI runs it.")
-        case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
+        case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. whisper.cpp or MLX Audio runs it.")
         case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")
         case .embedding: return .incompatible("This is an embedding model (it turns text into numbers for search); llama.cpp Embeddings runs the GGUF ones.")
         case .draft: return .incompatible("This is a draft model that speeds up a bigger model; it is not a model on its own.")

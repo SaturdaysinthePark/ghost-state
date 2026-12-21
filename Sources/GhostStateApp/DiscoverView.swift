@@ -289,7 +289,7 @@ struct DiscoverView: View {
                 section("Trending now", all.prefix(8))
                 if format == "both" { section("Made for Mac (MLX)", all.filter { $0.model.runnable == .mlx }.prefix(6)) }
                 if format == "both" { section("Meta's Muse (Muse Inference)", all.filter { $0.model.runnable == .muse }.prefix(4)) }
-                if format != "gguf" { section("Speech and voice (MLX Audio)", audio.prefix(8)) }
+                if format != "gguf" { section("Speech and voice", audio.prefix(8)) }
                 section("For coding", all.filter { $0.model.facts.capabilities.contains(.coding) }.prefix(6))
                 section("Understands images", all.filter { $0.model.facts.capabilities.contains(.vision) }.prefix(6))
                 section("Small and fast", all.filter { ($0.model.facts.billions ?? 99) < 8 }.prefix(6))
@@ -376,6 +376,7 @@ struct DiscoverView: View {
             async let voice = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "text-to-speech")
             async let speech = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "automatic-speech-recognition")
             audio = await voice + speech
+            if let w = await app.hubModel(WhisperCppAdapter.repo) { audio.insert(w, at: 0) }
         }
         // Open on a model, never on an uncensored repack.
         if selected == nil { selected = HubOpening.firstChoice(HubOpening.picks(shown)) }
@@ -445,6 +446,12 @@ struct DiscoverView: View {
         let found = await both(q, limit: 50)
         guard isCurrent(q) else { return }   // typing moved on while this was out
         results = apps + found.filter { m in !apps.contains { $0.id == m.id } }
+        // Whisper's own repository has no tag any of these searches go by.
+        let words = q.lowercased()
+        if ["whisper", "speech", "transcri", "dictat"].contains(where: words.contains), !results.contains(where: { $0.id == WhisperCppAdapter.repo }), let w = await app.hubModel(WhisperCppAdapter.repo) {
+            guard isCurrent(q) else { return }
+            results.insert(w, at: apps.count)
+        }
         // Few runnable results: also show what exists in other formats, marked as such.
         if results.filter(passes).count < 5 {
             let ids = Set(results.map(\.id))
@@ -547,6 +554,8 @@ struct ResultRow: View {
                         .help("Meta's own format for Muse models. Runs on the Muse Inference engine.")
                 } else if model.runnable == .mflux {
                     Text("mflux").fontWeight(.semibold).foregroundStyle(Spectral.rose).help("An image model in Apple's MLX format. Runs on the mflux engine.")
+                } else if model.runnable == .whisper {
+                    Text("Whisper").fontWeight(.semibold).foregroundStyle(Spectral.cyan).help("Speech to text, as single files. Runs on whisper.cpp.")
                 } else if model.runnable != .gguf {
                     Text("Can't run here").foregroundStyle(Spectral.inkTertiary)
                 } else if app.likelyFits(model, memoryBytes: memoryBytes) == false {
@@ -589,7 +598,7 @@ struct ModelCard: View {
         let owner = model.id.split(separator: "/").first.map(String.init)
         async let mflux = model.isImage ? app.hubSearch(base, limit: 8, mflux: true) : []
         let found = (await gguf + mlx + mflux).filter { c in
-            c.id != model.id && [.gguf, .mlx, .mflux].contains(c.runnable)
+            c.id != model.id && [.gguf, .mlx, .mflux, .whisper].contains(c.runnable)
                 && (c.id.split(separator: "/").last.map(String.init) ?? "").lowercased().hasPrefix(base.lowercased())
         }
         var seen = Set<String>()
@@ -623,17 +632,18 @@ struct ModelCard: View {
                 if model.gated == true { GatedAccessRow(model: model) }
                 let isAudio = ["text-to-speech", "automatic-speech-recognition"].contains(model.pipelineTag ?? "")
                     || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
-                let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio")
+                let engine = model.runnable == .whisper ? (id: "whispercpp", name: "whisper.cpp", tool: "whisper.cpp")
+                    : isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio")
                     : model.runnable == .muse ? (id: "muse", name: "Muse Inference", tool: "Meta's muse-inference")
                     : model.runnable == .mflux ? (id: "mflux", name: "mflux", tool: "mflux")
                     : model.isImage ? (id: "sdcpp", name: "stable-diffusion.cpp", tool: "")
                     : (id: "mlx", name: "MLX", tool: "Apple's mlx-lm")
-                if [.mlx, .muse, .mflux].contains(model.runnable) || (model.isImage && model.runnable == .gguf), app.engines.first(where: { $0.id == engine.id })?.installed != true {
+                if [.mlx, .muse, .mflux, .whisper].contains(model.runnable) || (model.isImage && model.runnable == .gguf), app.engines.first(where: { $0.id == engine.id })?.installed != true {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Image(systemName: "info.circle").foregroundStyle(Spectral.cobalt)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Runs on the \(engine.name) engine, which isn't installed yet.").font(.callout.weight(.medium))
-                            Text(engine.tool.isEmpty ? "Ghost State installs it from its GitHub release (about 50 MB). You can download the model first." : "Ghost State installs \(engine.tool) with uv. You can download the model first.")
+                            Text(engine.tool.isEmpty ? "Ghost State installs it from its GitHub release (about 50 MB). You can download the model first." : "Ghost State installs \(engine.tool) with \(engine.id == "whispercpp" ? "Homebrew" : "uv"). You can download the model first.")
                                 .font(.caption).foregroundStyle(Spectral.inkSecondary)
                         }
                         Spacer()
@@ -713,7 +723,7 @@ struct ModelCard: View {
                 Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
                 Text(why).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 Text(HubModel.whatRuns).font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            case .gguf, .muse, .mflux:
+            case .gguf, .muse, .mflux, .whisper:
                 EmptyView()
             }
             if !copies.isEmpty {

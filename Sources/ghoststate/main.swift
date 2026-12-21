@@ -32,6 +32,7 @@ DISCOVER (Hugging Face)
 MODELS AND SYSTEM
   ghoststate models [--json] [--refresh]     Models Ghost State can see, and which engines run them
   ghoststate chat MODEL "message"            Ask a model through the router (starts it if needed)
+  ghoststate transcribe FILE [--srt|--vtt]   Write down what a recording says (--english translates it)
   ghoststate connect [TOOL] [--model NAME]   Settings for Claude Code, OpenCode, Cline, Python, curl
   ghoststate claude [MODEL] [-- ARGS]        Start one Claude Code session on a local model (nothing else changes)
   ghoststate idle [MINUTES|off]              Stop models after this long without requests
@@ -408,6 +409,25 @@ case "chat":
                 FileHandle.standardError.write(Data("\(tps)\(st.completionTokens ?? 0) tokens · \(String(format: "%.1f", st.seconds)) s\n".utf8))
             }
         }
+    } catch { die(error.localizedDescription) }
+
+case "transcribe":
+    guard args.count >= 2 else { die("usage: ghoststate transcribe FILE [--srt | --vtt] [--english] [--language xx] [--model NAME]", code: 2) }
+    let file = (args[1] as NSString).expandingTildeInPath
+    guard let sound = FileManager.default.contents(atPath: file) else { die("Cannot read \(file)") }
+    let c = await client()
+    let port = (try? await c.settings())?.routerPort ?? ModelRouter.defaultPort
+    let english = args.contains("--english"), format = args.contains("--srt") ? "srt" : args.contains("--vtt") ? "vtt" : "text"
+    var form: [Multipart.Part] = [.init(name: "file", headers: "Content-Disposition: form-data; name=\"file\"; filename=\"audio\"", data: sound)]
+    Multipart.set(&form, "model", option("--model", in: args) ?? "whisper-1")
+    Multipart.set(&form, "response_format", format)
+    if let l = option("--language", in: args) { Multipart.set(&form, "language", l) }
+    do {
+        let r = try await HTTPClient.post(URL(string: "http://127.0.0.1:\(port)/v1/audio/\(english ? "translations" : "transcriptions")")!, body: Multipart.encode(form, boundary: "ghoststate-form"),
+                                          contentType: "multipart/form-data; boundary=ghoststate-form", timeout: 3600)
+        let text = String(decoding: r.body, as: UTF8.self)
+        guard r.status == 200 else { die((try? JSONDecoder().decode(JSONValue.self, from: r.body))?["error"]?["message"]?.stringValue ?? text) }
+        print(text)
     } catch { die(error.localizedDescription) }
 
 case "search":

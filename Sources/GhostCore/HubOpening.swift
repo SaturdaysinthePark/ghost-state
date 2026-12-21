@@ -66,7 +66,7 @@ public enum HubOpening {
             return byID[b].flatMap { baseModel(of: $0) } ?? b
         }
         func key(_ m: HubModel) -> String {
-            (m.runnable == .mlx ? "mlx:" : m.runnable == .muse ? "muse:" : m.runnable == .mflux ? "mflux:" : "gguf:") + (root(m) ?? m.id).lowercased()
+            (m.runnable == .mlx ? "mlx:" : m.runnable == .muse ? "muse:" : m.runnable == .mflux ? "mflux:" : m.runnable == .whisper ? "whisper:" : "gguf:") + (root(m) ?? m.id).lowercased()
         }
         var order: [String] = []
         var groups: [String: [HubModel]] = [:]
