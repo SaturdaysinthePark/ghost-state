@@ -49,7 +49,7 @@ public struct PictureStore: Sendable {
     public func save(_ png: Data, _ picture: MadePicture) throws -> MadePicture {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var p = picture
-        let stem = Self.stem(p)
+        let stem = FileNames.stem(p.created, p.prompt)
         var name = stem, n = 2
         while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name + ".png").path) { name = "\(stem) \(n)"; n += 1 }
         p.file = name + ".png"
@@ -62,15 +62,6 @@ public struct PictureStore: Sendable {
     public func trash(_ p: MadePicture) throws {
         try FileManager.default.trashItem(at: url(p), resultingItemURL: nil)
         try? FileManager.default.removeItem(at: details(p))
-    }
-
-    /// "2026-12-21 14.05 A fox reading a newspaper": sorts by time in Finder and says what it is.
-    static func stem(_ p: MadePicture) -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm"
-        let words = p.prompt.map { $0.isLetter || $0.isNumber || $0 == "-" ? String($0) : " " }.joined().split(separator: " ")
-        var title = ""
-        for w in words { if title.count + w.count > 40 { break }; title += (title.isEmpty ? "" : " ") + w }
-        return f.string(from: p.created) + (title.isEmpty ? "" : " " + title)
     }
 }
 

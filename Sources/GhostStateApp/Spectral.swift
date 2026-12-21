@@ -521,13 +521,14 @@ struct LabeledDropdown<T: Hashable>: View {
     let title: String
     let options: [Dropdown<T>.Option]
     @Binding var selection: T
-    init(_ title: String, _ options: [(T, String)], selection: Binding<T>) {
-        self.title = title; self.options = options.map { .init(value: $0.0, title: $0.1) }; _selection = selection
+    var compact = false
+    init(_ title: String, _ options: [(T, String)], selection: Binding<T>, compact: Bool = false) {
+        self.compact = compact; self.title = title; self.options = options.map { .init(value: $0.0, title: $0.1) }; _selection = selection
     }
     var body: some View {
         HStack(spacing: 10) {
             Text(title).foregroundStyle(Spectral.inkSecondary).fixedSize()
-            Dropdown(options, selection: $selection)
+            Dropdown(options, selection: $selection, compact: compact)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)

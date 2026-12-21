@@ -61,6 +61,8 @@ public final class HTTPServer: @unchecked Sendable {
     private let handler: Handler
     /// Looks at a request's headers before its body is read, and may refuse it there.
     private let admit: (@Sendable (HTTPRequest) async -> HTTPResponse?)?
+    /// The requests whose work stops when their client hangs up before the answer (streams always do).
+    private let hangUpCancels: @Sendable (HTTPRequest) -> Bool
     /// How long a client may take to send its headers.
     static let headerTimeout: Double = 15
     private let queue = DispatchQueue(label: "ghoststate.http")
@@ -68,8 +70,9 @@ public final class HTTPServer: @unchecked Sendable {
     private let lock = NSLock()
 
     public init(host: String = "127.0.0.1", port: UInt16, bodyLimit: Int = HTTPServer.maxBodyBytes,
-                admit: (@Sendable (HTTPRequest) async -> HTTPResponse?)? = nil, handler: @escaping Handler) {
-        self.host = host; self.requestedPort = port; self.handler = handler; self.bodyLimit = bodyLimit; self.admit = admit
+                admit: (@Sendable (HTTPRequest) async -> HTTPResponse?)? = nil, hangUpCancels: @escaping @Sendable (HTTPRequest) -> Bool = { _ in false },
+                handler: @escaping Handler) {
+        self.hangUpCancels = hangUpCancels; self.host = host; self.requestedPort = port; self.handler = handler; self.bodyLimit = bodyLimit; self.admit = admit
     }
 
     /// Starts listening and returns the bound port (useful when `port` is 0).
@@ -149,10 +152,14 @@ public final class HTTPServer: @unchecked Sendable {
             case .complete(var request):
                 gotHeaders.set(true)
                 request.fromLoopback = HTTPServer.isLoopback(conn.endpoint)
-                let handler = self.handler
-                Task {
-                    let response = await handler(request)
+                let handler = self.handler, asked = request
+                let work = Task {
+                    let response = await handler(asked)
                     self.send(response, on: conn)
+                }
+                // Nothing more is due from the client: the connection ending means it has gone.
+                if self.hangUpCancels(asked) {
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in if isComplete || error != nil { work.cancel() } }
                 }
             }
         }

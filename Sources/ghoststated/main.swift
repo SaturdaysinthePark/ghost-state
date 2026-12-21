@@ -61,7 +61,7 @@ let selfModified = Files.modificationTime(atPath: selfPath)
         return why
     }
     let server = HTTPServer(host: share ? "0.0.0.0" : "127.0.0.1", port: listenPort, bodyLimit: 64 << 20,
-                            admit: { await router.refusal($0) }) { req in await router.handle(req) }
+                            admit: { await router.refusal($0) }, hangUpCancels: ModelRouter.hangUpCancels) { req in await router.handle(req) }
     do {
         let b = Int(try server.start())
         routerServer.set(server)

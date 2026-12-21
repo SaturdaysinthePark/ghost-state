@@ -49,11 +49,11 @@ public struct WhisperCppAdapter: EngineAdapter {
     }
 
     /// Models named ".en" know English only; the others can tell which language they hear.
-    static func englishOnly(_ name: String) -> Bool { name.range(of: #"\.en($|[-.])"#, options: .regularExpression) != nil }
+    public static func englishOnly(_ name: String) -> Bool { name.range(of: #"\.en($|[-.])"#, options: .regularExpression) != nil }
 
     /// Why this model can't put speech into English, or nil when it can. Asked anyway, a turbo model writes
     /// down the original language and calls it done.
-    static func cannotTranslate(_ name: String) -> String? {
+    public static func cannotTranslate(_ name: String) -> String? {
         let other = "Use one such as whisper-small, whisper-medium or whisper-large-v3 (Discover, \"whisper\")."
         if englishOnly(name) { return "\(name) knows English only. \(other)" }
         return name.lowercased().contains("turbo") ? "\(name) can't translate: Whisper's turbo models were made for transcribing only. \(other)" : nil

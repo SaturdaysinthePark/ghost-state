@@ -31,6 +31,22 @@ import SwiftUI
                         await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
                     }
                 }
+                // GHOSTSTATE_SNAPSHOT_AUDIO=file: has it transcribed for real, shown on the way, done and played into; then a recording (made-up levels).
+                if let file = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_AUDIO"] {
+                    let studio = app.transcribe, page = MainView(initial: .transcribe).environment(app), window = NSSize(width: 1180, height: 760)
+                    await render(page, size: window, to: "\(dir)/transcribe-before.png", light: true)
+                    if let m = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_MODEL"] { studio.model = m }
+                    studio.add([URL(fileURLWithPath: file)], port: app.routerPort)
+                    for _ in 0..<100 where studio.working == nil && studio.problems.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                    await render(page, size: window, to: "\(dir)/transcribe-working.png", light: true, settle: 0.8)
+                    while studio.working != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                    print("problems: \(studio.problems)")
+                    if let t = studio.shown { print("\(t.length) s, \(t.lines.count) lines, \(t.language), took \(t.took)"); studio.player.seek(t.length * 0.4) }
+                    for light in [false, true] { await render(page, size: window, to: "\(dir)/transcribe-done\(light ? "-light" : "").png", light: light) }
+                    await render(page, size: NSSize(width: 900, height: 700), to: "\(dir)/transcribe-done-narrow.png", light: true)
+                    for i in 0..<230 { studio.recorder.heard(abs(sin(Double(i) * 0.5) * sin(Double(i) * 0.11)), at: Double(i) / 10) }
+                    await render(page, size: window, to: "\(dir)/transcribe-recording.png", light: true)
+                }
                 // GHOSTSTATE_SNAPSHOT_PROMPT: also makes a real picture through the Images screen, and shows it on the way and done.
                 if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PROMPT"], let m = app.models.first(where: { !ImageModelSet.engines.isDisjoint(with: $0.engines) && $0.name.localizedCaseInsensitiveContains(ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_MODEL"] ?? "") }), let set = ImageModelSet.of(m) {
                     app.images.model = m.name; app.images.prompt = words; app.images.count = 2

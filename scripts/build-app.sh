@@ -53,6 +53,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Ghost State records when you press Record on the Transcribe screen, and turns it into text on this Mac.</string>
   <key>NSHumanReadableCopyright</key><string>Apache License 2.0</string>
 </dict>
 </plist>
@@ -60,9 +61,16 @@ PLIST
 
 # Ad-hoc signature (inside out) so macOS keeps permissions such as notifications between launches.
 # Release builds for others are signed with a Developer ID and notarized instead.
-for exe in ghoststated ghoststate ghoststate-apple "Ghost State"; do
+for exe in ghoststated ghoststate ghoststate-apple; do
   codesign --force --options runtime --sign - "$APP/Contents/MacOS/$exe"
 done
-codesign --force --options runtime --sign - "$APP"
+# Only the app itself may use the microphone (Transcribe), and only once macOS has asked.
+ENTITLEMENTS="$ICONS/app.entitlements"
+cat > "$ENTITLEMENTS" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+PLIST
+codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP"

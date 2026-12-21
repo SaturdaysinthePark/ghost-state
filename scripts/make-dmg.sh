@@ -18,9 +18,9 @@ DMG="dist/GhostState-$VERSION.dmg"
 if [ -n "${DEVELOPER_ID:-}" ]; then
   echo "Signing with $DEVELOPER_ID…"
   for exe in ghoststated ghoststate ghoststate-apple "Ghost State"; do
-    codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$APP/Contents/MacOS/$exe"
+    codesign --force --options runtime --preserve-metadata=entitlements --timestamp --sign "$DEVELOPER_ID" "$APP/Contents/MacOS/$exe"
   done
-  codesign --force --options runtime --timestamp --sign "$DEVELOPER_ID" "$APP"
+  codesign --force --options runtime --preserve-metadata=entitlements --timestamp --sign "$DEVELOPER_ID" "$APP"   # keeps the microphone (Transcribe)
   codesign --verify --strict --deep "$APP"
 fi
 

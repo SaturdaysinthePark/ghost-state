@@ -86,6 +86,8 @@ every tool one address.
 - **Chat** with any model, with pictures for the ones that can see.
 - **Images**: describe a picture and watch it being drawn on your Mac, or give it one to change. Every
   picture is kept with its words, settings and seed, as an ordinary PNG file.
+- **Transcribe** a recording, a video or your own voice, then play it back line by line, copy the words or save
+  subtitles. Nothing leaves your Mac.
 - **Compare** two models, or one model on two engines, on the same prompt.
 
 **One address for every model**

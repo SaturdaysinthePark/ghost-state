@@ -29,10 +29,11 @@ public enum HTTPClient {
     }
 
     /// POSTs a body as is (audio, a multipart form) and returns the answer with its content type.
-    public static func post(_ url: URL, body: Data, contentType: String, timeout: Double) async throws -> (status: Int, body: Data, contentType: String) {
+    public static func post(_ url: URL, body: Data, contentType: String, timeout: Double, headers: [String: String] = [:]) async throws -> (status: Int, body: Data, contentType: String) {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
         EngineKeys.authorize(&req)
         let config = URLSessionConfiguration.ephemeral

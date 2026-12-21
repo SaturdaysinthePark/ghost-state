@@ -49,6 +49,10 @@ let server = HTTPServer(port: port, bodyLimit: 16 << 20) { req in
             // whisper.cpp's own untidy way, with the form and arguments for the check to read.
             let form = String(decoding: req.body, as: UTF8.self)
             if form.contains("\r\n\r\nsrt\r\n") { return HTTPResponse(status: 200, headers: ["Content-Type": "application/x-subrip"], body: .data(Data("1\n00:00 --> 00:01\n heard\n\n".utf8))) }
+            if form.contains("\r\n\r\nverbose_json\r\n") {
+                try? await Task.sleep(nanoseconds: UInt64(genSeconds * 1e9))
+                return .json(["text": " Bonjour.\n Ça va ?\n", "language": "french", "duration": 3, "segments": [["id": 0, "start": 0, "end": 1.5, "text": " Bonjour"], ["id": 1, "start": 1.5, "end": 1.6, "text": " "], ["id": 3, "start": 1.5, "end": 1.8, "text": ", les amis."], ["id": 2, "start": 2.25, "end": 3, "text": " Ça va ?"]]] as JSONValue)
+            }
             return .json(["text": " heard\n you\n", "form": .string(form), "args": .string(CommandLine.arguments.joined(separator: " "))] as JSONValue)
         }
     }

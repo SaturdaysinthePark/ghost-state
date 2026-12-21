@@ -23,6 +23,7 @@ final class AppModel {
     func showEngine(_ id: String?) { linkEngine = id; linkScreen = .engines }
     /// The Images screen's work: kept here, so a picture being drawn goes on while another screen is open.
     let images = ImageStudio()
+    let transcribe = TranscribeStudio()
     /// The ⌘K command palette is open.
     var showPalette = false
     /// A start waiting on the "Start model?" preview.

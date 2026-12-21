@@ -29,7 +29,8 @@ enum AudioRoutes {
         guard form.contains(where: { $0.name == "file" }) else { return router.openAIError(400, "Send the audio as the \"file\" field") }
         let requested = form.first { $0.name == "model" }.map { String(decoding: $0.data, as: UTF8.self) } ?? ""
         let target: (model: ModelRecord, run: EngineRun)
-        do { target = try await router.target(for: requested, tool: tool, kinds: [.speech]) }
+        // In a task of its own: a client that hangs up stops its transcript, never a model halfway through starting.
+        do { target = try await Task { try await router.target(for: requested, tool: tool, kinds: [.speech]) }.value }
         catch { return router.openAIError(503, noModel(error, kind: "speech-to-text")) }
         let whisper = target.run.engineID == "whispercpp"
         if translate {
@@ -82,13 +83,16 @@ enum AudioRoutes {
             let type = r.contentType.hasPrefix("application/octet-stream") ? fallbackType : r.contentType
             return HTTPResponse(status: r.status, headers: ["Content-Type": type], body: .data(r.body))
         } catch {
-            meter.finish(status: 0)
+            meter.finish(status: Task.isCancelled ? RequestRecord.clientClosed : 0)
             return router.openAIError(502, "The speech engine stopped before answering (\(error.localizedDescription)). Its output in Ghost State's Engines screen says why.")
         }
     }
 }
 
 extension ModelRouter {
+    /// Transcribing a long recording takes minutes: it stops when nobody waits for it any more.
+    public static let hangUpCancels: @Sendable (HTTPRequest) -> Bool = { $0.path.hasPrefix("/v1/audio/") }
+
     /// The name to send the engine for `model`: a server for many models (MLX Audio) is given each
     /// model by its adapter's own name for it, not just the one it started with.
     func servedName(_ model: ModelRecord, on run: EngineRun) async -> String {

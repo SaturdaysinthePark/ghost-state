@@ -7,7 +7,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 **Pictures**
 - A new Images screen: describe a picture, or start from one of yours, and watch it being drawn. Pictures
   are kept on your Mac with their words, settings and seed.
-- The sidebar has a **Playground** section for Chat, Images and Compare. Connect is now under System.
+- The sidebar has a **Playground** section for Chat, Images, Transcribe and Compare. Connect is now under System.
 - A new engine, stable-diffusion.cpp, makes pictures on your Mac with FLUX.2 klein 4B (which also changes
   pictures you give it) and Z-Image Turbo. Installed from its GitHub release, checked against its checksum.
 - A second engine, mflux, runs image models in Apple's MLX format: Ideogram 4.6 and Qwen-Image 2.1 Turbo, and
@@ -16,6 +16,10 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
   views while it draws when a tool asks for them. Hanging up stops the drawing.
 
 **Speech to text**
+- A new Transcribe screen in Playground: drop in a recording or a video, or press Record and talk. Read it a sentence
+  at a time, click a line to hear it, then copy the text or save it as text or subtitles (SRT or VTT). Recordings
+  are kept on your Mac with their words, and are saved before anything else is done with them.
+- Hanging up on `/v1/audio/transcriptions` stops the transcribing.
 - whisper.cpp runs Whisper models as single files, downloaded in Discover (search "whisper"). It writes text or
   subtitles, tells which language it hears, and translates into English at `/v1/audio/translations` (not with the turbo models, which only transcribe).
 - M4A recordings (iPhone, Voice Memos) work: macOS converts them.

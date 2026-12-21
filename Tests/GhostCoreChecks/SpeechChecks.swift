@@ -12,10 +12,15 @@ struct FakeWhisperAdapter: EngineAdapter {
     var apiPath: String { real.apiPath }
     var api: EngineAPI { .audio }
     var runsAlongside: Bool { true }
+    var genSeconds: Double = 0.2
     func detect() -> EngineInstall { real.detect() }
     func compatibility(with model: ModelRecord) -> Compatibility { real.compatibility(with: model) }
     func servedModelName(for model: ModelRecord) -> String { model.name }
-    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec { try real.launchSpec(for: model, port: port, options: options) }
+    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        var spec = try real.launchSpec(for: model, port: port, options: options)
+        spec.arguments += ["--gen-seconds", String(genSeconds)]
+        return spec
+    }
 }
 
 private func whisperFile(_ path: String, bytes: Int = 2 << 20) {
@@ -87,5 +92,60 @@ func makeSpeechChecks() -> [Check] { [
         let junk = try await ask("transcriptions", Data("this is not a recording at all".utf8))
         expect(junk.status == 400 && String(decoding: junk.body, as: UTF8.self).contains("M4A"), "\(junk.status)")
         for e in await h.service.engines.currentRuns() { _ = try? await h.service.engines.stop(engineID: e.engineID) }
+    }),
+    ("transcripts: a recording is kept before it is transcribed, timed, saved as subtitles, and stopped by hanging up", {
+        let dir = tempDir(), store = TranscriptStore(folder: URL(fileURLWithPath: dir + "/transcripts"))
+        // Three seconds: silence, then a tone, as 16-bit stereo WAV.
+        var pcm = Data()
+        for i in 0..<48_000 { let v = Int16(i < 24_000 ? 0 : 9000 * sin(Double(i) / 8)); withUnsafeBytes(of: v.littleEndian) { pcm += Data($0) + Data($0) } }
+        func le(_ v: UInt32, _ n: Int) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0.prefix(n)) } }
+        var wav = Data("RIFF".utf8)
+        wav += le(UInt32(36 + pcm.count), 4); wav += Data("WAVEfmt ".utf8)
+        for (v, n) in [(16, 4), (1, 2), (2, 2), (16_000, 4), (64_000, 4), (4, 2), (16, 2)] as [(UInt32, Int)] { wav += le(v, n) }
+        wav += Data("data".utf8); wav += le(UInt32(pcm.count), 4); wav += pcm
+        try wav.write(to: URL(fileURLWithPath: dir + "/a.wav"))
+        let t = try await store.add(URL(fileURLWithPath: dir + "/a.wav"), title: "Chat: Dana/Sam", created: Date(timeIntervalSince1970: 1_800_000_000))
+        expect(abs(t.length - 3) < 0.05 && t.levels.count == 30, "\(t.length) \(t.levels.count)")
+        expect(t.levels[3] < 20 && t.levels[22] > 200, "\(t.levels)")
+        expect(t.file.hasSuffix("Chat Dana Sam.m4a") && !t.done, t.file)
+        for (name, why) in [("junk.mp3", "can't read"), ("none.wav", "can't read")] {
+            if name == "junk.mp3" { writeFile(dir + "/junk.mp3", bytes: 5000) }
+            do { _ = try await store.add(URL(fileURLWithPath: dir + "/" + name), title: "x"); expect(false, "kept \(name)") } catch { expect(error.localizedDescription.contains(why), error.localizedDescription) }
+        }
+        expectEqual(try FileManager.default.contentsOfDirectory(atPath: store.folder.path).count, 2)   // nothing left of the two that failed
+
+        for slow in [false, true] {
+            let engine = FakeWhisperAdapter(real: WhisperCppAdapter(stateDirectory: URL(fileURLWithPath: tempDir()), executable: FakeAdapter.binary), defaultPort: freePort(), genSeconds: slow ? 20 : 0.1)
+            let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()), engine])
+            whisperFile(h.modelsDir + "/ggml-base.bin"); whisperFile(h.modelsDir + "/ggml-base.en.bin")
+            _ = await h.service.modelList(refresh: true)
+            let router = ModelRouter(service: h.service)
+            let server = HTTPServer(port: 0, bodyLimit: 64 << 20, hangUpCancels: ModelRouter.hangUpCancels) { await router.handle($0) }
+            let port = Int(try server.start())
+            defer { server.stop(); h.server.stop() }
+            if slow {
+                let task = Task { try await RouterSpeech.transcribe(t, in: store, model: "whisper-base", port: port) }
+                for _ in 0..<100 where await h.service.engines.currentRuns().isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+                try await Task.sleep(nanoseconds: 700_000_000)
+                task.cancel()
+                var status: Int?
+                for _ in 0..<40 where status == nil { try await Task.sleep(nanoseconds: 100_000_000); status = await h.service.requests(hours: 1).first?.status }
+                expectEqual(status, RequestRecord.clientClosed)
+            } else {
+                let done = try await RouterSpeech.transcribe(t, in: store, model: "whisper-base", port: port)
+                expectEqual(done.lines.map(\.text), ["Bonjour,", "les amis.", "Ça va ?"]); expectEqual(done.sentences.map(\.text), ["Bonjour, les amis.", "Ça va ?"]); expectEqual(done.language, "fr"); expect(done.done, "not done")
+                expectEqual(done.srt, "1\n00:00:00,000 --> 00:00:01,500\nBonjour,\n\n2\n00:00:01,500 --> 00:00:01,800\nles amis.\n\n3\n00:00:02,250 --> 00:00:03,000\nÇa va ?\n")
+                expect(done.vtt.hasPrefix("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nBonjour,"), done.vtt)
+                expectEqual([0, 1.9, 2.3].map { Transcript.line(at: $0, in: done.sentences) }, [0, 0, 1])
+                try store.save(done)
+                expectEqual(store.all().first?.lines, done.lines)
+                do { _ = try await RouterSpeech.transcribe(t, in: store, model: "whisper-base.en", english: true, port: port); expect(false, "translated by a model that can't") } catch { expect(error.localizedDescription.contains("knows English only"), error.localizedDescription) }
+                // The recording gone in Finder: a late answer doesn't bring back half of it.
+                try FileManager.default.removeItem(at: store.url(t)); try store.save(done)
+                expect(store.all().isEmpty, "came back")
+                _ = try await store.add(URL(fileURLWithPath: dir + "/a.wav"), title: "Chat: Dana/Sam", created: t.created)
+            }
+            for e in await h.service.engines.currentRuns() { _ = try? await h.service.engines.stop(engineID: e.engineID) }
+        }
     }),
 ] }
