@@ -35,7 +35,7 @@ public enum MTPHead {
             return out
         }
         for f in Files.sortedEntries(folder) where f.hasSuffix(".safetensors") {
-            let names = (header(folder + "/" + f) ?? [:]).keys.filter(mine)
+            let names = (Safetensors.header(folder + "/" + f) ?? [:]).keys.filter(mine)
             if !names.isEmpty { out[f] = names }
         }
         return out
@@ -49,7 +49,7 @@ public enum MTPHead {
         guard case .object(var q)? = config[key], let usual = q["bits"]?.numberValue, let group = q["group_size"]?.numberValue, group > 0 else { return nil }
         var changed = false
         for (file, names) in tensors(folder) {
-            guard let h = header(folder + "/" + file) else { continue }
+            guard let h = Safetensors.header(folder + "/" + file) else { continue }
             for scales in names where scales.hasSuffix(".scales") {
                 let layer = String(scales.dropLast(7))
                 // Weights are packed in 32-bit words, with one scale for each group of numbers.
@@ -73,14 +73,4 @@ public enum MTPHead {
         return shape.last?.numberValue
     }
     private static func json(_ path: String) -> JSONValue? { FileManager.default.contents(atPath: path).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) } }
-
-    /// A safetensors file's table of contents: eight bytes of length, then JSON.
-    private static func header(_ path: String) -> [String: JSONValue]? {
-        guard let f = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? f.close() }
-        guard let n = try? f.read(upToCount: 8), n.count == 8 else { return nil }
-        let length = n.enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * UInt64($1.offset)) }
-        guard length < 64 << 20, let d = try? f.read(upToCount: Int(length)), case .object(let h)? = try? JSONDecoder().decode(JSONValue.self, from: d) else { return nil }
-        return h
-    }
 }

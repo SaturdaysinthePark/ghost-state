@@ -512,10 +512,11 @@ public struct SplashAdapter: EngineAdapter {
     public let startupTimeout: Double = 420
     public let healthPath = "/health"
     public let install: InstallRecipe? = InstallRecipe(method: .homebrew, package: "incoai/tap/splash", url: "https://github.com/incoai/splash")
-    public init() {}
+    let executable: String?
+    public init(executable: String? = nil) { self.executable = executable }
 
     public func detect() -> EngineInstall {
-        let path = Supervisor.resolve("splash", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
+        let path = executable ?? Supervisor.resolve("splash", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
         return EngineInstall(installed: path != nil, executablePath: path)
     }
 
@@ -543,6 +544,11 @@ public struct SplashAdapter: EngineAdapter {
         if model.format == .gguf, !model.architecture.isEmpty, !Self.architectures(splash: detect().executablePath).contains(model.architecture) {
             return .incompatible("Splash doesn't run the \(model.architecture) architecture (it runs Qwen3.5 and later, Qwen4, Flint and Inkling); use llama.cpp.")
         }
+        // MLX: what Splash itself says, when it can be asked.
+        if model.format == .safetensors, let answer = SplashCheck.ask(model, splash: detect().executablePath) {
+            guard case .refuses(let why) = answer else { return .compatible }
+            return .incompatible(why.contains("no supported model") ? "Splash doesn't run this model: it runs a few at exact sizes, such as Qwen3.8 27B and Qwen4 35B. Use the MLX engine for this one." : "Splash can't run this model: \(why)")
+        }
         // Splash runs a few families as MLX folders (Qwen3.5 and later, Qwen4, Flint, Inkling), whose
         // config nests a "text_config"; other MLX folders are the MLX engine's.
         if model.format == .safetensors, Files.isDirectory(atPath: model.path),
@@ -552,6 +558,14 @@ public struct SplashAdapter: EngineAdapter {
         }
         return .compatible
     }
+
+    /// Whether Splash has said it runs this MLX model, rather than it being a good guess.
+    public static func confirms(_ model: ModelRecord) -> Bool {
+        let splash = SplashAdapter()
+        return SplashCheck.ask(model, splash: splash.detect().executablePath) == .runs
+    }
+    static let pictureSettings = ["preprocessor_config.json", "processor_config.json"]
+    static func hasPictureSettings(_ folder: String) -> Bool { pictureSettings.contains { Files.isFile(atPath: folder + "/" + $0) } }
 
     public func servedModelName(for model: ModelRecord) -> String {
         // Splash wants a valid Hugging Face id, "owner/name": a name with its own slash
@@ -607,7 +621,7 @@ public struct SplashAdapter: EngineAdapter {
         }
         if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
         // An MLX folder without its picture settings holds the text half of a model that can see: Splash won't start it unless told.
-        if model.format == .safetensors, !["preprocessor_config.json", "processor_config.json"].contains(where: { Files.isFile(atPath: model.path + "/" + $0) }) {
+        if model.format == .safetensors, !Self.hasPictureSettings(model.path) {
             args.append("--language-only")
         }
         // Splash loads the family's DFlash2 draft on its own; a local copy is used only when chosen.

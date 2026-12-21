@@ -356,7 +356,7 @@ public actor EngineManager {
         var run = EngineRun(engineID: engineID, modelID: model.id, modelName: model.name, modelPath: model.path,
                             port: port, servedModelName: a.servedModelName(for: model), options: options,
                             pid: proc.pid, startedAt: Date())
-        run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        run.weightsBytes = EngineMemory.weights(of: EngineMemory.asHeld(model, on: engineID), arguments: spec.arguments)
         if a.apiPath != "/v1" { run.apiPath = a.apiPath }
         run.ready = false
         pending[engineID] = run
@@ -670,6 +670,23 @@ public enum EngineMemory {
         if let e = engram { held += sparseShare(Files.size(atPath: e)) }
         if let p = projector { held += Files.size(atPath: p) }
         return held + max(0, draftBytes)
+    }
+
+    /// The model as `engineID` keeps it. Some MLX engines read a Qwen4 model's big table from the SSD as they
+    /// need it: Splash always, Rapid-MLX when Ghost State tells it to, oMLX when the rest leaves no room for prompts.
+    public static func asHeld(_ model: ModelRecord, on engineID: String?, memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> ModelRecord {
+        guard let table = model.tableBytes, table > 0, let engineID else { return model }
+        let onDisk: Bool
+        switch EngineCopy.base(engineID) {
+        case "splash": onDisk = true
+        case "rapidmlx": onDisk = RapidMLXAdapter.tableOnDisk(model, memoryBytes: memoryBytes)
+        case "omlx": onDisk = Double(model.sizeBytes) > Double(memoryBytes) * 0.8
+        default: onDisk = false
+        }
+        guard onDisk else { return model }
+        var m = model
+        m.sparseBytes = table
+        return m
     }
 
     /// A model's files as the kernel names them: a folder's files, or the file, symlinks resolved.

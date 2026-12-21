@@ -26,6 +26,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
 
 **Engines**
+- Splash is the default for the MLX models it runs, such as Qwen 4 35B, which plain MLX ran out of memory on. Ghost State asks
+  Splash itself which those are, so it no longer offers it for sizes Splash refuses.
+- Qwen 4's memory estimate counts its big lookup table only on engines that keep it in memory.
 - Splash starts MLX models that come without their picture settings (text-only versions), which it refused before.
 - oMLX can draft with the part some MLX models carry for it (Models › Draft): the same answers, often faster. A model
   whose settings leave out how that part is stored still loads.

@@ -69,7 +69,7 @@ public enum ChatImage {
     public static func engines(for m: ModelRecord) -> [String] {
         let able: Set<String>
         if m.format == .gguf { able = m.companions.visionProjector == nil ? [] : ["llamacpp", "splash", "lmstudio"] }
-        else if m.format == .safetensors { able = MLXVLMAdapter.takesMedia(m.path) ? ["mlx-vlm", "omlx"] : [] }
+        else if m.format == .safetensors { able = !MLXVLMAdapter.takesMedia(m.path) ? [] : Set(["mlx-vlm", "omlx"] + (SplashAdapter.hasPictureSettings(m.path) ? ["splash"] : [])) }
         else { able = [] }
         return m.engines.filter(able.contains)
     }

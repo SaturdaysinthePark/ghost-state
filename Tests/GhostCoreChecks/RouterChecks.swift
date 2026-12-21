@@ -740,6 +740,47 @@ func makeRouterChecks() -> [Check] { [
         let sees = try splash.launchSpec(for: odd, port: 1, options: LaunchOptions()).arguments
         expect(!sees.contains("--language-only"), "one that sees")
     }),
+    ("engines: Splash is asked which MLX models it runs, and is the default for those alone", {
+        // A stand-in laid out as Homebrew does, that runs one size and refuses weights named "odd".
+        let prefix = tempDir(), fm = FileManager.default
+        for d in ["/bin", "/libexec/engine"] { try fm.createDirectory(atPath: prefix + d, withIntermediateDirectories: true) }
+        func script(_ path: String, _ text: String) { fm.createFile(atPath: path, contents: Data(("#!/bin/sh\n" + text).utf8), attributes: [.posixPermissions: 0o755]) }
+        script(prefix + "/bin/splash", "exit 0\n")
+        script(prefix + "/libexec/engine/splash", """
+            grep -q '"hidden_size":2048' "$4" || { echo 'error: no supported model has this architecture (1024); supported: X' >&2; exit 1; }
+            [ -n "$5" ] && [ ! -f "$5/model.safetensors" ] && { echo 'error: no weights' >&2; exit 1; }
+            [ -n "$5" ] && grep -q odd "$5/model.safetensors" && { echo 'error: 3-bit weights are not supported' >&2; exit 1; }
+            echo '{"family":"X"}'
+            """)
+        func make(_ hidden: Int, _ tensor: String, bytes: Int = 8) -> ModelRecord {
+            let dir = tempDir()
+            fm.createFile(atPath: dir + "/config.json", contents: Data(#"{"model_type":"qwen4_moe","architectures":["Qwen4MoeForConditionalGeneration"],"text_config":{"hidden_size":\#(hidden)}}"#.utf8))
+            let h = Data(#"{"\#(tensor)":{"dtype":"U8","shape":[1],"data_offsets":[0,\#(bytes)]},"other":{"dtype":"U8","shape":[1],"data_offsets":[\#(bytes),\#(bytes + 5)]}}"#.utf8)
+            var n = UInt64(h.count).littleEndian
+            fm.createFile(atPath: dir + "/model.safetensors", contents: Data(bytes: &n, count: 8) + h + Data(count: 64))
+            return ModelRecord(id: dir, name: "o/M", path: dir, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "", sourceKind: .local, engines: ["mlx", "mlx-vlm", "splash"], notes: "", kind: .text)
+        }
+        let splash = SplashAdapter(executable: prefix + "/bin/splash"), right = make(2048, "a"), small = make(1024, "a"), odd = make(2048, "odd")
+        expect(splash.compatibility(with: right).isCompatible, "the size it runs")
+        for (m, why) in [(small, "exact sizes"), (odd, "3-bit weights")] {
+            if case .incompatible(let said) = splash.compatibility(with: m) { expect(said.contains(why), said) } else { expect(false, "ran \(why)") }
+        }
+        // Too old to be asked, or not here: nothing is claimed.
+        script(prefix + "/libexec/engine/splash", "echo 'error: unknown command model-check' >&2; exit 2\n")
+        expect(SplashCheck.ask(make(2048, "a"), splash: prefix + "/bin/splash") == nil && SplashCheck.ask(right, splash: nil) == nil, "no answer is not a yes")
+        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: [], splashRuns: { _ in true }), "splash")
+        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: [], splashRuns: { _ in false }), "mlx-vlm")
+        expectEqual(EngineChoice.preferred(for: right, saved: [right.id: "mlx"], benchmarks: [], splashRuns: { _ in true }), "mlx")
+
+        // The table is counted only where it is held in memory.
+        let dir = tempDir(), t = make(2048, "model.layers.1.ple.ple_embedding.ngram_embedding.0.weight", bytes: 40)
+        try fm.createDirectory(atPath: dir + "/o", withIntermediateDirectories: true); try fm.copyItem(atPath: t.path, toPath: dir + "/o/Qwen4")
+        expectEqual(Registry.scan(ScanRoots(localDirectories: [], ghostStateModels: dir)).first?.tableBytes, 40)
+        var big = t; big.sizeBytes = 32_000_000_000; big.tableBytes = 11_500_000_000
+        func need(_ engine: String, _ ram: UInt64) -> Double { Double(FitEstimate.estimate(model: big, contextTokens: 16384, memory: MemoryInfo(totalBytes: ram << 30, availableBytes: ram << 30), freedByStopping: 0, measured: [], engineID: engine).weightsBytes) / 1e9 }
+        for e in ["splash", "omlx", "rapidmlx"] { expect(abs(need(e, 36) - 21.1) < 0.2, "\(e) \(need(e, 36))") }
+        expect(need("mlx", 36) > 31.9 && need("omlx", 64) > 31.9 && need("rapidmlx", 64) > 31.9 && need("splash", 64) < 21.3, "held where there is room")
+    }),
     ("engines: Rapid-MLX gets a key, sends no usage reports, fetches nothing, and is never picked by itself", {
         let folder = tempDir()
         for (f, t) in [("config.json", #"{"model_type":"qwen4_moe"}"#), ("model.safetensors", "{}")] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data(t.utf8)) }
