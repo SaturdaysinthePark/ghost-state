@@ -11,7 +11,8 @@ struct ServiceHarness {
     let modelsDir: String
     let stateDir: URL
 
-    static func make(adapters: [any EngineAdapter],
+    /// `several`: keep models loaded together when they fit. Off by default here: most checks are about switching.
+    static func make(adapters: [any EngineAdapter], several: Bool = false,
                      trash: @escaping @Sendable (URL) throws -> URL? = { _ in throw CocoaError(.featureUnsupported) }) async throws -> ServiceHarness {
         let dir = URL(fileURLWithPath: tempDir())
         let models = tempDir()
@@ -19,6 +20,8 @@ struct ServiceHarness {
         writeFile(models + "/Other-Q8_0.gguf", bytes: 2000)
         let hf = tempDir()
         writeFile(hf + "/models--o--Pic/snapshots/s1/model.safetensors", bytes: 10)
+        var config = GhostConfig(); config.keepSeveral = several ? nil : false
+        try config.save(to: dir)
         let service = try GhostService(stateDirectory: dir, adapters: adapters,
                                        roots: ScanRoots(localDirectories: [models], huggingFaceCache: hf, ghostStateModels: tempDir()),
                                        healthInterval: 0.1,
@@ -108,6 +111,53 @@ func makeServiceChecks() -> [Check] { [
         // Recorded once, not on every look.
         await h.service.backgroundTick(tick: 2, interval: 2)
         expectEqual(try await h.client.state().jobs.filter { $0.kind == "crash" }.count, 1)
+    }),
+
+    ("several: who makes room for a new model", {
+        let gb: Int64 = 1 << 30, now = Date()
+        func r(_ id: String, _ model: String, _ size: Int64, _ minutesAgo: Double, kept: Bool = false) -> RunPlan.Running {
+            RunPlan.Running(id: id, modelID: model, modelName: model, bytes: size * gb, lastUsed: now.addingTimeInterval(-minutesAgo * 60), kept: kept)
+        }
+        func stops(_ needs: Int64, free: Int64, on engine: String = "llamacpp", copies: Int = 4, new: String = "new", keep: Bool = true, _ running: [RunPlan.Running]) -> [String] {
+            RunPlan.stops(starting: new, on: engine, copies: copies, needs: needs * gb, available: free * gb, running: running, keepSeveral: keep).map(\.modelID).sorted()
+        }
+        let big = r("llamacpp", "big", 16, 5), small = r("llamacpp-2", "small", 2, 60), kept = r("mlx", "kept", 3, 600, kept: true)
+        expectEqual(stops(4, free: 10, [big, small, kept]), [])                      // fits beside them all
+        expectEqual(stops(4, free: 4, [big, small, kept]), ["small"])                // 1.5 GB to spare is needed; unused longest first
+        expectEqual(stops(15, free: 4, [big, small, kept]), ["big"])                 // the small one would not have been enough, so it stays
+        expectEqual(stops(30, free: 4, [big, small, kept]), ["big", "small"])        // everything but the kept one
+        expectEqual(stops(1, free: 30, keep: false, [big, small, kept]), ["big", "small"])
+        expectEqual(stops(1, free: 30, new: "small", [big, small]), ["small"])       // the same model again: only itself
+        expectEqual(stops(1, free: 30, on: "splash", copies: 1, [r("splash", "s", 9, 1, kept: true), big]), ["s"])   // an engine that runs one
+        expectEqual(EngineCopy.base("llamacpp-2"), "llamacpp"); expectEqual(EngineCopy.base("llamacpp-embeddings"), "llamacpp-embeddings"); expectEqual(EngineCopy.base("mlx-vlm"), "mlx-vlm")
+    }),
+
+    ("several: two models on one engine, each answering, until one must go", {
+        let port = freePort()
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: port, several: true)], several: true)
+        defer { h.server.stop() }
+        let models = try await h.client.models()
+        guard let tiny = models.first(where: { $0.name == "Tiny-Q4_K_M" }), let other = models.first(where: { $0.name == "Other-Q8_0" }) else { expect(false, "models"); return }
+        let a = try await h.service.ensureRunning(tiny), b = try await h.service.ensureRunning(other)
+        expectEqual([a.engineID, b.engineID], ["fa", "fa-2"]); expectEqual(b.port, port + 20)
+        var live = try await h.client.state().engines.filter { $0.run != nil }
+        expectEqual(live.map(\.name), ["Fake A", "Fake A (2)"]); expect(live.allSatisfy { $0.status == .running }, "both run")
+        expectEqual(try await h.service.ensureRunning(tiny).pid, a.pid)              // still there: not started again
+        expectEqual(tiny.engines, ["fa"])                                            // a copy is not an engine to choose
+        // The same model started by hand again takes its own place.
+        _ = try await h.client.job(try await h.client.start(engineID: "fa", modelID: other.id).id, wait: true)
+        live = try await h.client.state().engines.filter { $0.run != nil }
+        expectEqual(live.map { $0.run?.modelName }, ["Tiny-Q4_K_M", "Other-Q8_0"])
+        // Stopping one leaves the other, and the copy leaves the list.
+        _ = try await h.client.job(try await h.client.stop(engineID: "fa-2").id, wait: true)
+        expectEqual(try await h.client.state().engines.map(\.id), ["fa"])
+        // Asked not to keep several: the next start stops the first, except one kept loaded.
+        var s = GhostSettings(); s.keepSeveral = false; _ = try await h.client.update(s)
+        expectEqual(try await h.service.ensureRunning(other).engineID, "fa"); expect(!Processes.isAlive(a.pid), "the first was stopped")
+        s = GhostSettings(); s.modelTuning = [other.id: ModelTuning(keepLoaded: true)]; _ = try await h.client.update(s)
+        expectEqual(try await h.service.ensureRunning(tiny).engineID, "fa-2")
+        expectEqual(await h.service.engines.currentRuns().count, 2)
+        for e in ["fa", "fa-2"] { _ = try await h.service.engines.stop(engineID: e) }
     }),
 
     ("api: a request right after an engine dies starts it again", {

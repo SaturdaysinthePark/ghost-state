@@ -30,6 +30,8 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var routerNetworkKey: String?
     /// What the person chose for a model, by model id.
     public var modelTuning: [String: ModelTuning]?
+    /// False: starting a model stops the others. Nil or true: they stay when all fit in memory.
+    public var keepSeveral: Bool?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -40,7 +42,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey {
         case modelDirectories, port, overrides, idleUnloadMinutes, routerPort, routerContextTokens
         case routerDefaultModelID = "routerDefaultModelId"   // what the snake_case key comes back as
-        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning
+        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning, keepSeveral
     }
 
     /// Field by field: one that is missing or damaged takes its default, and the rest are kept.
@@ -53,7 +55,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
         routerDefaultModelID = read(.routerDefaultModelID); routerAliases = read(.routerAliases)
         routerEngines = read(.routerEngines); routerModelContext = read(.routerModelContext)
         routerToolModels = read(.routerToolModels); routerShareOnNetwork = read(.routerShareOnNetwork)
-        routerNetworkKey = read(.routerNetworkKey); modelTuning = read(.modelTuning)
+        routerNetworkKey = read(.routerNetworkKey); modelTuning = read(.modelTuning); keepSeveral = read(.keepSeveral)
     }
 
     public static func load(from dir: URL) -> GhostConfig {
@@ -214,12 +216,14 @@ public struct GhostSettings: Codable, Sendable, Hashable {
     public var routerEngines: [String: String]?
     /// Model id → what the person chose for it. An empty one removes it.
     public var modelTuning: [String: ModelTuning]?
+    /// Keep other models loaded when a new one fits beside them.
+    public var keepSeveral: Bool?
     /// Set when the router could not listen on the chosen port. Read only.
     public var routerError: String?
 
     enum CodingKeys: String, CodingKey {
         case idleUnloadMinutes, routerContextTokens, routerDefaultModelID = "routerDefaultModelId", routerPort
-        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError, modelTuning
+        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError, modelTuning, keepSeveral
     }
     public init(idleUnloadMinutes: Int? = nil, routerContextTokens: Int? = nil, routerDefaultModelID: String? = nil, routerPort: Int? = nil) {
         self.idleUnloadMinutes = idleUnloadMinutes; self.routerContextTokens = routerContextTokens
@@ -306,7 +310,7 @@ public actor GhostService {
             // The engine's own memory and the weights' share, kept apart (see MemoryMeasurement).
             let weights = e.weightsBytes.map { min(Int64($0), Int64(bytes)) }
             let working = weights.map { Int64(bytes) - $0 }
-            if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == e.id && $0.contextTokens == ctx }) {
+            if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == EngineCopy.base(e.id) && $0.contextTokens == ctx }) {
                 let fresh = measurements[i].date < run.startedAt   // a new run replaces an older one's figure
                 if fresh || Int64(bytes) > measurements[i].bytes {
                     measurements[i].bytes = Int64(bytes); measurements[i].date = now
@@ -314,7 +318,7 @@ public actor GhostService {
                     changed = true
                 }
             } else {
-                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: e.id, contextTokens: ctx, bytes: Int64(bytes), date: now,
+                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: EngineCopy.base(e.id), contextTokens: ctx, bytes: Int64(bytes), date: now,
                                                       workingBytes: working, weightsBytes: weights))
                 changed = true
             }
@@ -411,12 +415,14 @@ public actor GhostService {
             _ = try? await jobs.submit(kind: "crash", label: "\(crash.modelName) stopped unexpectedly on \(crash.engineName)") { throw crash }
         }
         let mem = SystemStats.memory()
-        let running = states.first { $0.run != nil }
+        let live = states.filter { $0.run != nil }
+        let running = live.max { ($0.footprintBytes ?? 0) < ($1.footprintBytes ?? 0) }   // the biggest names the sample
+        let engineBytes = live.compactMap(\.footprintBytes), speeds = live.compactMap(\.liveTokensPerSecond)
         let pressure: Int = switch mem.pressure { case .normal: 1; case .warning: 2; case .critical: 4; case .unknown: 0 }
         try? await history?.record(HistorySample(time: Date(), availableBytes: mem.availableBytes, swapUsedBytes: mem.swapUsedBytes,
                                                  compressedBytes: mem.compressedBytes, pressure: pressure,
-                                                 engineBytes: running?.footprintBytes, tokensPerSecond: running?.liveTokensPerSecond,
-                                                 engineID: running?.id))
+                                                 engineBytes: engineBytes.isEmpty ? nil : engineBytes.reduce(0, +),
+                                                 tokensPerSecond: speeds.isEmpty ? nil : speeds.reduce(0, +), engineID: running.map { EngineCopy.base($0.id) }))
         let perMinute = max(1, Int(60 / interval))
         if tick % (perMinute * 60) == 0 { try? await history?.prune() }
         if tick % max(1, perMinute / 2) == 0 { await unloadIdle() }
@@ -429,6 +435,7 @@ public actor GhostService {
         let engines = self.engines, runs = await engines.currentRuns()
         for idle in await engines.idleEngines(minutes: 1) {
             let run = runs.first { $0.engineID == idle.engineID }
+            if let run, config.modelTuning?[run.modelID]?.keepLoaded == true { continue }
             // The model's own setting, else the general one.
             guard let minutes = run.flatMap({ config.modelTuning?[$0.modelID]?.idleMinutes }) ?? config.idleUnloadMinutes,
                   minutes > 0, idle.idleSeconds >= Double(minutes) * 60 else { continue }
@@ -504,8 +511,8 @@ public actor GhostService {
             // A server that answers for any of its models (mlx-audio) is used as it is.
             if await engines.adapter(engineID)?.servesAnyModel == true,
                let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
-            if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
             let options = LaunchOptions(contextTokens: launch.contextTokens)
+            if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, engineID: engineID, options: options, tool: tool) }
             let job: JobRecord
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
@@ -541,7 +548,7 @@ public actor GhostService {
         s.networkAddresses = config.routerShareOnNetwork == true ? NetworkAddresses.current() : nil
         s.routerToolModels = config.routerToolModels ?? [:]
         s.routerModelContext = config.routerModelContext ?? [:]
-        s.modelTuning = config.modelTuning ?? [:]
+        s.modelTuning = config.modelTuning ?? [:]; s.keepSeveral = config.keepSeveral ?? true
         s.routerEngines = config.routerEngines ?? [:]
         s.routerError = routerError
         return s
@@ -583,6 +590,7 @@ public actor GhostService {
             guard ctx == 0 || (2048...1_048_576).contains(ctx) else { throw EngineError.requestFailed("Context must be between 2K and 1M tokens.") }
             var m = config.routerModelContext ?? [:]; m[id] = ctx == 0 ? nil : ctx; config.routerModelContext = m.isEmpty ? nil : m
         }
+        if let k = s.keepSeveral { config.keepSeveral = k ? nil : false }
         for (id, tuning) in s.modelTuning ?? [:] {
             if let why = tuning.problem { throw EngineError.requestFailed(why) }
             var m = config.modelTuning ?? [:]; m[id] = tuning.isEmpty ? nil : tuning; config.modelTuning = m.isEmpty ? nil : m
@@ -1187,6 +1195,23 @@ public actor GhostService {
         }
     }
 
+    /// The running models that make room for this one (see RunPlan).
+    func modelsToStop(for model: ModelRecord, on engineID: String, options: LaunchOptions) async -> [RunPlan.Running] {
+        let adapters = engines.adapters
+        func alongside(_ id: String) -> Bool { adapters.first { $0.id == EngineCopy.base(id) }?.runsAlongside == true }
+        guard let engine = adapters.first(where: { $0.id == engineID }) else { return [] }
+        let config = currentConfig(), states = await engines.states()
+        // Speech and embeddings load beside everything; a new model of theirs replaces their own only.
+        if engine.runsAlongside {
+            return states.compactMap { e in e.id == engineID ? e.run.map { RunPlan.Running(id: e.id, modelID: $0.modelID, modelName: $0.modelName, bytes: 0, lastUsed: Date()) } : nil }
+        }
+        let memory = SystemStats.memory()
+        let need = FitEstimate.estimate(model: model, contextTokens: options.contextTokens ?? LaunchDefaults.choose(for: model, config: config, benchmarks: []).contextTokens,
+                                        options: options, memory: memory, freedByStopping: 0, measured: measurements, engineID: engineID, streamsWeights: engineID == "splash")
+        return RunPlan.stops(starting: model.id, on: engineID, copies: engine.runsSeveral ? EngineCopy.most : 1, needs: need.totalBytes, available: Int64(memory.availableBytes),
+                             running: RunPlan.running(states, tuning: config.modelTuning, alongside: alongside), keepSeveral: config.keepSeveral != false)
+    }
+
     /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this
     /// Mac ("cannot resolve incoai/…-DFlash2"), downloads that draft into Ghost State's models
     /// folder (about 1 GB) and starts again with it. Splash only looks in the Hugging Face cache.
@@ -1194,7 +1219,7 @@ public actor GhostService {
         var options = asked
         if options.parallel == nil { options.parallel = currentConfig().modelTuning?[model.id]?.parallel }
         do {
-            return try await engines.start(engineID: engineID, model: model, options: options)
+            return try await engines.start(engineID: engineID, model: model, options: options, stopping: await modelsToStop(for: model, on: engineID, options: options).map(\.id))
         } catch EngineError.exitedDuringStartup(let engine, let code, let log) where engineID == "splash" && options.draftModelPath == nil {
             guard let repo = Self.missingDraft(in: log), Self.validRepo(repo) else {
                 throw EngineError.exitedDuringStartup(engine: engine, code: code, log: log)
@@ -1212,7 +1237,7 @@ public actor GhostService {
             }
             var retry = options
             retry.draftModelPath = dest
-            return try await engines.start(engineID: engineID, model: model, options: retry)
+            return try await engines.start(engineID: engineID, model: model, options: retry, stopping: await modelsToStop(for: model, on: engineID, options: retry).map(\.id))
         }
     }
 
@@ -1223,15 +1248,14 @@ public actor GhostService {
     }
 
     /// Waits while another model (one that would be stopped) is answering requests.
-    private func waitForAnswers(model: ModelRecord, tool: String) async throws {
+    private func waitForAnswers(model: ModelRecord, engineID: String, options: LaunchOptions, tool: String) async throws {
         let id = String(UUID().uuidString.prefix(8)).lowercased()
         let started = Date()
         defer { waiting[id] = nil }
         while Date().timeIntervalSince(started) < switchPatience {
             var busy: (String, Int)?
-            for run in await engines.currentRuns() where run.modelID != model.id {
-                if await engines.adapter(run.engineID)?.runsAlongside == true { continue }
-                let n = await engines.inFlight(run.engineID)
+            for run in await modelsToStop(for: model, on: engineID, options: options) where run.modelID != model.id {
+                let n = await engines.inFlight(run.id)
                 if n > 0 { busy = (run.modelName, n) }
             }
             guard let (busyModel, n) = busy else { return }

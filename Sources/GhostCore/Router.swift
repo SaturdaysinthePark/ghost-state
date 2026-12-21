@@ -122,7 +122,8 @@ public actor ModelRouter {
         // A name Ghost State does not have: the tool's own choice first, then the running model, then the default.
         if let tool, let id = cfg.routerToolModels?[tool], let m = models.first(where: { $0.id == id }) { return m }
         // "The running model": the one in memory, not Apple's (which runs alongside).
-        if let r = runs.first(where: { $0.engineID != "apple" }) ?? runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
+        // With several, the one used last that can answer this kind of request.
+        for r in runs.filter({ $0.engineID != "apple" }) + runs { if let m = models.first(where: { $0.id == r.modelID }) { return m } }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
         // Audio: tools ask for "whisper-1" or "tts-1"; any model of that kind will do.
         if !kinds.contains(.text) { return models.first }
@@ -172,7 +173,7 @@ public actor ModelRouter {
     /// A meter that stores the request in the history when it ends.
     nonisolated func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
         let service = self.service
-        return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api, contextTokens: run.options.contextTokens) { record in
+        return RequestMeter(model: model.name, engine: EngineCopy.base(run.engineID), tool: tool, api: api, contextTokens: run.options.contextTokens) { record in
             Task { await service.recordRequest(record) }
         }
     }

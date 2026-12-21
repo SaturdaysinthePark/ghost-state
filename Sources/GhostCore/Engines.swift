@@ -167,6 +167,8 @@ public protocol EngineAdapter: Sendable {
     /// True when it uses none of the memory models compete for (Apple's model runs in macOS),
     /// so it runs alongside other engines instead of stopping them.
     var runsAlongside: Bool { get }
+    /// True when it can be started more than once, each time with its own model and port (EngineCopy).
+    var runsSeveral: Bool { get }
     /// True when one running server answers for any of its models, named in each request (mlx-audio),
     /// so asking for another of its models does not restart it.
     var servesAnyModel: Bool { get }
@@ -188,6 +190,7 @@ public extension EngineAdapter {
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
     func liveCounters(port: Int) async -> LiveCounters? { nil }
     var runsAlongside: Bool { false }
+    var runsSeveral: Bool { false }
     var servesAnyModel: Bool { false }
     var hubFormats: Set<HubFormat> { [] }
     func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat.map { hubFormats.contains($0) && !m.isAudio } ?? false }
@@ -364,6 +367,7 @@ extension Compatibility {
 public struct LlamaCppAdapter: EngineAdapter {
     public let id = "llamacpp"
     public let displayName = "llama.cpp"
+    public var runsSeveral: Bool { true }
     public let defaultPort = 8091
     public let startupTimeout: Double = 300
     public let healthPath = "/health"

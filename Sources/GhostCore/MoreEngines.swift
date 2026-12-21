@@ -65,6 +65,7 @@ public enum Exec {
 public struct MLXAdapter: EngineAdapter {
     public let id = "mlx"
     public let displayName = "MLX"
+    public var runsSeveral: Bool { true }
     public var hubFormats: Set<HubFormat> { [.mlx] }
     public let defaultPort = 8092
     public let startupTimeout: Double = 300

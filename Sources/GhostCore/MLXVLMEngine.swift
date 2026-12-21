@@ -5,6 +5,7 @@ import Foundation
 public struct MLXVLMAdapter: EngineAdapter {
     public let id = "mlx-vlm"
     public let displayName = "MLX Vision"
+    public var runsSeveral: Bool { true }
     public let defaultPort = 8100
     public let startupTimeout: Double = 300
     public let healthPath = "/health"

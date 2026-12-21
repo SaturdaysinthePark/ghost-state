@@ -12,12 +12,14 @@ public struct ModelTuning: Codable, Sendable, Hashable {
     public var parallel: Int?
     /// Minutes without requests before it is stopped; 0 never. Nil follows the general setting.
     public var idleMinutes: Int?
+    /// Never stopped to make room for another model, nor for being idle.
+    public var keepLoaded: Bool?
 
-    public init(temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, maxTokens: Int? = nil, parallel: Int? = nil, idleMinutes: Int? = nil) {
-        self.temperature = temperature; self.topP = topP; self.topK = topK; self.maxTokens = maxTokens; self.parallel = parallel; self.idleMinutes = idleMinutes
+    public init(temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, maxTokens: Int? = nil, parallel: Int? = nil, idleMinutes: Int? = nil, keepLoaded: Bool? = nil) {
+        self.temperature = temperature; self.topP = topP; self.topK = topK; self.maxTokens = maxTokens; self.parallel = parallel; self.idleMinutes = idleMinutes; self.keepLoaded = keepLoaded
     }
 
-    public var isEmpty: Bool { self == ModelTuning() }
+    public var isEmpty: Bool { self == ModelTuning() || self == ModelTuning(keepLoaded: false) }
 
     /// Engines that take a number of requests to answer together.
     public static let parallelEngines: Set<String> = ["llamacpp", "omlx", "mlx-vlm"]

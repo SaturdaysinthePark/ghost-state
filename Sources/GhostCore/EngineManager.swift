@@ -99,8 +99,8 @@ public struct BenchmarkResult: Codable, Sendable, Hashable {
     }
 }
 
-/// Starts, stops and switches engines. One engine runs at a time by default, so starting a model
-/// first stops whatever Ghost State is already running (memory is the scarce resource on a Mac).
+/// Starts, stops and switches engines. Which running models make room for a new one is decided by
+/// the caller (RunPlan); an engine that runs one model per process is started again for a second one.
 public actor EngineManager {
     public let adapters: [any EngineAdapter]
     private let supervisor: Supervisor
@@ -180,7 +180,13 @@ public actor EngineManager {
         save()
     }
 
-    public func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
+    /// An engine by id, or another copy of one ("llamacpp-2").
+    public func adapter(_ id: String) -> (any EngineAdapter)? {
+        if let a = adapters.first(where: { $0.id == id }) { return a }
+        let base = EngineCopy.base(id)
+        guard base != id, let engine = adapters.first(where: { $0.id == base }), engine.runsSeveral, let n = Int(id.dropFirst(base.count + 1)) else { return nil }
+        return EngineCopy(engine, number: n)
+    }
 
     /// Engines that stopped on their own since the helper last asked (see `takeCrashes`).
     private var crashes: [EngineCrash] = []
@@ -243,7 +249,10 @@ public actor EngineManager {
 
     public func states() async -> [EngineState] {
         var out: [EngineState] = []
-        for a in adapters {
+        // Other copies of an engine are listed after it, while they run.
+        let copies = Set(runs.keys).union(pending.keys).union(transitions.keys)
+        let listed = adapters.flatMap { a in [a] + (a.runsSeveral ? (2...EngineCopy.most).map { EngineCopy.id(a.id, $0) }.filter(copies.contains).compactMap(adapter) : []) }
+        for a in listed {
             let install = a.detect()
             let key = Self.key(a.id)
             var run = runs[a.id]
@@ -300,13 +309,19 @@ public actor EngineManager {
 
     public struct StartOutcome: Codable, Sendable, Hashable {
         public var run: EngineRun
-        /// Names of engines stopped to free memory.
+        /// Names of models stopped to free memory.
         public var stopped: [String]
         /// The page to open, for web app engines (ComfyUI).
         public var webURL: String?
     }
 
-    public func start(engineID: String, model: ModelRecord, options: LaunchOptions = LaunchOptions()) async throws -> StartOutcome {
+    /// Starts a model. `stopping`: the engines to stop first (see RunPlan); nil stops every other one.
+    public func start(engineID wanted: String, model: ModelRecord, options: LaunchOptions = LaunchOptions(), stopping: [String]? = nil) async throws -> StartOutcome {
+        guard let base = adapter(wanted) else { throw EngineError.unknownEngine(wanted) }
+        // The copy of the engine to use: the one this model already has, else the first that is free or being freed.
+        let taken = Set(runs.keys).union(pending.keys)
+        let copies = base.runsSeveral && stopping != nil ? (1...EngineCopy.most).map { EngineCopy.id(wanted, $0) } : [wanted]
+        let engineID = copies.first { runs[$0]?.modelID == model.id } ?? copies.first { !taken.contains($0) || stopping?.contains($0) == true } ?? wanted
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
         guard a.detect().installed else { throw EngineError.notInstalled(a.displayName) }
         if case .incompatible(let why) = a.compatibility(with: model) { throw EngineError.incompatible(why) }
@@ -319,9 +334,10 @@ public actor EngineManager {
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
         // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
         var stopped: [String] = []
-        for otherID in Set(runs.keys).union(pending.keys) where otherID == engineID || (!a.runsAlongside && adapter(otherID)?.runsAlongside != true) {
+        for otherID in taken where otherID == engineID || (stopping?.contains(otherID) ?? (!a.runsAlongside && adapter(otherID)?.runsAlongside != true)) {
+            let name = runs[otherID]?.modelName ?? adapter(otherID)?.displayName ?? otherID
             _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
-            if otherID != engineID { stopped.append(adapter(otherID)?.displayName ?? otherID) }
+            if otherID != engineID { stopped.append(name) }
         }
 
         let port = options.port ?? a.defaultPort
@@ -515,7 +531,7 @@ public actor EngineManager {
             guard let tokens = json["usage"]?["completion_tokens"]?.numberValue else {
                 throw EngineError.requestFailed("The engine's answer had no token count: \(plain.prefix(300))")
             }
-            return BenchmarkResult(engineID: engineID, modelID: run.modelID, tokensPerSecond: round1(tokens / secs),
+            return BenchmarkResult(engineID: EngineCopy.base(engineID), modelID: run.modelID, tokensPerSecond: round1(tokens / secs),
                                    tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
                                    promptTokens: json["usage"]?["prompt_tokens"]?.numberValue.map { Int($0) })
         }
@@ -523,7 +539,7 @@ public actor EngineManager {
         let tokens = completion ?? Double(chunks)
         let ttft = first.timeIntervalSince(t0)
         let decode = end.timeIntervalSince(first)
-        return BenchmarkResult(engineID: engineID, modelID: run.modelID,
+        return BenchmarkResult(engineID: EngineCopy.base(engineID), modelID: run.modelID,
                                tokensPerSecond: round1(decode > 0 ? max(0, tokens - 1) / decode : 0),
                                tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
                                timeToFirstToken: (ttft * 1000).rounded() / 1000,
@@ -552,7 +568,10 @@ public actor EngineManager {
         await supervisor.logTail(Self.key(engineID), lines: lines)
     }
 
-    public func currentRuns() -> [EngineRun] { Array(runs.values) }
+    /// The models running, the one used last first.
+    public func currentRuns() -> [EngineRun] {
+        runs.map { (run: $0.value, used: lastActive($0.key) ?? $0.value.startedAt) }.sorted { $0.used > $1.used }.map(\.run)
+    }
 
     /// Reads each running engine's counters and updates live speed and last activity.
     /// Called every few seconds by the helper.
@@ -592,7 +611,7 @@ public actor EngineManager {
     /// Updates an engine that is not running, with the tool that installed it.
     public func update(engineID: String) async throws {
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
-        if runs[engineID] != nil { throw EngineError.requestFailed("Stop \(a.displayName) first: it is running.") }
+        if runs.keys.contains(where: { EngineCopy.base($0) == engineID }) { throw EngineError.requestFailed("Stop \(a.displayName) first: it is running.") }
         try await EngineUpdates.update(a, log: supervisor.logURL(Self.key("update-" + engineID)))
     }
 
