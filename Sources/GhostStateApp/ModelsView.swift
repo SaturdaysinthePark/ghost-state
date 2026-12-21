@@ -356,6 +356,7 @@ struct ModelInspector: View {
             }
             .padding(16)
         }
+        .solidHeader()
         .onAppear(perform: reset)
         .onChange(of: model.id) { reset() }
     }

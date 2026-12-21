@@ -174,6 +174,7 @@ struct ActivityView: View {
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .solidHeader()
         .navigationTitle("Activity")
         .task { comparisons = SavedComparison.loadAll(); await app.refreshActivity() }
     }

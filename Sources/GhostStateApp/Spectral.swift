@@ -64,6 +64,18 @@ enum Spectral {
 // MARK: - surfaces
 
 extension View {
+    /// For a pane that scrolls up to the window's top edge: a strip in the page's own colour behind the
+    /// title and toolbar buttons, so scrolled content disappears under it instead of showing through
+    /// the text. The toolbar has no background of its own, and at rest the strip looks like the page.
+    func solidHeader() -> some View {
+        overlay(alignment: .top) {
+            Color.clear.frame(height: 0)
+                .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea(.container, edges: .top))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     /// A Spectral card: solid surface, a hairline, and a soft top highlight (the "little glassy").
     func spectralCard(padding: CGFloat = Spectral.Space.l, radius: CGFloat = Spectral.Radius.card) -> some View {
         self.padding(padding)

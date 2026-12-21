@@ -652,6 +652,7 @@ struct ModelCard: View {
             }
             .padding(20)
         }
+        .solidHeader()
         .task {
             async let s = app.hubReadme(model.id)
             if !isUnrunnable(model) { choices = await app.hubChoices(model.id) }

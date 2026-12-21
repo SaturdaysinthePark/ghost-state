@@ -44,6 +44,7 @@ struct OverviewView: View {
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .solidHeader()
         .navigationTitle("Overview")
     }
 }

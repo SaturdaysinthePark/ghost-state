@@ -33,6 +33,7 @@ struct ConnectView: View {
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .solidHeader()
         .navigationTitle("Connect")
         .onAppear {
             if modelName.isEmpty || !models.contains(where: { $0.name == modelName }) {
