@@ -107,8 +107,10 @@ public struct ModelCompanions: Codable, Sendable, Hashable {
     public var visionProjector: String?
     /// Ids of draft models that fit this model (same family and vocabulary), best first.
     public var draftIDs: [String]
+    /// The files an image model runs with, by what they do (see ImageModelSet): only those found on this Mac.
+    public var imageParts: [String: String] = [:]
 
-    enum CodingKeys: String, CodingKey { case engram, visionProjector, draftIDs = "draftIds" }
+    enum CodingKeys: String, CodingKey { case engram, visionProjector, draftIDs = "draftIds", imageParts }
     public init(engram: String? = nil, visionProjector: String? = nil, draftIDs: [String] = []) {
         self.engram = engram; self.visionProjector = visionProjector; self.draftIDs = draftIDs
     }
@@ -117,8 +119,11 @@ public struct ModelCompanions: Codable, Sendable, Hashable {
         engram = try c.decodeIfPresent(String.self, forKey: .engram)
         visionProjector = try c.decodeIfPresent(String.self, forKey: .visionProjector)
         draftIDs = try c.decodeIfPresent([String].self, forKey: .draftIDs) ?? []
+        imageParts = try c.decodeIfPresent([String: String].self, forKey: .imageParts) ?? [:]
     }
-    public var isEmpty: Bool { engram == nil && visionProjector == nil && draftIDs.isEmpty }
+    public var isEmpty: Bool { engram == nil && visionProjector == nil && draftIDs.isEmpty && imageParts.isEmpty }
+    /// How much the image model's other files add to it.
+    public var imagePartBytes: Int64 { imageParts.values.reduce(0) { $0 + Files.size(atPath: $1) } }
 }
 
 /// User-supplied corrections for a model, keyed by path (for example: "this is an image model").
@@ -346,6 +351,7 @@ public enum Registry {
         }
 
         Companions.attach(&results)
+        ImageModelSet.attach(&results, folders: [roots.ghostStateModels].compactMap { $0 } + roots.localDirectories + roots.comfyUIModels)
         return results.sorted { $0.sizeBytes != $1.sizeBytes ? $0.sizeBytes > $1.sizeBytes : $0.name < $1.name }
     }
 

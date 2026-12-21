@@ -79,6 +79,7 @@ public enum Multipart {
         public var name: String
         public var headers: String      // the part's header lines, as sent
         public var data: Data
+        public init(name: String, headers: String, data: Data) { self.name = name; self.headers = headers; self.data = data }
     }
 
     public static func boundary(_ contentType: String) -> String? {

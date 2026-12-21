@@ -73,6 +73,9 @@ public enum ModelInspector {
             meta.kind = .component
         } else if lower.contains("dflash") || lower.contains("eagle") || lower.range(of: #"(^|[-_/])draft($|[-_])"#, options: .regularExpression) != nil {
             meta.kind = .draft
+        } else if format == .gguf, ImageModelSet.isImageModel(file: (path as NSString).lastPathComponent) {
+            // Image models' GGUF files often name no architecture, or one no language model has.
+            meta.kind = .image
         } else if meta.kind == .unknown {
             if lower.contains("whisper") { meta.kind = .speech }
             else if lower.contains("embed") { meta.kind = .embedding }

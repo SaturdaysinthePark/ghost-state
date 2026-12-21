@@ -110,7 +110,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         // The same rule the running engine's figure uses.
         let weights = EngineMemory.heldWeights(model, engram: model.companions.engram,
                                                projector: options.vision ?? true ? model.companions.visionProjector : nil,
-                                               draftBytes: draft?.sizeBytes ?? 0)
+                                               draftBytes: (draft?.sizeBytes ?? 0) + model.companions.imagePartBytes)
         // Speech, voice, image and 3D models keep no context.
         let hasContext = ![.speech, .voice, .image, .threeD].contains(model.kind)
         let context = !hasContext ? 0 : model.contextMemory?.bytes(context: contextTokens)

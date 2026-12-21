@@ -62,11 +62,11 @@ func makeLibraryChecks() -> [Check] { [
           {"name":"llama-prism-b2-abc-bin-macos-arm64.tar.gz","browser_download_url":"https://x/m.tar.gz","size":13000000,"digest":"sha256:AB12"}]},
          {"tag_name":"prism-b1-old","draft":false,"assets":[{"name":"llama-prism-b1-old-bin-macos-arm64.tar.gz","browser_download_url":"https://x/o.tar.gz","size":3}]}]
         """
-        let r = PrismMLRelease.parse(Data(json.utf8))
+        let r = PrismMLRelease.source().parse(Data(json.utf8))
         expectEqual(r?.tag, "prism-b2-abc")
         expectEqual(r?.url.absoluteString, "https://x/m.tar.gz")
         expectEqual(r?.sha256, "AB12")
-        expect(PrismMLRelease.parse(Data("[]".utf8)) == nil, "no releases")
+        expect(PrismMLRelease.source().parse(Data("[]".utf8)) == nil, "no releases")
     }),
     ("prismml: runs files in PrismML's formats; llama.cpp and Splash refuse PQ2_0 but try PTQ1_0", {
         func model(_ types: [Int]) -> ModelRecord {
@@ -90,10 +90,10 @@ func makeLibraryChecks() -> [Check] { [
         // An installed build is found through current.json and started with llama.cpp's flags.
         try FileManager.default.createDirectory(atPath: home + "/versions/t/bin", withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: home + "/versions/t/bin/llama-server", contents: Data("#!/bin/sh\n".utf8))
-        let installed = PrismMLRelease.Installed(tag: "t", executable: home + "/versions/t/bin/llama-server")
+        let installed = ReleaseSource.Installed(tag: "t", executable: home + "/versions/t/bin/llama-server")
         try JSONEncoder().encode(installed).write(to: URL(fileURLWithPath: home + "/current.json"))
         expectEqual(prism.detect().executablePath, installed.executable)
-        expectEqual(PrismMLRelease.findServer(in: home + "/versions/t"), installed.executable)
+        expectEqual(PrismMLRelease.source().findProgram(in: home + "/versions/t"), installed.executable)
         let spec = try prism.launchSpec(for: model([142]), port: 8096, options: LaunchOptions())
         expectEqual(spec.executable, installed.executable)
         expect(spec.arguments.contains("--jinja") && spec.arguments.contains("8096"), "llama-server flags")

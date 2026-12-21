@@ -180,7 +180,10 @@ public struct ComfyUIAdapter: EngineAdapter {
     }
 
     public func compatibility(with model: ModelRecord) -> Compatibility {
-        model.kind == .image ? .compatible : .incompatible("ComfyUI is used here for image models.")
+        guard model.kind == .image else { return .incompatible("ComfyUI is used here for image models.") }
+        // It reads its own folders, not Ghost State's, and GGUF only with an add-on.
+        if model.format == .gguf, model.sourceKind == .local { return .incompatible("ComfyUI reads image models from its own folders.") }
+        return .compatible
     }
 
     public func servedModelName(for model: ModelRecord) -> String { model.name }

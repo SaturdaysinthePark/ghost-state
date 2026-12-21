@@ -127,6 +127,8 @@ public enum EngineAPI: String, Codable, Sendable {
     case webApp
     /// OpenAI's audio API (/v1/audio/speech and /v1/audio/transcriptions): reached through the router.
     case audio
+    /// Makes pictures: OpenAI's images API (/v1/images/generations and /v1/images/edits), reached through the router.
+    case images
 }
 
 /// Everything Ghost State needs to know to run one kind of engine.
@@ -351,7 +353,7 @@ extension Compatibility {
         switch model.kind {
         case .text: return nil
         case .unknown: return .incompatible(unrecognised)
-        case .image: return .incompatible("This is an image model; \(engine) runs language models. Use ComfyUI.")
+        case .image: return .incompatible("This is an image model; \(engine) runs language models. stable-diffusion.cpp or ComfyUI runs it.")
         case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
         case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")
         case .embedding: return .incompatible("This is an embedding model (it turns text into numbers for search); llama.cpp Embeddings runs the GGUF ones.")

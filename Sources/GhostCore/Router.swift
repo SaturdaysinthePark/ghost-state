@@ -63,6 +63,9 @@ public actor ModelRouter {
             guard contentType.contains("multipart/form-data") else { return openAIError(415, "Send the audio as multipart/form-data") }
             return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool)
         }
+        if req.method == "POST", path == "/images/edits", contentType.contains("multipart/form-data") {
+            return await ImageRoutes.edit(form: req.body, contentType: contentType, router: self, tool: tool)
+        }
         if req.method == "POST", !Self.isJSON(req) {
             return openAIError(415, "Send JSON with Content-Type: application/json")
         }
@@ -77,6 +80,8 @@ public actor ModelRouter {
             return await AnthropicBridge.handle(body: req.body, router: self, tool: tool)
         case ("POST", "/responses"):
             return await ResponsesBridge.handle(body: req.body, router: self, tool: tool)
+        case ("POST", "/images/generations"), ("POST", "/images/edits"):
+            return await ImageRoutes.generate(body: req.body, router: self, tool: tool)
         case ("POST", "/audio/speech"):
             return await AudioRoutes.speak(body: req.body, router: self, tool: tool)
         case ("POST", "/messages/count_tokens"):
@@ -125,7 +130,7 @@ public actor ModelRouter {
         // With several, the one used last that can answer this kind of request.
         for r in runs.filter({ $0.engineID != "apple" }) + runs { if let m = models.first(where: { $0.id == r.modelID }) { return m } }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
-        // Audio: tools ask for "whisper-1" or "tts-1"; any model of that kind will do.
+        // Audio and images: tools ask for "whisper-1" or "gpt-image-1"; any model of that kind will do.
         if !kinds.contains(.text) { return models.first }
         return nil
     }

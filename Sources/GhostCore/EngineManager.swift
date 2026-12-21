@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), SDCppAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -488,6 +488,7 @@ public actor EngineManager {
         if adapter(engineID)?.api == .webApp {
             throw EngineError.requestFailed("\(adapter(engineID)?.displayName ?? engineID) is a web app; speed is measured for language models only.")
         }
+        if adapter(engineID)?.api == .images { throw EngineError.requestFailed("Speed is measured for language models only.") }
         let url = URL(string: run.baseURL + "/chat/completions")!
         // A realistic coding request: some code to read (prompt speed), then an answer (generation speed).
         let body: JSONValue = [
@@ -621,10 +622,8 @@ public actor EngineManager {
             try await app.runSetup(log: supervisor.logURL(Self.key("install-" + engineID)))
             return app.detect().executablePath ?? ""
         }
-        if let prism = a as? PrismMLAdapter {
-            let installed = try await PrismMLRelease.install(try await PrismMLRelease.latest(), home: prism.home,
-                                                             log: supervisor.logURL(Self.key("install-" + engineID)))
-            return installed.executable
+        if let source = (a as? any ReleaseEngine)?.release {
+            return try await source.install(try await source.latest(), log: supervisor.logURL(Self.key("install-" + engineID))).executable
         }
         guard let recipe = a.install, let command = recipe.command else {
             throw EngineError.requestFailed("\(a.displayName) is installed from its website: \(a.install?.url ?? "")")
@@ -684,7 +683,7 @@ public enum EngineMemory {
             draft = Files.size(atPath: arguments[i + 1])
         }
         return heldWeights(model, engram: model.companions.engram.flatMap { args.contains($0) ? $0 : nil },
-                           projector: model.companions.visionProjector.flatMap { args.contains($0) ? $0 : nil }, draftBytes: draft)
+                           projector: model.companions.visionProjector.flatMap { args.contains($0) ? $0 : nil }, draftBytes: draft + model.companions.imagePartBytes)
     }
 
     /// Weights plus working memory, unless the footprint already holds the weights (an engine

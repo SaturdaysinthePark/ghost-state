@@ -2,6 +2,14 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased (0.3)
+
+**Pictures**
+- A new engine, stable-diffusion.cpp, makes pictures on your Mac with FLUX.2 klein 4B (which also changes
+  pictures you give it) and Z-Image Turbo. Installed from its GitHub release, checked against its checksum.
+- The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early
+  views while it draws when a tool asks for them. Hanging up stops the drawing.
+
 ## Unreleased (0.2)
 
 **Several models at once**

@@ -146,6 +146,7 @@ every tool one address.
 | [Ollama](https://ollama.com) | Models in Ollama's library | Uses your running server or starts one; loads and unloads models |
 | [LM Studio](https://lmstudio.ai) | Models in LM Studio's folder | Through its `lms` tool and local server |
 | [ComfyUI](https://www.comfy.org) | Image models | Starts ComfyUI with your model folders and opens it |
+| [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | Image models: FLUX.2 klein 4B (also changes pictures) and Z-Image Turbo | Starts `sd-server` with the model, its text encoder and its decoder, reached at `/v1/images` through the router; installed from its GitHub release |
 | [PrismML llama.cpp](https://github.com/PrismML-Eng/llama.cpp) | Bonsai and Ternary Bonsai GGUF models (PTQ1_0, PQ2_0) that stock llama.cpp can't read | Starts its `llama-server` like llama.cpp; installed from PrismML's GitHub release |
 | [Muse Inference](https://github.com/meta-models/muse-inference) | Meta's Muse models as ExecuTorch exports (`.pte`) | Starts `muse-inference`, with the export's own draft model when it has one |
 | [oMLX](https://github.com/jundot/omlx) | MLX models, remembering long prompts on the SSD so coding tools don't wait for them again | Runs `omlx serve` with its own settings folder, apart from an oMLX you run yourself; keeps at most 20 GB of saved prompts in `~/Library/Application Support/GhostState/omlx/cache` |
