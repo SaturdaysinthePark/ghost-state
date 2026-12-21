@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
 import GhostCore
+import ImageIO
+import UniformTypeIdentifiers
 
 /// The real adapter's rules on a fake server.
 struct FakeImageAdapter: EngineAdapter {
@@ -22,9 +25,9 @@ private let kleinFiles = ["leejet/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_0.gguf
                           "black-forest-labs/FLUX.2-small-decoder/full_encoder_small_decoder.safetensors"]
 
 /// A helper with an image model, a router in front of it, and the router's address.
-private func withImages(genSeconds: Double = 0.4, files: [String] = kleinFiles, _ body: (ServiceHarness, String) async throws -> Void) async throws {
+private func withImages(genSeconds: Double = 0.4, files: [String] = kleinFiles, extra: [any EngineAdapter] = [], _ body: (ServiceHarness, String) async throws -> Void) async throws {
     let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort()),
-                                                     FakeImageAdapter(defaultPort: freePort(), genSeconds: genSeconds)])
+                                                     FakeImageAdapter(defaultPort: freePort(), genSeconds: genSeconds)] + extra)
     for f in files { writeFile(h.modelsDir + "/" + f, bytes: 100) }
     _ = await h.service.modelList(refresh: true)
     let router = ModelRouter(service: h.service)
@@ -38,6 +41,22 @@ private func withImages(genSeconds: Double = 0.4, files: [String] = kleinFiles, 
 private func post(_ url: String, _ body: JSONValue) async throws -> (status: Int, json: JSONValue?) {
     let r = try await HTTPClient.request(URL(string: url)!, method: "POST", json: body, timeout: 30)
     return (r.status, try? JSONDecoder().decode(JSONValue.self, from: r.body))
+}
+
+/// A PNG of one colour, see-through on its left half when asked, and the shades of a gray one.
+private func png(_ w: Int, _ h: Int, clearLeft: Bool = false) -> Data {
+    let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); c.fill(CGRect(x: clearLeft ? w / 2 : 0, y: 0, width: w, height: h))
+    let out = NSMutableData(), d = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(d, c.makeImage()!, nil); CGImageDestinationFinalize(d)
+    return out as Data
+}
+private func shades(_ data: Data) -> (width: Int, left: UInt8, right: UInt8)? {
+    guard let s = CGImageSourceCreateWithData(data as CFData, nil), let i = CGImageSourceCreateImageAtIndex(s, 0, nil) else { return nil }
+    var p = [UInt8](repeating: 9, count: i.width * i.height)
+    p.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: i.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)?
+        .draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height)) }
+    return (i.width, p[0], p[i.width - 1])
 }
 
 /// The fake server's "picture" is the request it was sent.
@@ -136,22 +155,46 @@ func makeImageChecks() -> [Check] { [
         }
     }),
     ("images: the edits API sends the picture along; a model that only draws from words refuses it", {
-        func form() -> Data {
+        func form(_ picture: Data = png(640, 320), mask: Data? = nil) -> Data {
             Multipart.encode([.init(name: "prompt", headers: "Content-Disposition: form-data; name=\"prompt\"", data: Data("make it blue".utf8)),
-                              .init(name: "image", headers: "Content-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png", data: Data("PNGDATA".utf8))], boundary: "b0")
+                              .init(name: "image", headers: "Content-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png", data: picture)]
+                + (mask.map { [.init(name: "mask", headers: "Content-Disposition: form-data; name=\"mask\"; filename=\"m.png\"", data: $0)] } ?? []), boundary: "b0")
         }
         try await withImages { _, base in
             let r = try await HTTPClient.post(URL(string: base + "/images/edits")!, body: form(), contentType: "multipart/form-data; boundary=b0", timeout: 30)
             expectEqual(r.status, 200)
             guard case .array(let data)? = try JSONDecoder().decode(JSONValue.self, from: r.body)["data"] else { return expect(false, "no data") }
             let sent = echoed(data.first)
-            expectEqual(sent?["ref_images"], .array([.string(Data("PNGDATA".utf8).base64EncodedString())]))
-            expect(sent?["width"] == nil, "the size should be the picture's own")
+            guard case .array(let refs)? = sent?["ref_images"] else { return expect(false, "no picture sent") }
+            expectEqual(refs.count, 1)
+            // The result is the picture's own size, and never larger than the engine can take.
+            expect(sent?["width"]?.numberValue == 640 && sent?["height"]?.numberValue == 320, "\(String(describing: sent?["width"]))")
+            let big = try await HTTPClient.post(URL(string: base + "/images/edits")!, body: form(png(4000, 2000), mask: png(400, 200, clearLeft: true)), contentType: "multipart/form-data; boundary=b0", timeout: 30)
+            guard case .array(let d2)? = try JSONDecoder().decode(JSONValue.self, from: big.body)["data"], let shrunk = echoed(d2.first) else { return expect(false, "no data") }
+            expect(shrunk["width"]?.numberValue == 1536 && shrunk["height"]?.numberValue == 768, "\(String(describing: shrunk["width"]))")
+            // OpenAI's mask is see-through where the picture may change; the engine's is white there.
+            let mask = shrunk["mask_image"]?.stringValue.flatMap { Data(base64Encoded: $0) }.flatMap(shades)
+            expect(mask?.width == 1536 && mask?.left == 255 && mask?.right == 0, "\(String(describing: mask))")
+            expect(shrunk["ref_images"] == nil && shrunk["init_image"] != nil, "a masked picture should not also be a reference")
+            let text = try await HTTPClient.post(URL(string: base + "/images/edits")!, body: form(Data("not a picture".utf8)), contentType: "multipart/form-data; boundary=b0", timeout: 30)
+            expect(text.status == 400 && String(decoding: text.body, as: UTF8.self).contains("isn't a picture"), "\(text.status)")
         }
         try await withImages(files: ["a/z_image_turbo-Q4_K.gguf", "a/ae.safetensors", kleinFiles[1]]) { _, base in
             let r = try await HTTPClient.post(URL(string: base + "/images/edits")!, body: form(), contentType: "multipart/form-data; boundary=b0", timeout: 30)
             expectEqual(r.status, 400)
             expect(String(decoding: r.body, as: UTF8.self).contains("words only"), String(decoding: r.body, as: UTF8.self))
+        }
+    }),
+    ("images: a bigger model only ComfyUI runs is neither chosen nor started for the images API", {
+        let comfy = FakeAdapter(id: "comfyui", displayName: "Fake Comfy", defaultPort: freePort())
+        try await withImages(extra: [comfy]) { h, base in
+            writeFile(h.modelsDir + "/flux1-dev-Q8_0.gguf", bytes: 90_000)
+            _ = await h.service.modelList(refresh: true)
+            let r = try await post(base + "/images/generations", ["model": "gpt-image-1", "prompt": "a fox"])
+            expectEqual(r.status, 200)
+            let named = try await post(base + "/images/generations", ["model": "flux1-dev-Q8_0", "prompt": "a fox"])
+            expectEqual(named.status, 409)
+            expectEqual(await h.service.engines.currentRuns().map(\.engineID), ["sdcpp"])
         }
     }),
     ("images: with no image model, the answer says what to get", {
@@ -160,6 +203,15 @@ func makeImageChecks() -> [Check] { [
             expectEqual(r.status, 404)
             expect(r.json?["error"]?["message"]?.stringValue?.contains("FLUX.2 klein 4B") == true, "\(r)")
         }
+    }),
+    ("registry: a file's header is read again only when the file changes", {
+        let dir = tempDir(), path = dir + "/M-Q4_K_M.gguf"
+        func words() -> Int? { Registry.scan(ScanRoots(localDirectories: [dir])).first?.vocabSize }
+        writeTensorGGUF(path, vocab: 20, tensors: [("w", randomBytes(64, seed: 1))])
+        expectEqual(words(), 20); expectEqual(words(), 20)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        writeTensorGGUF(path, vocab: 30, tensors: [("w", randomBytes(64, seed: 1))])
+        expectEqual(words(), 30)
     }),
     ("releases: a project that builds many times a day is offered now and then; others at once", {
         let sd = SDCppAdapter(home: tempDir()).release, prism = PrismMLRelease.source(home: tempDir())

@@ -57,8 +57,22 @@ public struct ModelMetadata: Sendable, Hashable {
 }
 
 public enum ModelInspector {
+    /// What was read from each file, kept while the file is unchanged. Reading every header again took
+    /// about a second with 40 models, and a request waits for it whenever the list is a minute old.
+    private static let known = LockedBox<[String: ModelMetadata]>([:])
+
     /// Reads metadata for a model path: a GGUF file, or a folder (Hugging Face snapshot).
     public static func inspect(path: String, name: String, format: ModelFormat) -> ModelMetadata {
+        // A folder's own date says nothing about the files in it: read those each time (small JSON files).
+        guard Files.isFile(atPath: path) else { return read(path: path, name: name, format: format) }
+        let key = "\(path)|\(name)|\(format.rawValue)|\(Files.size(atPath: path))|\(Files.modificationTime(atPath: path))"
+        if let m = known.get()[key] { return m }
+        let m = read(path: path, name: name, format: format)
+        known.update { if $0.count > 2000 { $0 = [:] }; $0[key] = m }
+        return m
+    }
+
+    private static func read(path: String, name: String, format: ModelFormat) -> ModelMetadata {
         var meta: ModelMetadata
         if Files.isDirectory(atPath: path) {
             meta = inspectFolder(path)

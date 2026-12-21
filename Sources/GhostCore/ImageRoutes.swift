@@ -101,6 +101,32 @@ public struct ImageRequest: Sendable, Equatable {
         return self
     }
 
+    /// Longest side of a picture to change: larger ones are made smaller first, which keeps memory and time in bounds.
+    static let longestSide = 1536
+
+    /// The pictures as the engine wants them: upright, not too large, kept lossless so a picture changed
+    /// several times doesn't wear out. The result is as large as the first one unless a size is asked for.
+    func prepared() throws -> ImageRequest {
+        guard !pictures.isEmpty else { return self }
+        var r = self, first: (Int, Int)?
+        r.pictures = try pictures.map { text in
+            guard let data = Data(base64Encoded: text, options: .ignoreUnknownCharacters), let image = ChatImage.upright(data, longestSide: Self.longestSide),
+                  let png = ChatImage.encoded(image, .png) else { throw Refusal(message: "That file isn't a picture macOS can read") }
+            if first == nil { first = (image.width, image.height) }
+            return png.base64EncodedString()
+        }
+        if let (w, h) = first {
+            if r.width == nil { r.width = w; r.height = h }
+            if let mask {
+                guard let data = Data(base64Encoded: mask, options: .ignoreUnknownCharacters), let png = ChatImage.mask(data, width: w, height: h) else {
+                    throw Refusal(message: "The mask isn't a picture macOS can read")
+                }
+                r.mask = png.base64EncodedString()
+            }
+        }
+        return r
+    }
+
     /// The same request for stable-diffusion.cpp's own API, with the model's recommended settings where none are given.
     func native(for set: ImageModelSet, seed: Int) -> JSONValue {
         var body: [String: JSONValue] = [
@@ -114,11 +140,16 @@ public struct ImageRequest: Sendable, Equatable {
         if let w = width, let h = height {
             let fit = set.size(w, h)
             body["width"] = .number(Double(fit.width)); body["height"] = .number(Double(fit.height))
-        } else if pictures.isEmpty {
+        } else {
             body["width"] = 1024; body["height"] = 1024
         }
-        if !pictures.isEmpty { body["ref_images"] = .array(pictures.map { .string($0) }) }
-        if let mask, let first = pictures.first { body["mask_image"] = .string(mask); body["init_image"] = .string(first) }
+        // With a mask, only that part is drawn again, from the prompt. Given the picture to look at as well,
+        // FLUX.2 klein draws what was there before.
+        var shown = pictures
+        if let mask, !shown.isEmpty {
+            body["mask_image"] = .string(mask); body["init_image"] = .string(shown.removeFirst()); body["strength"] = 1
+        }
+        if !shown.isEmpty { body["ref_images"] = .array(shown.map { .string($0) }) }
         if partialImages { body["preview"] = "proj" }
         return .object(body)
     }
@@ -194,7 +225,7 @@ enum ImageRoutes {
         guard let json = try? JSONDecoder().decode(JSONValue.self, from: body), case .object = json else {
             return router.openAIError(400, "The request body is not a JSON object")
         }
-        do { return await answer(try ImageRequest.parse(json), model: json["model"]?.stringValue ?? "", router: router, tool: tool) }
+        do { return await answer(try ImageRequest.parse(json).prepared(), model: json["model"]?.stringValue ?? "", router: router, tool: tool) }
         catch { return router.openAIError(400, error.localizedDescription) }
     }
 
@@ -203,20 +234,26 @@ enum ImageRoutes {
         let form = Multipart.parse(body, boundary: boundary)
         let model = form.first { $0.name == "model" }.map { String(decoding: $0.data, as: UTF8.self) } ?? ""
         do {
-            let request = try ImageRequest.parse(form)
+            let request = try ImageRequest.parse(form).prepared()
             guard !request.pictures.isEmpty else { return router.openAIError(400, "Send the picture to change as the \"image\" field") }
             return await answer(request, model: model, router: router, tool: tool)
         } catch { return router.openAIError(400, error.localizedDescription) }
     }
 
     static func answer(_ request: ImageRequest, model: String, router: ModelRouter, tool: String) async -> HTTPResponse {
+        // A model named outright that only ComfyUI runs: say so, rather than draw with another or start ComfyUI.
+        if let named = await router.service.modelList().first(where: { $0.kind == .image && ($0.id == model || $0.name.caseInsensitiveCompare(model) == .orderedSame) }),
+           !named.engines.contains("sdcpp") {
+            if case .incompatible(let why) = SDCppAdapter().compatibility(with: named) { return router.openAIError(409, "\(named.name) can't be used here. \(why)") }
+            return router.openAIError(409, "\(named.name) needs stable-diffusion.cpp: install it on the Engines screen.")
+        }
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: model, tool: tool, kinds: [.image]) }
         catch EngineError.unknownModel {
             return router.openAIError(404, "Ghost State has no image model it can run. Download one, such as \(ImageModelSet.all[0].name), and stable-diffusion.cpp on the Engines screen.")
         } catch { return router.openAIError(503, error.localizedDescription) }
         guard let set = ImageModelSet.of(file: target.model.path), target.run.engineID == "sdcpp" else {
-            return router.openAIError(409, "\(target.model.name) runs in ComfyUI, which has its own page. Name an image model stable-diffusion.cpp runs.")
+            return router.openAIError(409, "\(target.model.name) is running on another engine. Stop it, and the next request starts it on stable-diffusion.cpp.")
         }
         guard request.pictures.isEmpty || set.edits else {
             return router.openAIError(400, "\(set.name) draws from words only. FLUX.2 klein 4B also changes pictures.")

@@ -10,6 +10,10 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early
   views while it draws when a tool asks for them. Hanging up stops the drawing.
 
+**Faster**
+- A model file's details are read again only when the file changes, so a request no longer waits about a
+  second for the model list.
+
 ## Unreleased (0.2)
 
 **Several models at once**
