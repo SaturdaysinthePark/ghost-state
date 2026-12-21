@@ -8,14 +8,7 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let u = app.update, let url = URL(string: u.downloadURL ?? u.pageURL) {
-                    HStack {
-                        Label("Ghost State \(u.version) is available.", systemImage: "arrow.down.app")
-                        Spacer()
-                        Link("Download", destination: url).buttonStyle(.borderedProminent)
-                    }
-                    .glassCard(cornerRadius: 14, padding: 12)
-                }
+                if let u = app.update { UpdateRow(release: u).glassCard(cornerRadius: 14, padding: 12) }
                 if let s = app.state {
                     CrashBanner()
                     if let n = app.idleNotice { IdleBanner(notice: n) }

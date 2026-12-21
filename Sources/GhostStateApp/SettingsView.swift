@@ -130,9 +130,7 @@ struct SettingsView: View {
             HuggingFaceSettings()
             Section("Updates") {
                 LabeledContent("This version", value: ghostStateVersion)
-                if let u = app.update, let url = URL(string: u.downloadURL ?? u.pageURL) {
-                    Link("Download version \(u.version)", destination: url)
-                }
+                if let u = app.update { UpdateRow(release: u) }
                 HStack {
                     Button("Check Now") { Task { await app.checkForUpdates(force: true) } }
                     if let s = app.lastUpdateCheck { Text(s).font(.caption).foregroundStyle(.secondary) }
@@ -191,4 +189,35 @@ struct SettingsView: View {
 @MainActor func applyDockPolicy(_ show: Bool) {
     NSApp.setActivationPolicy(show ? .regular : .accessory)
     if show { NSApp.activate() }
+}
+
+/// A newer Ghost State is out: install it, or how to get it when this copy can't replace itself.
+struct UpdateRow: View {
+    @Environment(AppModel.self) private var app
+    let release: UpdateCheck.Release
+    private var version: String { release.version.hasPrefix("v") ? String(release.version.dropFirst()) : release.version }
+
+    var body: some View {
+        LabeledContent {
+            HStack {
+                if app.installingUpdate { ProgressView().controlSize(.small); Text("Downloading and checking…").foregroundStyle(.secondary) }
+                else {
+                    if let notes = URL(string: release.pageURL) { Link("What's New", destination: notes) }
+                    switch SelfUpdate.way(app: Bundle.main.bundleURL) {
+                    case .install where release.downloadURL != nil:
+                        Button("Install and Reopen") { app.installUpdate(release) }.buttonStyle(.borderedProminent)
+                    case .homebrew(let command): CopyButton(text: command)
+                    default: if let url = URL(string: release.downloadURL ?? release.pageURL) { Link("Download", destination: url) }
+                    }
+                }
+            }
+        } label: {
+            Text("Version \(version) is out")
+            switch SelfUpdate.way(app: Bundle.main.bundleURL) {
+            case .install: Text("Models keep running while Ghost State reopens.")
+            case .homebrew(let command): Text("Installed with Homebrew. Run: \(command)")
+            case .manual(let why): Text(why)
+            }
+        }
+    }
 }

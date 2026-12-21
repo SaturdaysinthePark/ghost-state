@@ -25,7 +25,7 @@ scripts/                 App bundle and icon builders
 docs/                    Roadmap and README assets
 ```
 
-Build with Xcode 16 or later (`swift build`, `swift run GhostCoreChecks`, `scripts/build-app.sh`).
+Build with Xcode 16 or later (`swift build`, `scripts/check.sh` for every check, `scripts/build-app.sh`).
 
 ## Licence
 

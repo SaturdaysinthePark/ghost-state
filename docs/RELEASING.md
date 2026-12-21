@@ -12,6 +12,15 @@
    --snapshot DIR` renders every screen with live data. Shoot them while a model is answering, with
    models whose names you are happy to publish, and check each image for anything private.
 
+## Updates and Homebrew
+
+- **In the app:** Settings › Updates offers **Install and Reopen** when the running app is signed with a
+  Developer ID. It downloads the release's DMG and installs it only if the app inside is signed by the same
+  team and is newer. Unsigned builds only link to the release page. So keep the same team for every
+  release: people on an older one can't update across a change of team.
+- **Homebrew:** `scripts/make-cask.sh 0.2.0 dist/GhostState-0.2.0.dmg > ghost-state.rb` writes the cask;
+  put it in `Casks/` of the `SaturdaysinthePark/homebrew-tap` repository. It refuses a DMG that isn't notarized.
+
 ## Signing and notarization
 
 Without signing, macOS warns people who download the DMG ("cannot be opened because the

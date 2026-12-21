@@ -467,6 +467,24 @@ final class AppModel {
     var update: UpdateCheck.Release?
     /// Settings › Updates: check GitHub (Ghost State) and each engine's source (engines) without being
     /// asked. Off, nothing is checked until Check Now or an engine's refresh button.
+    /// Set while an update is being downloaded and checked.
+    var installingUpdate = false
+
+    /// Downloads and checks the update, swaps it in and reopens Ghost State. Models keep running.
+    func installUpdate(_ release: UpdateCheck.Release) {
+        guard !installingUpdate, let link = release.downloadURL.flatMap(URL.init(string:)), let updater = SelfUpdate.updater(for: Bundle.main.bundleURL) else { return }
+        installingUpdate = true
+        Task {
+            defer { installingUpdate = false }
+            do {
+                let new = try await updater.prepare(from: link)
+                try updater.install(new)
+                try updater.reopenAfterExit()
+                NSApp.terminate(nil)
+            } catch { alert = error.localizedDescription }
+        }
+    }
+
     var autoCheckUpdates: Bool { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
     var lastUpdateCheck: String?
 

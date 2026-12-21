@@ -12,6 +12,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - Sign in to Hugging Face from Ghost State (Settings, or a gated model's card), and see whether you have
   access to a gated model before downloading it.
 
+**Updates**
+- Settings › Updates installs a new version and reopens Ghost State (signed releases only); models keep running.
+
 ## 0.1.0 (not released yet)
 
 Getting ready for the first release, after a full review of the app.

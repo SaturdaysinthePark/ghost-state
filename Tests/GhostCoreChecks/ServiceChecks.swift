@@ -150,6 +150,45 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(Doctor.clean("/Users/pat/x and /Users/pat", home: "/Users/pat"), "~/x and ~")
     }),
 
+    ("update: only a genuine, newer app replaces this one", {
+        let fm = FileManager.default, root = URL(fileURLWithPath: tempDir())
+        func make(_ dir: String, version: String, id: String = SelfUpdate.bundleID) async throws -> URL {
+            let app = root.appendingPathComponent(dir + "/Ghost State.app"), bin = app.appendingPathComponent("Contents/MacOS/Ghost State")
+            try fm.createDirectory(at: bin.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: bin)
+            try (["CFBundleIdentifier": id, "CFBundleExecutable": "Ghost State", "CFBundleVersion": version, "CFBundlePackageType": "APPL"] as NSDictionary)
+                .write(to: app.appendingPathComponent("Contents/Info.plist"))
+            _ = try await Exec.run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", id, app.path], timeout: 30)
+            return app
+        }
+        func image(_ app: URL) async throws -> URL {
+            let dmg = root.appendingPathComponent(UUID().uuidString + ".dmg")
+            let r = try await Exec.run("/usr/bin/hdiutil", ["create", "-srcfolder", app.deletingLastPathComponent().path, "-format", "UDRO", dmg.path], timeout: 60)
+            expectEqual(r.code, 0); return dmg
+        }
+        func version(_ app: URL) -> String? { NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"] as? String }
+        let mine = try await make("installed", version: "0.1.0")
+        // A build signed by nobody never updates itself; one made by Homebrew is left to Homebrew.
+        if case .manual = SelfUpdate.way(app: mine, caskrooms: []) {} else { expect(false, "ad hoc: \(SelfUpdate.way(app: mine, caskrooms: []))") }
+        expect(SelfUpdate.updater(for: mine) == nil, "no updater without a developer")
+        try fm.createDirectory(at: root.appendingPathComponent("cask/ghost-state"), withIntermediateDirectories: true)
+        expectEqual(SelfUpdate.way(app: mine, caskrooms: [root.path + "/cask"]), .homebrew(command: "brew upgrade --cask ghost-state"))
+        // The rest with a requirement these unsigned test apps can meet.
+        let updater = SelfUpdate(app: mine, requirement: "identifier \"\(SelfUpdate.bundleID)\"", current: "0.1.0")
+        let changed = try await make("changed", version: "0.2.0")
+        try Data("evil".utf8).write(to: changed.appendingPathComponent("Contents/MacOS/extra"))
+        for (bad, why) in [(try await make("other", version: "0.2.0", id: "com.example.other"), SelfUpdate.Failure.notGenuine), (changed, .notGenuine),
+                           (try await make("old", version: "0.0.9"), .notNewer("0.0.9"))] {
+            do { try updater.check(bad); expect(false, "accepted \(bad.path)") } catch { expectEqual(error as? SelfUpdate.Failure, why) }
+        }
+        // One of them through a real disk image, which is slow to make and open.
+        do { _ = try await updater.prepare(from: try await image(changed)); expect(false, "accepted a changed app") } catch { expectEqual(error as? SelfUpdate.Failure, .notGenuine) }
+        expectEqual(version(mine), "0.1.0")
+        expectEqual(try fm.contentsOfDirectory(atPath: root.path + "/installed"), ["Ghost State.app"])   // nothing left behind
+        try updater.install(try await updater.prepare(from: try await image(try await make("new", version: "0.2.0"))))
+        expectEqual(version(mine), "0.2.0"); expectEqual(try fm.contentsOfDirectory(atPath: root.path + "/installed"), ["Ghost State.app"])
+    }),
+
     ("fit: a speech model has no context to count", {
         let m = ModelRecord(id: "w", name: "whisper", path: "", sizeBytes: 144_000_000, format: .safetensors, quant: "",
                             source: "", sourceKind: .huggingface, engines: [], notes: "", kind: .speech)
