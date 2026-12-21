@@ -2,7 +2,17 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## Unreleased (0.2)
+
+**Engines**
+- oMLX: MLX models with prompts remembered on the SSD, so long coding sessions don't reread them.
+- MLX Vision (mlx-vlm): MLX models that read images or sound.
+
+**Discover**
+- Sign in to Hugging Face from Ghost State (Settings, or a gated model's card), and see whether you have
+  access to a gated model before downloading it.
+
+## 0.1.0 (not released yet)
 
 Getting ready for the first release, after a full review of the app.
 

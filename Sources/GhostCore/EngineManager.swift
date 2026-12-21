@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -164,6 +164,7 @@ public actor EngineManager {
            let saved = try? GhostJSON.decoder().decode([String: EngineRun].self, from: data) {
             // Process engines must still be running; server engines are checked against the server in `states`.
             runs = saved.filter { $0.value.ready != false && (adopted.contains(Self.key($0.key)) || adapter($0.key) is any ServiceEngineAdapter) }
+            for (id, run) in runs { EngineKeys.set(adapter(id)?.requestKey, port: run.port) }
             // Still loading when the last helper went away: wait for it here, as the start would have.
             for (id, run) in saved where run.ready == false && adopted.contains(Self.key(id)) && adapter(id) != nil {
                 pending[id] = run
@@ -190,7 +191,7 @@ public actor EngineManager {
     /// Waits for a launched engine to answer: ends it on cancellation, when it exits, or at `deadline`.
     private func waitUntilReady(_ a: any EngineAdapter, port: Int, deadline: Date) async throws {
         let key = Self.key(a.id)
-        let health = URL(string: "http://127.0.0.1:\(port)\(a.healthPath)")!
+        EngineKeys.set(a.requestKey, port: port)
         while true {
             // Stopped or cancelled while loading (a big model started by mistake): end the engine now.
             if Task.isCancelled {
@@ -202,7 +203,11 @@ public actor EngineManager {
                 _ = await supervisor.stop(key: key, grace: 1)
                 throw EngineError.exitedDuringStartup(engine: a.displayName, code: code, log: log)
             }
-            if await HTTPClient.isHealthy(health, timeout: 2) { return }
+            do { if try await a.isReady(port: port) { return } } catch {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 5)
+                throw EngineError.loadFailed(engine: a.displayName, why: error.localizedDescription, log: log)
+            }
             if Date() > deadline {
                 let log = await supervisor.logTail(key, lines: 25)
                 _ = await supervisor.stop(key: key, grace: 5)

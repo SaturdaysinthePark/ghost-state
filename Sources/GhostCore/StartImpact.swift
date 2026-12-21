@@ -107,6 +107,8 @@ public enum EngineChoice {
         // A file in PrismML's PTQ1_0 format is tried on the PrismML build first: stock llama.cpp may refuse it.
         if model.customTensorTypes.contains(143), model.engines.contains("prismml") { return "prismml" }
         // MLX folders go to the MLX engine, made for them; Splash is the default for GGUF.
+        // Ones that also take pictures or sound go to MLX Vision, when it is here: MLX would run them as text only.
+        if model.format == .safetensors, model.engines.contains("mlx-vlm") { return "mlx-vlm" }
         if model.format == .safetensors, model.engines.contains("mlx") { return "mlx" }
         if model.engines.contains("splash") { return "splash" }
         return model.engines.first

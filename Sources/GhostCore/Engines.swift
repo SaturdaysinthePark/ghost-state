@@ -143,6 +143,10 @@ public protocol EngineAdapter: Sendable {
     /// Arguments that keep web pages out (flag first), for an engine that by default lets any site open
     /// in a browser call it. Passed only to a version that knows the flag.
     func browserGuard(port: Int) -> [String]
+    /// A key this engine wants with every request; nil for engines without one.
+    var requestKey: String? { get }
+    /// Whether the model is loaded and answering. Throws when the engine says loading failed.
+    func isReady(port: Int) async throws -> Bool
     /// Path that returns 200 once the model is loaded and the server can answer requests.
     var healthPath: String { get }
     var install: InstallRecipe? { get }
@@ -174,6 +178,8 @@ public extension EngineAdapter {
     var api: EngineAPI { .openAI }
     var apiPath: String { "/v1" }
     func browserGuard(port: Int) -> [String] { [] }
+    var requestKey: String? { nil }
+    func isReady(port: Int) async throws -> Bool { await HTTPClient.isHealthy(URL(string: "http://127.0.0.1:\(port)\(healthPath)")!, timeout: 2) }
     func acceptsDraft(_ draft: ModelRecord) -> Bool { false }
     var hasBuiltInDraft: Bool { false }
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
@@ -218,6 +224,8 @@ public enum EngineError: Error, LocalizedError, Sendable {
     case portInUse(port: Int, by: String)
     case exitedDuringStartup(engine: String, code: Int32, log: String)
     case startupTimedOut(engine: String, seconds: Int, log: String)
+    /// The engine runs but told us it could not load the model.
+    case loadFailed(engine: String, why: String, log: String)
     case notRunning(String)
     case requestFailed(String)
     /// The start was stopped or cancelled while the engine loaded the model.
@@ -239,6 +247,8 @@ public enum EngineError: Error, LocalizedError, Sendable {
             return (Self.hint(log: log, engine: e).map { $0 + "\n\n" } ?? "")
                 + "\(e) did not become ready within \(s)s."
                 + (Self.keyLine(log: log).map { "\nIts last error: \($0)" } ?? "") + "\n\n\(log)"
+        case .loadFailed(let e, let why, let log):
+            return (Self.hint(log: why + "\n" + log, engine: e).map { $0 + "\n\n" } ?? "") + "\(e) could not load the model: \(why)\n\n\(log)"
         case .notRunning(let e): return "\(e) is not running."
         case .requestFailed(let m): return m
         }
@@ -272,6 +282,7 @@ public enum EngineError: Error, LocalizedError, Sendable {
     public var failureReason: FailureReason? {
         switch self {
         case .exitedDuringStartup(_, _, let log), .startupTimedOut(_, _, let log): return Self.reason(log: log)
+        case .loadFailed(_, let why, let log): return Self.reason(log: why + "\n" + log)
         case .portInUse: return .portInUse
         default: return nil
         }

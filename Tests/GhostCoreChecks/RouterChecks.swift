@@ -679,6 +679,57 @@ func makeRouterChecks() -> [Check] { [
         let admitted = try ask("ok", body: Data(repeating: 65, count: 5000))
         expect(admitted.contains("5000"), "admitted, and the whole body arrives")
     }),
+    ("engines: oMLX gets a folder of its own, one model, and no web pages", {
+        let home = URL(fileURLWithPath: tempDir()), app = home.appendingPathComponent("omlx-cli").path
+        FileManager.default.createFile(atPath: app, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        let folder = tempDir() + "/snapshots/0a1b2c"   // the Hugging Face cache names folders after commits
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for f in ["config.json", "model.safetensors"] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data("{}".utf8)) }
+        let a = OMLXAdapter(home: home, candidates: [app])
+        let m = ModelRecord(id: "m", name: "mlx-community/Qwen3-0.6B-4bit", path: folder, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "",
+                            sourceKind: .huggingface, engines: [], notes: "", kind: .text)
+        expectEqual(a.detect().executablePath, app); expect(a.compatibility(with: m).isCompatible, "runs MLX folders")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("models/old"), withIntermediateDirectories: true)
+        let spec = try a.launchSpec(for: m, port: 8099, options: LaunchOptions(contextTokens: 65536))
+        expectEqual(try FileManager.default.contentsOfDirectory(atPath: home.path + "/models"), ["Qwen3-0.6B-4bit"])
+        expectEqual(a.servedModelName(for: m), "Qwen3-0.6B-4bit")
+        expect(Files.isFile(atPath: home.path + "/models/Qwen3-0.6B-4bit/config.json"), "the link reaches the model")
+        expect(spec.arguments.contains("--no-hf-cache") && spec.arguments.contains(home.path), spec.arguments.joined(separator: " "))
+        func json(_ f: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent(f))) }
+        expectEqual(try json("settings.json")["server"]?["cors_origins"], .array([.string("http://127.0.0.1:8099")]))
+        expectEqual(try json("settings.json")["sampling"]?["max_context_window_policy"], .number(65536))
+        expectEqual(try json("model_settings.json")["models"]?["Qwen3-0.6B-4bit"]?["is_pinned"], .bool(true))
+        expectEqual(OMLXAdapter.cacheGB(freeBytes: 900_000_000_000), 20); expectEqual(OMLXAdapter.cacheGB(freeBytes: 50_000_000_000), 5)
+    }),
+    ("engines: MLX Vision runs models that see, with a private key added to every request", {
+        let dir = tempDir(), sees = dir + "/sees", reads = dir + "/reads", state = URL(fileURLWithPath: dir + "/state")
+        for (f, config) in [(sees, #"{"model_type":"gemma4","vision_config":{"depth":2}}"#), (reads, #"{"model_type":"qwen3","vision_config":null}"#)] {
+            try FileManager.default.createDirectory(atPath: f, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: f + "/config.json", contents: Data(config.utf8)); FileManager.default.createFile(atPath: f + "/model.safetensors", contents: Data("x".utf8))
+        }
+        func model(_ path: String) -> ModelRecord { ModelRecord(id: path, name: "m", path: path, sizeBytes: 1, format: .safetensors, quant: "", source: "", sourceKind: .local, engines: ["mlx", "mlx-vlm"], notes: "", kind: .text) }
+        let a = MLXVLMAdapter(stateDirectory: state)
+        expect(a.compatibility(with: model(sees)).isCompatible && !a.compatibility(with: model(reads)).isCompatible, "only models that take images or sound")
+        expectEqual(EngineChoice.preferred(for: model(sees), saved: nil, benchmarks: []), "mlx-vlm")
+        let spec = try a.launchSpec(for: model(sees), port: 1, options: LaunchOptions())
+        guard let key = a.requestKey else { expect(false, "key"); return }
+        expectEqual(spec.environment["MLX_VLM_SERVER_API_KEY"], key); expect(key.count >= 32 && !spec.arguments.contains(key), "not among the arguments")
+        expectEqual(MLXVLMAdapter(stateDirectory: state).requestKey, key)   // the same for the next helper
+        expectEqual(try FileManager.default.attributesOfItem(atPath: state.path + "/engine-key")[.posixPermissions] as? Int, 0o600)
+        expectEqual(try MLXVLMAdapter.readiness(["preload_in_progress": true, "preload_failures": [:]]), false)
+        expectEqual(try MLXVLMAdapter.readiness(["preload_in_progress": false, "preload_failures": [:], "loaded_model": "/m"]), true)
+        do { _ = try MLXVLMAdapter.readiness(["preload_failures": ["text_generation": ["error": "unsupported"]]]); expect(false, "a failed load is an error") }
+        catch { expectEqual(error.localizedDescription, "unsupported") }
+        // Requests to that port carry the key; a header the caller set stays.
+        let seen = LockedBox<[String?]>([])
+        let server = HTTPServer(port: 0) { r in seen.update { $0.append(r.headers["authorization"]) }; return .json(["ok": true] as JSONValue) }
+        let port = Int(try server.start()); defer { server.stop(); EngineKeys.set(nil, port: port) }
+        let url = URL(string: "http://127.0.0.1:\(port)/")!
+        _ = try await HTTPClient.request(url); EngineKeys.set(key, port: port); _ = try await HTTPClient.request(url)
+        _ = try await HTTPClient.request(url, headers: ["Authorization": "mine"])
+        for try await _ in HTTPClient.streamLines(url, json: [:], timeout: 5) {}
+        expectEqual(seen.get(), [nil, "Bearer " + key, "mine", "Bearer " + key])
+    }),
     ("engines: web pages are kept out, and embeddings run beside the chat model", {
         expectEqual(LlamaCppAdapter().browserGuard(port: 8091), ["--cors-origins", "localhost"])
         expectEqual(MLXAdapter().browserGuard(port: 8092), ["--allowed-origins", "http://127.0.0.1:8092"])

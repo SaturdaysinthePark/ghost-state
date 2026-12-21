@@ -330,7 +330,9 @@ func makeLinkChecks() -> [Check] { [
         var muse = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", pipelineTag: "image-text-to-text"); muse.tags = ["executorch", "muse-inference"]
         let nothing = HubModel(id: "o/Diffusion", pipelineTag: "text-to-image")
         expectEqual(runs(gguf), ["llamacpp", "splash", "magnitude"])
-        expectEqual(runs(mlx), ["mlx", "splash"])
+        expectEqual(runs(mlx), ["mlx", "omlx", "splash"])
+        var sees = mlx; sees.tags = ["image-text-to-text"]
+        expect(runs(sees).contains("mlx-vlm"), "models with vision")
         expectEqual(runs(voice), ["mlx-audio"])
         expectEqual(runs(muse), ["muse"])
         expectEqual(runs(nothing), [])

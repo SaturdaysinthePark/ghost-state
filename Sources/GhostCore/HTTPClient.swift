@@ -13,6 +13,7 @@ public enum HTTPClient {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        EngineKeys.authorize(&req)
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
@@ -33,6 +34,7 @@ public enum HTTPClient {
         req.httpMethod = "POST"
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         req.httpBody = body
+        EngineKeys.authorize(&req)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
@@ -53,6 +55,7 @@ public enum HTTPClient {
                 req.httpMethod = "POST"
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                EngineKeys.authorize(&req)
                 req.httpBody = try? JSONEncoder().encode(body)
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = timeout
