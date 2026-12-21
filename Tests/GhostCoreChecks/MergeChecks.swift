@@ -154,7 +154,9 @@ func makeMergeChecks() -> [Check] { [
         expectEqual(done.progress, 1)
         let after = try await h.client.models()
         let copy = after.first { $0.name == "Q-Q4_K_M-merged" }
-        expect(copy?.engines.contains("splash") == true, "\(copy?.engines ?? [])")
+        // Whether or not Splash is installed where this runs (GitHub's Macs don't have it).
+        let runs = (copy?.engines ?? []) + (copy?.enginesNotInstalled ?? [])
+        expect(runs.contains("splash"), "\(runs)")
         // The copy goes to Ghost State's own folder, not next to the original.
         expect(copy?.path.hasPrefix(h.modelsDir) == false, copy?.path ?? "nil")
         expectEqual(copy.map { ($0.path as NSString).lastPathComponent }, "Q-Q4_K_M-merged.gguf")
