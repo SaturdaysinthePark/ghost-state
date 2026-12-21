@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), WhisperCppAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OMLXAdapter(), RapidMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), WhisperCppAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 

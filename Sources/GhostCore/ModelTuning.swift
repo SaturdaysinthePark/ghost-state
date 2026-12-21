@@ -22,7 +22,7 @@ public struct ModelTuning: Codable, Sendable, Hashable {
     public var isEmpty: Bool { self == ModelTuning() || self == ModelTuning(keepLoaded: false) }
 
     /// Engines that take a number of requests to answer together.
-    public static let parallelEngines: Set<String> = ["llamacpp", "omlx", "mlx-vlm"]
+    public static let parallelEngines: Set<String> = ["llamacpp", "omlx", "rapidmlx", "mlx-vlm"]
 
     /// Why a value can't be used; nil when all can.
     public var problem: String? {

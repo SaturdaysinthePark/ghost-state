@@ -702,6 +702,25 @@ func makeRouterChecks() -> [Check] { [
         expectEqual(try json("model_settings.json")["models"]?["Qwen3-0.6B-4bit"]?["is_pinned"], .bool(true))
         expectEqual(OMLXAdapter.cacheGB(freeBytes: 900_000_000_000), 20); expectEqual(OMLXAdapter.cacheGB(freeBytes: 50_000_000_000), 5)
     }),
+    ("engines: Rapid-MLX gets a key, sends no usage reports, fetches nothing, and is never picked by itself", {
+        let folder = tempDir()
+        for (f, t) in [("config.json", #"{"model_type":"qwen4_moe"}"#), ("model.safetensors", "{}")] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data(t.utf8)) }
+        let a = RapidMLXAdapter(stateDirectory: URL(fileURLWithPath: tempDir()), executable: "/usr/bin/true", memoryBytes: 36 << 30)
+        var m = ModelRecord(id: "m", name: "o/Qwen4", path: folder, sizeBytes: 32_000_000_000, format: .safetensors, quant: "4-bit", source: "", sourceKind: .huggingface, engines: ["rapidmlx", "mlx"], notes: "", kind: .text)
+        expect(a.compatibility(with: m).isCompatible, "runs MLX folders")
+        let spec = try a.launchSpec(for: m, port: 8104, options: LaunchOptions(contextTokens: 32768))
+        expectEqual(spec.environment["RAPID_MLX_TELEMETRY"], "0"); expectEqual(spec.environment["RAPID_MLX_API_KEY"], a.requestKey)
+        expect(a.requestKey?.isEmpty == false && !spec.arguments.contains(a.requestKey ?? ""), "the key is in the arguments, where any program can read it")
+        for flag in ["--disable-model-downloads", "--disable-disk-caches", "--ssd-offload"] { expect(spec.arguments.contains(flag), flag) }
+        // With room for all of it, or for any other model, nothing is left on the SSD.
+        expect(!RapidMLXAdapter.tableOnDisk(m, memoryBytes: 128 << 30), "a big Mac")
+        try Data(#"{"model_type":"qwen3_5"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/config.json"))
+        expect(!RapidMLXAdapter.tableOnDisk(m, memoryBytes: 36 << 30), "another model")
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: []), "mlx")
+        m.engines = ["rapidmlx", "splash"]
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: []), "splash")
+        expectEqual(EngineChoice.preferred(for: m, saved: ["m": "rapidmlx"], benchmarks: []), "rapidmlx")
+    }),
     ("engines: MLX Vision runs models that see, with a private key added to every request", {
         let dir = tempDir(), sees = dir + "/sees", reads = dir + "/reads", state = URL(fileURLWithPath: dir + "/state")
         for (f, config) in [(sees, #"{"model_type":"gemma4","vision_config":{"depth":2}}"#), (reads, #"{"model_type":"qwen3","vision_config":null}"#)] {

@@ -25,6 +25,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - M4A recordings (iPhone, Voice Memos) work: macOS converts them.
 - `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
 
+**Engines**
+- Rapid-MLX runs MLX models, when you choose it. Its usage reports are always off, and Qwen 4's big table stays on the SSD on Macs without room for it.
+
 **Discover**
 - Image models are marked "Makes pictures" and shown with the engines that really run them. One that comes in
   separate files brings the others it needs; one nothing here runs says so, and lists versions that do run.
