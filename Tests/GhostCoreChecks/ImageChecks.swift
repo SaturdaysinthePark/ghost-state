@@ -66,7 +66,7 @@ private func echoed(_ entry: JSONValue?) -> JSONValue? {
 
 /// A stand-in for the mflux package: a "model" that takes four steps and draws its own arguments.
 private let fakeMFlux = [
-    "mlx/__init__.py": "", "mlx/core.py": "def eval(*a): pass\ndef clear_cache(): pass\n",
+    "mlx/__init__.py": "", "mlx/core.py": "def eval(*a): pass\ndef clear_cache(): pass\ndef set_cache_limit(n): pass\n", "mlx/utils.py": "def tree_flatten(x): return []\n",
     "mflux/__init__.py": "", "mflux/models/__init__.py": "", "mflux/models/common/__init__.py": "",
     "mflux/models/common/config.py": "class ModelConfig:\n    ideogram4_6_dev = staticmethod(lambda: 'dev')\n",
     "mflux/models/ideogram4_6/__init__.py": #"""

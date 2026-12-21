@@ -44,7 +44,10 @@ class Studio:
     """The loaded model. Everything here runs on the main thread, where MLX put the weights."""
 
     def __init__(self, path, family):
+        import mlx.core as mx
         from mflux.models.common.config import ModelConfig
+        # MLX keeps freed memory for reuse, without a limit unless given one: drawing one picture took 30 GB.
+        mx.set_cache_limit(1 << 30)
         module, words, changes, config, creator = FAMILIES[family]
         self.words = load((module, words))
         self.changes = changes and load(changes)
@@ -55,10 +58,52 @@ class Studio:
         self.model = self.words(model_path=path, model_config=getattr(ModelConfig, config)())
         self.model.callbacks.register(self)
         self.job = None
+        self.path = path
+        self.last = None
+        self.let_encoder_go()
+
+    def let_encoder_go(self):
+        """Gives back the text encoder's memory (over half of some models). It only reads the prompt, before the
+        drawing starts. Its weights are pointed at their files again, and MLX reads them in when next used."""
+        import glob
+        import mlx.core as mx
+        from mlx.utils import tree_flatten
+        encoder = getattr(self.model, "text_encoder", None)
+        files = glob.glob(os.path.join(self.path, "text_encoder", "*.safetensors"))
+        if encoder is None or not files:
+            return
+        try:
+            held = {k: (v.shape, v.dtype) for k, v in tree_flatten(encoder.parameters())}
+            fresh = {}
+            for f in files:
+                fresh.update(mx.load(f))
+            # Only an exact match: anything else (other names, another precision) is kept as it is.
+            if held == {k: (v.shape, v.dtype) for k, v in fresh.items()}:
+                encoder.load_weights(list(fresh.items()))
+        except Exception as e:
+            print("the text encoder stays in memory:", e, file=sys.stderr, flush=True)
+        mx.clear_cache()
+
+    def call_before_loop(self, seed, prompt, latents, config, **_):
+        import mlx.core as mx
+        mx.eval(latents)
+        self.last = latents
+        self.let_encoder_go()
+
+    @staticmethod
+    def positions(config):
+        """Where each step starts and the last ends, on whatever scale the model counts noise."""
+        n = config.num_inference_steps
+        if "ideogram-4.6" in str(config.model_config.model_name).lower():
+            from mflux.models.ideogram4_6.model.ideogram4_6_scheduler import Ideogram46Scheduler
+            starts, ends = Ideogram46Scheduler.make_timesteps(n, config.height, config.width)
+            return [float(starts[n - 1])] + [float(ends[n - 1 - i]) for i in range(n)]
+        return [float(s) for s in config.scheduler.sigmas][: n + 1]
 
     def call_in_loop(self, t, seed, prompt, latents, config, time_steps, **_):
         import mlx.core as mx
         mx.eval(latents)
+        before, self.last = self.last, latents
         job = self.job
         if job["cancel"]:
             raise Cancelled()
@@ -66,7 +111,10 @@ class Studio:
             job["progress"].update(stage="sampling", completed=t + 1, total=config.num_inference_steps, unit="steps")
         if job["body"].get("preview") and t + 1 < config.num_inference_steps:
             try:
-                view = self.early_view(latents, config)
+                # Where the drawing is heading: this step carried on in a straight line to the end. The
+                # drawing itself is mostly noise until the last few steps.
+                at = self.positions(config)
+                view = self.early_view(latents + (latents - before) * ((at[-1] - at[t + 1]) / (at[t + 1] - at[t])), config)
                 with lock:
                     job["preview"] = {"pass": job["progress"]["pass"], "step": t + 1, "b64_json": view}
             except Exception as e:
@@ -124,7 +172,7 @@ class Studio:
                     raise Cancelled()
             return images
         finally:
-            self.job = None
+            self.job = self.last = None
             shutil.rmtree(folder, ignore_errors=True)
             cache = getattr(self.model, "prompt_cache", None)
             if cache is not None and len(cache) > 8:
