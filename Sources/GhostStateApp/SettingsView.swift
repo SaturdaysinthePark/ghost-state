@@ -127,6 +127,7 @@ struct SettingsView: View {
                 Text("The menu bar icon is always there. Closing the window keeps models running.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            HuggingFaceSettings()
             Section("Updates") {
                 LabeledContent("This version", value: ghostStateVersion)
                 if let u = app.update, let url = URL(string: u.downloadURL ?? u.pageURL) {

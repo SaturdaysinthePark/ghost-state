@@ -129,6 +129,31 @@ func makeHubChecks() -> [Check] { [
         expect(s.hasPrefix("This model was converted to MLX format from small,"), s)
         expect(!s.contains("git clone") && !s.contains("[small]"), s)
     }),
+    ("hub: signing in checks the token first, keeps it private, and says what a gated model needs", {
+        let server = HTTPServer(port: 0) { r in
+            let good = r.headers["authorization"] == "Bearer hf_good_token_1234"
+            if r.path == "/api/whoami-v2" { return good ? .json(["name": "pat"] as JSONValue) : .error(401, "no") }
+            if r.path == "/api/models/o/open/auth-check" { return good ? .json([:] as JSONValue) : .error(401, "no") }
+            return .error(good ? 403 : 401, "no")
+        }
+        let base = URL(string: "http://127.0.0.1:\(Int(try server.start()))")!; defer { server.stop() }
+        let home = tempDir(), file = HubAccount.file(environment: [:], home: home)
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedOut)
+        for (bad, why) in [("password", HubAccount.SignInError.notAToken), ("hf_wrong_token_999", .refused)] {
+            do { _ = try await HubAccount.signIn(token: bad, environment: [:], home: home, base: base); expect(false, bad) } catch { expectEqual(error as? HubAccount.SignInError, why) }
+        }
+        expect(!Files.isFile(atPath: file.path), "a refused token is not kept")
+        expectEqual(try await HubAccount.signIn(token: " hf_good_token_1234\n", environment: [:], home: home, base: base), "pat")
+        expectEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        let token = Hub.storedToken(environment: [:], home: home)
+        expectEqual(token, "hf_good_token_1234")
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedIn(name: "pat", fixed: false))
+        expectEqual(await HubAccount.access(repo: "o/open", token: token, base: base), .granted)
+        expectEqual(await HubAccount.access(repo: "o/shut", token: token, base: base), .licenceNeeded)
+        expectEqual(await HubAccount.access(repo: "o/shut", token: nil, base: base), .signInNeeded)
+        try HubAccount.signOut(environment: [:], home: home)
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedOut)
+    }),
     ("hub: an original Transformers release says so, and its base name finds its GGUF and MLX versions", {
         var orig = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B", pipelineTag: "image-text-to-text", tags: ["transformers", "safetensors"])
         orig.libraryName = "transformers"

@@ -612,6 +612,7 @@ struct ModelCard: View {
                     Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if model.gated == true { GatedAccessRow(model: model) }
                 let isAudio = ["text-to-speech", "automatic-speech-recognition"].contains(model.pipelineTag ?? "")
                     || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
                 let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio")

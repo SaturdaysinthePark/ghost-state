@@ -206,7 +206,7 @@ public enum HubError: Error, LocalizedError, Equatable {
             default: return "Hugging Face answered HTTP \(s) for \(what)."
             }
         case .needsAccess(let repo):
-            return "\(repo) is gated: accept its license on huggingface.co, then sign in with `hf auth login` (or set HF_TOKEN)."
+            return "\(repo) is gated: accept its terms on its Hugging Face page, and sign in under Settings › Hugging Face (or with `hf auth login`)."
         case .checksumMismatch(let f): return "\(f) did not match its published checksum; the download was discarded. Try again."
         case .incomplete(let f): return "\(f) stopped part way; downloading it again picks up where it left off."
         case .notEnoughSpace(let need, let free):
