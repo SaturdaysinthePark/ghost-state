@@ -542,6 +542,12 @@ struct ModelInspector: View {
                             .help("A small model of the same family drafts tokens that the big one checks: same answers, often much faster.")
                     }
                 }
+                if engineID == "omlx", MTPHead.isIn(model) {
+                    settingRow("Draft") {
+                        Dropdown([(false, "Off"), (true, "Built in")], selection: Binding(get: { app.tuning(model.id).drafting == true }, set: { v in app.setTuning(model.id) { $0.drafting = v ? true : nil } }))
+                            .help("The model guesses a few words ahead with a part of its own, then checks them: same answers, often faster. Leave it off when several requests come at once. Needs the model restarted.")
+                    }
+                }
                 if engineID == "splash" {
                     settingRow("Memory cap") {
                         HStack {

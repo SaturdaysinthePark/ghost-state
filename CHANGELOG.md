@@ -26,6 +26,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
 
 **Engines**
+- Splash starts MLX models that come without their picture settings (text-only versions), which it refused before.
+- oMLX can draft with the part some MLX models carry for it (Models › Draft): the same answers, often faster. A model
+  whose settings leave out how that part is stored still loads.
 - Rapid-MLX runs MLX models, when you choose it. Its usage reports are always off, and Qwen 4's big table stays on the SSD on Macs without room for it.
 
 **Discover**

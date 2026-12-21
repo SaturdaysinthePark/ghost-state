@@ -1245,7 +1245,9 @@ public actor GhostService {
     /// folder (about 1 GB) and starts again with it. Splash only looks in the Hugging Face cache.
     func startFetchingDraft(engineID: String, model: ModelRecord, options asked: LaunchOptions) async throws -> EngineManager.StartOutcome {
         var options = asked
-        if options.parallel == nil { options.parallel = currentConfig().modelTuning?[model.id]?.parallel }
+        let tuning = currentConfig().modelTuning?[model.id]
+        if options.parallel == nil { options.parallel = tuning?.parallel }
+        if options.drafting == nil { options.drafting = tuning?.drafting }
         do {
             return try await engines.start(engineID: engineID, model: model, options: options, stopping: await modelsToStop(for: model, on: engineID, options: options).map(\.id))
         } catch EngineError.exitedDuringStartup(let engine, let code, let log) where engineID == "splash" && options.draftModelPath == nil {

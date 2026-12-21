@@ -22,6 +22,11 @@ import SwiftUI
                 }
                 NSApp.terminate(nil)
             }
+            // GHOSTSTATE_SNAPSHOT_PANEL=name: the model's panel, light and dark.
+            if let name = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PANEL"], let m = app.models.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
+                for light in [true, false] { await render(ModelInspector(model: m, onTrash: {}).environment(app).background(Spectral.surface), size: NSSize(width: 340, height: 1300), to: "\(dir)/panel\(light ? "-light" : "").png", light: light) }
+                NSApp.terminate(nil)
+            }
             if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
             if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
                 for item in only {

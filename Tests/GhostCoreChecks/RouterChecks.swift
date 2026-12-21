@@ -702,6 +702,44 @@ func makeRouterChecks() -> [Check] { [
         expectEqual(try json("model_settings.json")["models"]?["Qwen3-0.6B-4bit"]?["is_pinned"], .bool(true))
         expectEqual(OMLXAdapter.cacheGB(freeBytes: 900_000_000_000), 20); expectEqual(OMLXAdapter.cacheGB(freeBytes: 50_000_000_000), 5)
     }),
+    ("engines: oMLX drafts only when asked and the model can, and is given a settings file it can read", {
+        func safetensors(_ path: String, _ shapes: [String: [Int]]) {
+            let h = (try? JSONEncoder().encode(shapes.mapValues { JSONValue.object(["dtype": "U32", "shape": .array($0.map { .number(Double($0)) }), "data_offsets": [0, 0]]) })) ?? Data()
+            var n = UInt64(h.count).littleEndian
+            FileManager.default.createFile(atPath: path, contents: Data(bytes: &n, count: 8) + h)
+        }
+        func make(_ config: String, _ shapes: [String: [Int]]) -> ModelRecord {
+            let dir = tempDir()
+            FileManager.default.createFile(atPath: dir + "/config.json", contents: Data(config.utf8)); safetensors(dir + "/model.safetensors", shapes)
+            return ModelRecord(id: dir, name: "o/Qwen4", path: dir, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "", sourceKind: .local, engines: ["omlx"], notes: "", kind: .text)
+        }
+        let config = #"{"model_type":"qwen4_moe","text_config":{"mtp_num_hidden_layers":1},"quantization":{"bits":4,"group_size":64,"mode":"affine"}}"#
+        // 2048 numbers wide: 256 words at 4 bits, 512 at 8, with 32 scales.
+        let odd = make(config, ["mtp.gate.weight": [256, 512], "mtp.gate.scales": [256, 32], "mtp.up.weight": [8, 256], "mtp.up.scales": [8, 32], "model.x.weight": [1]])
+        let stripped = make(config, ["model.x.weight": [1]]), fine = make(config, ["mtp.up.weight": [8, 256], "mtp.up.scales": [8, 32]])
+        expect(MTPHead.isIn(odd) && MTPHead.isIn(fine) && !MTPHead.isIn(stripped), "a head promised but left out")
+        let home = URL(fileURLWithPath: tempDir()), a = OMLXAdapter(home: home, candidates: ["/usr/bin/true"])
+        func start(_ m: ModelRecord, _ drafting: Bool?) throws -> (on: JSONValue?, config: JSONValue) {
+            var o = LaunchOptions(); o.drafting = drafting
+            _ = try a.launchSpec(for: m, port: 1, options: o)
+            func json(_ f: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent(f))) }
+            return (try json("model_settings.json")["models"]?["Qwen4"]?["mtp_enabled"], try json("models/Qwen4/config.json"))
+        }
+        expectEqual(try start(odd, nil).on, .bool(false)); expectEqual(try start(stripped, true).on, .bool(false))
+        let r = try start(odd, true)
+        expectEqual(r.on, .bool(true)); expectEqual(r.config["quantization"]?["mtp.gate"]?["bits"], .number(8)); expect(r.config["quantization"]?["mtp.up"] == nil, "one that is right")
+        expect(Files.isFile(atPath: home.path + "/models/Qwen4/model.safetensors"), "the weights are linked")
+        expectEqual(try String(contentsOfFile: odd.path + "/config.json", encoding: .utf8), config)   // the model's own file stays
+        expect(MTPHead.correctedConfig(fine.path) == nil, "nothing to correct")
+        expect(ModelTuning(drafting: false).isEmpty && !ModelTuning(drafting: true).isEmpty, "off is the default")
+        // Splash is told when a model's picture half was left out.
+        let splash = SplashAdapter()
+        let textOnly = try splash.launchSpec(for: odd, port: 1, options: LaunchOptions()).arguments
+        expect(textOnly.contains("--language-only"), "text only")
+        FileManager.default.createFile(atPath: odd.path + "/preprocessor_config.json", contents: Data("{}".utf8))
+        let sees = try splash.launchSpec(for: odd, port: 1, options: LaunchOptions()).arguments
+        expect(!sees.contains("--language-only"), "one that sees")
+    }),
     ("engines: Rapid-MLX gets a key, sends no usage reports, fetches nothing, and is never picked by itself", {
         let folder = tempDir()
         for (f, t) in [("config.json", #"{"model_type":"qwen4_moe"}"#), ("model.safetensors", "{}")] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data(t.utf8)) }

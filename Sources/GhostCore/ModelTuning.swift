@@ -10,16 +10,18 @@ public struct ModelTuning: Codable, Sendable, Hashable {
     public var maxTokens: Int?
     /// How many requests are answered together. Needs a restart of the model.
     public var parallel: Int?
+    /// Draft with the model's own part for it, where it has one (oMLX). Needs a restart of the model.
+    public var drafting: Bool?
     /// Minutes without requests before it is stopped; 0 never. Nil follows the general setting.
     public var idleMinutes: Int?
     /// Never stopped to make room for another model, nor for being idle.
     public var keepLoaded: Bool?
 
-    public init(temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, maxTokens: Int? = nil, parallel: Int? = nil, idleMinutes: Int? = nil, keepLoaded: Bool? = nil) {
-        self.temperature = temperature; self.topP = topP; self.topK = topK; self.maxTokens = maxTokens; self.parallel = parallel; self.idleMinutes = idleMinutes; self.keepLoaded = keepLoaded
+    public init(temperature: Double? = nil, topP: Double? = nil, topK: Int? = nil, maxTokens: Int? = nil, parallel: Int? = nil, idleMinutes: Int? = nil, keepLoaded: Bool? = nil, drafting: Bool? = nil) {
+        self.temperature = temperature; self.topP = topP; self.topK = topK; self.maxTokens = maxTokens; self.parallel = parallel; self.idleMinutes = idleMinutes; self.keepLoaded = keepLoaded; self.drafting = drafting
     }
 
-    public var isEmpty: Bool { self == ModelTuning() || self == ModelTuning(keepLoaded: false) }
+    public var isEmpty: Bool { { var t = self; if t.keepLoaded == false { t.keepLoaded = nil }; if t.drafting == false { t.drafting = nil }; return t == ModelTuning() }() }
 
     /// Engines that take a number of requests to answer together.
     public static let parallelEngines: Set<String> = ["llamacpp", "omlx", "rapidmlx", "mlx-vlm"]

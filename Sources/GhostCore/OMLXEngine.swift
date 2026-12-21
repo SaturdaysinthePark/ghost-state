@@ -55,7 +55,15 @@ public struct OMLXAdapter: EngineAdapter {
         let models = home.appendingPathComponent("models")
         try? fm.removeItem(at: models)   // links only: the models themselves are elsewhere
         try fm.createDirectory(at: models, withIntermediateDirectories: true)
-        try fm.createSymbolicLink(at: models.appendingPathComponent(name), withDestinationURL: URL(fileURLWithPath: model.path))
+        let link = models.appendingPathComponent(name), drafting = options.drafting == true && MTPHead.isIn(model)
+        if drafting, let config = MTPHead.correctedConfig(model.path) {
+            // A folder of links with a settings file of its own: the model's stays as it is.
+            try fm.createDirectory(at: link, withIntermediateDirectories: true)
+            for f in Files.sortedEntries(model.path) where f != "config.json" && !f.hasPrefix(".") {
+                try fm.createSymbolicLink(at: link.appendingPathComponent(f), withDestinationURL: URL(fileURLWithPath: model.path + "/" + f))
+            }
+            try write(config, to: "models/\(name)/config.json")
+        } else { try fm.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: model.path)) }
 
         // By default any website open in a browser may call it: only its own page may.
         var settings: [String: JSONValue] = ["version": "1.0", "server": ["cors_origins": .array([.string("http://127.0.0.1:\(port)")])]]
@@ -64,7 +72,7 @@ public struct OMLXAdapter: EngineAdapter {
         }
         try write(.object(settings), to: "settings.json")
         // Pinned: loaded at start, and kept until Ghost State stops it.
-        try write(["version": 1, "models": .object([name: ["is_pinned": true]])], to: "model_settings.json")
+        try write(["version": 1, "models": .object([name: ["is_pinned": true, "mtp_enabled": .bool(drafting)]])], to: "model_settings.json")
 
         let free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
         let args = ["serve", "--base-path", home.path, "--model-dir", models.path, "--no-hf-cache", "--host", "127.0.0.1", "--port", String(port),

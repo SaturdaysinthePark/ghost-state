@@ -14,10 +14,12 @@ public struct LaunchOptions: Codable, Sendable, Hashable {
     public var vision: Bool?
     /// How many requests are answered together, on engines that take a number (ModelTuning.parallelEngines).
     public var parallel: Int?
+    /// Let the model draft with a part of its own (oMLX, for models that have one: MTPHead).
+    public var drafting: Bool?
 
     enum CodingKeys: String, CodingKey {
         case port, contextTokens, memoryLimitGB = "memoryLimitGb", extraArguments
-        case draftModelID = "draftModelId", draftModelPath, vision, parallel
+        case draftModelID = "draftModelId", draftModelPath, vision, parallel, drafting
     }
 
     public init(port: Int? = nil, contextTokens: Int? = nil, memoryLimitGB: Double? = nil, extraArguments: [String] = [],
@@ -36,6 +38,7 @@ public struct LaunchOptions: Codable, Sendable, Hashable {
         draftModelPath = try c.decodeIfPresent(String.self, forKey: .draftModelPath)
         vision = try c.decodeIfPresent(Bool.self, forKey: .vision)
         parallel = try c.decodeIfPresent(Int.self, forKey: .parallel)
+        drafting = try c.decodeIfPresent(Bool.self, forKey: .drafting)
     }
 }
 
@@ -603,6 +606,10 @@ public struct SplashAdapter: EngineAdapter {
             args += ["--max-memory", mem == mem.rounded() ? "\(Int(mem))G" : String(format: "%.1fG", mem)]
         }
         if options.vision ?? true, let mmproj = model.companions.visionProjector { args += ["--mmproj", mmproj] }
+        // An MLX folder without its picture settings holds the text half of a model that can see: Splash won't start it unless told.
+        if model.format == .safetensors, !["preprocessor_config.json", "processor_config.json"].contains(where: { Files.isFile(atPath: model.path + "/" + $0) }) {
+            args.append("--language-only")
+        }
         // Splash loads the family's DFlash2 draft on its own; a local copy is used only when chosen.
         if let draft = options.draftModelPath { args += ["--draft-model", draft] }
         args += options.extraArguments
