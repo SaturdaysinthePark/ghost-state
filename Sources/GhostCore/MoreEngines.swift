@@ -89,6 +89,8 @@ public struct MLXAdapter: EngineAdapter {
 
     public func servedModelName(for model: ModelRecord) -> String { model.path }
 
+    public func browserGuard(port: Int) -> [String] { ["--allowed-origins", "http://127.0.0.1:\(port)"] }
+
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
         let args = ["--model", model.path, "--host", "127.0.0.1", "--port", String(port)] + options.extraArguments
         return LaunchSpec(executable: detect().executablePath ?? "mlx_lm.server", arguments: args)
@@ -595,6 +597,8 @@ public struct MLXAudioAdapter: EngineAdapter {
         }
         return link
     }
+
+    public func browserGuard(port: Int) -> [String] { ["--allowed-origins", "http://127.0.0.1:\(port)"] }
 
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
         let logs = NSTemporaryDirectory() + "ghoststate-mlx-audio-logs"

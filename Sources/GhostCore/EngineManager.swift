@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -326,7 +326,8 @@ public actor EngineManager {
         }
         if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
 
-        let spec = try a.launchSpec(for: model, port: port, options: options)
+        var spec = try a.launchSpec(for: model, port: port, options: options)
+        spec.arguments += await guardArguments(a.browserGuard(port: port), for: spec)
         let key = Self.key(engineID)
         let proc = try await supervisor.launch(key: key, spec: spec)
         var run = EngineRun(engineID: engineID, modelID: model.id, modelName: model.name, modelPath: model.path,
@@ -348,6 +349,18 @@ public actor EngineManager {
         save()
         return StartOutcome(run: run, stopped: stopped, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
     }
+
+    /// The engine's browser guard, when this version of it has the flag and the person hasn't set it.
+    /// Its help is read once per copy of the program: MLX's takes about a second.
+    private func guardArguments(_ guardArgs: [String], for spec: LaunchSpec) async -> [String] {
+        guard let flag = guardArgs.first, !spec.arguments.contains(where: { $0 == flag || $0.hasPrefix(flag + "=") }) else { return [] }
+        let copy = spec.executable + "|\(Files.modificationTime(atPath: Files.realPath(spec.executable)))"
+        if engineHelp[copy] == nil {
+            engineHelp[copy] = (try? await Exec.run(spec.executable, ["--help"], timeout: 15))?.output
+        }
+        return engineHelp[copy]?.contains(flag) == true ? guardArgs : []
+    }
+    private var engineHelp: [String: String] = [:]
 
     /// Server engines: use the running server or start one, then load the model into it.
     private func startService(_ svc: any ServiceEngineAdapter, model: ModelRecord, port: Int, options: LaunchOptions) async throws -> EngineRun {

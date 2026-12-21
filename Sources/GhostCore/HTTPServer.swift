@@ -59,12 +59,17 @@ public final class HTTPServer: @unchecked Sendable {
     /// Largest request body accepted; the model router allows long conversations.
     public let bodyLimit: Int
     private let handler: Handler
+    /// Looks at a request's headers before its body is read, and may refuse it there.
+    private let admit: (@Sendable (HTTPRequest) async -> HTTPResponse?)?
+    /// How long a client may take to send its headers.
+    static let headerTimeout: Double = 15
     private let queue = DispatchQueue(label: "ghoststate.http")
     private var listener: NWListener?
     private let lock = NSLock()
 
-    public init(host: String = "127.0.0.1", port: UInt16, bodyLimit: Int = HTTPServer.maxBodyBytes, handler: @escaping Handler) {
-        self.host = host; self.requestedPort = port; self.handler = handler; self.bodyLimit = bodyLimit
+    public init(host: String = "127.0.0.1", port: UInt16, bodyLimit: Int = HTTPServer.maxBodyBytes,
+                admit: (@Sendable (HTTPRequest) async -> HTTPResponse?)? = nil, handler: @escaping Handler) {
+        self.host = host; self.requestedPort = port; self.handler = handler; self.bodyLimit = bodyLimit; self.admit = admit
     }
 
     /// Starts listening and returns the bound port (useful when `port` is 0).
@@ -109,10 +114,12 @@ public final class HTTPServer: @unchecked Sendable {
 
     private func accept(_ conn: NWConnection) {
         conn.start(queue: queue)
-        receive(conn, buffer: Data())
+        let gotHeaders = LockedBox(false)
+        queue.asyncAfter(deadline: .now() + HTTPServer.headerTimeout) { if !gotHeaders.get() { conn.cancel() } }
+        receive(conn, buffer: Data(), gotHeaders: gotHeaders)
     }
 
-    private func receive(_ conn: NWConnection, buffer: Data) {
+    private func receive(_ conn: NWConnection, buffer: Data, gotHeaders: LockedBox<Bool>) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { conn.cancel(); return }
             var buf = buffer
@@ -122,10 +129,25 @@ public final class HTTPServer: @unchecked Sendable {
             case .needMore:
                 if isComplete { conn.cancel(); return }
                 if buf.count > HTTPServer.maxHeaderBytes + self.bodyLimit { self.reject(conn, 413); return }
-                self.receive(conn, buffer: buf)
+                // Headers are in and the body is still coming: refuse a stranger now, not after 64 MB.
+                if !gotHeaders.get(), case .complete(var head) = HTTPServer.parse(buf, bodyLimit: self.bodyLimit, headersOnly: true) {
+                    gotHeaders.set(true)
+                    if let admit = self.admit {
+                        head.fromLoopback = HTTPServer.isLoopback(conn.endpoint)
+                        let request = head, received = buf
+                        Task {
+                            if let refusal = await admit(request) { self.send(refusal, on: conn) }
+                            else { self.receive(conn, buffer: received, gotHeaders: gotHeaders) }
+                        }
+                        return
+                    }
+                }
+                self.receive(conn, buffer: buf, gotHeaders: gotHeaders)
             case .invalid(let status):
+                gotHeaders.set(true)
                 self.reject(conn, status)
             case .complete(var request):
+                gotHeaders.set(true)
                 request.fromLoopback = HTTPServer.isLoopback(conn.endpoint)
                 let handler = self.handler
                 Task {
@@ -185,7 +207,8 @@ public final class HTTPServer: @unchecked Sendable {
 
     enum ParseResult { case needMore, invalid(Int), complete(HTTPRequest) }
 
-    static func parse(_ buf: Data, bodyLimit: Int = maxBodyBytes) -> ParseResult {
+    /// `headersOnly`: complete as soon as the headers are, with an empty body.
+    static func parse(_ buf: Data, bodyLimit: Int = maxBodyBytes, headersOnly: Bool = false) -> ParseResult {
         guard let headerEnd = buf.range(of: Data("\r\n\r\n".utf8)) else {
             return buf.count > maxHeaderBytes ? .invalid(431) : .needMore
         }
@@ -203,8 +226,8 @@ public final class HTTPServer: @unchecked Sendable {
         guard length >= 0 else { return .invalid(400) }
         guard length <= bodyLimit else { return .invalid(413) }
         let bodyStart = headerEnd.upperBound
-        guard buf.count - bodyStart >= length else { return .needMore }
-        let body = buf.subdata(in: bodyStart..<(bodyStart + length))
+        guard headersOnly || buf.count - bodyStart >= length else { return .needMore }
+        let body = headersOnly ? Data() : buf.subdata(in: bodyStart..<(bodyStart + length))
 
         let target = String(requestLine[1])
         let comps = URLComponents(string: target)

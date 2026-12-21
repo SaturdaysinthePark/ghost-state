@@ -174,8 +174,9 @@ case "status":
     do { s = try await c.state() } catch { die(error.localizedDescription) }
     if json { printJSON(s); break }
     print(memoryLine(s.system)); print("")
+    let nameWidth = s.engines.map(\.name.count).max() ?? 10
     for e in s.engines {
-        var line = "\(e.name.rightPad(10)) \(e.installed ? e.status.rawValue : "not installed")"
+        var line = "\(e.name.rightPad(nameWidth)) \(e.installed ? e.status.rawValue : "not installed")"
         if let r = e.run { line += " · \(r.modelName) · port \(r.port)" }
         if let f = e.footprintBytes { line += " · \(ByteFormat.memory(f)) in use" }
         if e.status == .external { line += " · started outside Ghost State" }

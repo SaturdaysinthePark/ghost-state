@@ -30,7 +30,8 @@ await service.startBackgroundWork()
 
 let configuredPort = await service.configuredPort()
 let port = Int(arg("--port") ?? "") ?? configuredPort
-let server = HTTPServer(port: UInt16(port)) { req in await service.handle(req) }
+guard let listenPort = UInt16(exactly: port), port > 0 || arg("--port") != nil else { fail("\(port) is not a port (1 to 65535)") }
+let server = HTTPServer(port: listenPort) { req in await service.handle(req) }
 let bound: UInt16
 do { bound = try server.start() } catch {
     fail(Ports.isOpen(port) ? "port \(port) is used by \(PortOwner.describe(port))" : "cannot listen on port \(port): \(error.localizedDescription)")
@@ -53,7 +54,14 @@ let selfModified = Files.modificationTime(atPath: selfPath)
 @Sendable func listenRouter(port: Int, share: Bool) async -> String? {
     routerServer.get()?.stop()
     routerServer.set(nil)
-    let server = HTTPServer(host: share ? "0.0.0.0" : "127.0.0.1", port: UInt16(port), bodyLimit: 64 << 20) { req in await router.handle(req) }
+    guard let listenPort = UInt16(exactly: port) else {
+        let why = "\(port) is not a port (1 to 65535)"
+        await service.setRouterListening(port: nil, error: why)
+        writeHelperInfo(routerPort: nil)
+        return why
+    }
+    let server = HTTPServer(host: share ? "0.0.0.0" : "127.0.0.1", port: listenPort, bodyLimit: 64 << 20,
+                            admit: { await router.refusal($0) }) { req in await router.handle(req) }
     do {
         let b = Int(try server.start())
         routerServer.set(server)

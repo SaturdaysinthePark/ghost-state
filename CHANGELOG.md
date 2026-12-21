@@ -6,6 +6,12 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 Getting ready for the first release, after a full review of the app.
 
+**Security**
+- Websites open in a browser can no longer call a running llama.cpp or MLX engine; by default both accept
+  requests from any site.
+- The router refuses form and plain-text posts from sandboxed web pages, and checks the network key before
+  reading a request's body.
+
 **Discover**
 - Download choices are grouped by folder, so a quantization kept in two folders is two choices and
   its size is no longer added together. Files that are not quantizations (multi-token prediction
@@ -37,6 +43,8 @@ Getting ready for the first release, after a full review of the app.
   to any engine.
 
 **Tools and the router**
+- Embeddings: `/v1/embeddings` starts a GGUF embedding model beside the chat model, so tools that search
+  documents don't make it reload.
 - A reasoning effort a model's template refuses is moved to the nearest one it accepts, and an engine's
   refusal reaches the tool with its reason.
 - Connect: Codex shows as connected, "Check it works" judges only new requests and says why one failed,

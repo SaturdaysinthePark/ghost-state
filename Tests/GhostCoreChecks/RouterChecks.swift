@@ -656,6 +656,44 @@ func makeRouterChecks() -> [Check] { [
         ], since: t.addingTimeInterval(-60), until: t.addingTimeInterval(60), count: 4, models: nil, tools: nil)
         expectEqual(report.averageTokensPerSecond.map { ($0 * 10).rounded() / 10 }, 100)
     }),
+    ("server: a stranger is refused on the headers, before the body is read", {
+        let handled = LockedBox(0)
+        let server = HTTPServer(port: 0, admit: { $0.headers["x-key"] == "ok" ? nil : .error(401, "no") }) { r in handled.update { $0 += 1 }; return .json(["bytes": .number(Double(r.body.count))] as JSONValue) }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        // Announces 1 MB and sends none of it: only an answer on the headers can come back.
+        func ask(_ key: String, body: Data?) throws -> String {
+            let fd = socket(AF_INET, SOCK_STREAM, 0); defer { close(fd) }
+            var addr = sockaddr_in(); addr.sin_family = sa_family_t(AF_INET); addr.sin_port = in_port_t(UInt16(port).bigEndian); addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            var wait = timeval(tv_sec: 5, tv_usec: 0); setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+            let head = Array("POST / HTTP/1.1\r\nHost: x\r\nX-Key: \(key)\r\nContent-Length: \(body?.count ?? 1_000_000)\r\n\r\n".utf8)
+            _ = send(fd, head, head.count, 0)
+            if let body { usleep(100_000); let b = Array(body); _ = send(fd, b, b.count, 0) }
+            var buf = [UInt8](repeating: 0, count: 2048); let n = recv(fd, &buf, buf.count, 0)
+            return String(decoding: buf.prefix(max(0, n)), as: UTF8.self)
+        }
+        let refused = try ask("bad", body: nil)
+        expect(refused.hasPrefix("HTTP/1.1 401"), "refused without its body")
+        expectEqual(handled.get(), 0)
+        let admitted = try ask("ok", body: Data(repeating: 65, count: 5000))
+        expect(admitted.contains("5000"), "admitted, and the whole body arrives")
+    }),
+    ("engines: web pages are kept out, and embeddings run beside the chat model", {
+        expectEqual(LlamaCppAdapter().browserGuard(port: 8091), ["--cors-origins", "localhost"])
+        expectEqual(MLXAdapter().browserGuard(port: 8092), ["--allowed-origins", "http://127.0.0.1:8092"])
+        let e = LlamaCppEmbeddingsAdapter()
+        let m = ModelRecord(id: "e", name: "Qwen3-Embedding-0.6B-Q8_0", path: "/m/e.gguf", sizeBytes: 1, format: .gguf, quant: "Q8_0", source: "",
+                            sourceKind: .local, engines: [], notes: "", kind: .embedding, contextLength: 32768)
+        expect(e.compatibility(with: m).isCompatible && !LlamaCppAdapter().compatibility(with: m).isCompatible, "its own engine")
+        expect(e.runsAlongside, "beside the chat model")
+        let args = try e.launchSpec(for: m, port: 1, options: LaunchOptions(contextTokens: 32768)).arguments
+        expect(args.contains("--embeddings") && args.contains("8192") && !args.contains("32768"), args.joined(separator: " "))
+        try await RouterHarness.with { r in
+            let none = try await r.post("/v1/embeddings", ["model": "text-embedding-3-small", "input": "hi"], headers: ["Content-Type": "application/json"])
+            expectEqual(none.status, 503); expectEqual(await r.h.service.engines.currentRuns().count, 0)
+        }
+    }),
     ("router: browsers, other hosts and non-JSON posts are refused", {
         try await RouterHarness.with { r in
             let body: JSONValue = ["model": "Tiny-Q4_K_M", "messages": []]
@@ -669,6 +707,11 @@ func makeRouterChecks() -> [Check] { [
             plain.httpBody = Data(#"{"model":"Tiny-Q4_K_M","messages":[]}"#.utf8)
             let (_, resp) = try await URLSession(configuration: .ephemeral).data(for: plain)
             expectEqual((resp as? HTTPURLResponse)?.statusCode, 415)
+            // Plain text that only mentions JSON, and a form from a sandboxed frame (Origin: null): sent without asking too.
+            plain.setValue("text/plain; x=application/json", forHTTPHeaderField: "Content-Type")
+            expectEqual((try await URLSession(configuration: .ephemeral).data(for: plain).1 as? HTTPURLResponse)?.statusCode, 415)
+            let form = HTTPRequest(method: "POST", path: "/v1/audio/transcriptions", headers: ["host": "127.0.0.1", "origin": "null", "content-type": "multipart/form-data; boundary=x"])
+            expectEqual(await ModelRouter(service: r.h.service).handle(form).status, 403)
             expectEqual(await r.h.service.engines.currentRuns().count, 0)   // nothing was started
         }
     }),

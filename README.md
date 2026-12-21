@@ -148,6 +148,7 @@ every tool one address.
 | [ComfyUI](https://www.comfy.org) | Image models | Starts ComfyUI with your model folders and opens it |
 | [PrismML llama.cpp](https://github.com/PrismML-Eng/llama.cpp) | Bonsai and Ternary Bonsai GGUF models (PTQ1_0, PQ2_0) that stock llama.cpp can't read | Starts its `llama-server` like llama.cpp; installed from PrismML's GitHub release |
 | [Muse Inference](https://github.com/meta-models/muse-inference) | Meta's Muse models as ExecuTorch exports (`.pte`) | Starts `muse-inference`, with the export's own draft model when it has one |
+| llama.cpp Embeddings | Embedding models in GGUF format (Qwen3-Embedding, nomic-embed…), beside the chat model, for tools that search documents or code | Same as llama.cpp |
 | [MLX Audio](https://github.com/Blaizzy/mlx-audio) | Speech models in MLX format: read aloud (Kokoro, Qwen3-TTS…) and transcription (Whisper, Parakeet…) | Starts `mlx_audio.server` once for every audio model, reached at `/v1/audio` beside the language model |
 | [Magnitude](https://github.com/magnitudedev/magnitude) | GGUF models larger than free memory, read from the SSD as it runs | Uses your running Magnitude or starts its server; installed with its own script, which Ghost State shows you but never runs |
 | Apple on-device | The model built into macOS 26+ (Apple Intelligence on) | Nothing to download; answers through the same router address |

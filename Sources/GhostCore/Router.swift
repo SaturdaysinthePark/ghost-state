@@ -17,7 +17,8 @@ public actor ModelRouter {
 
     // MARK: entry
 
-    public func handle(_ req: HTTPRequest) async -> HTTPResponse {
+    /// Why a request may not come in, judged by its headers alone; nil when it may.
+    public func refusal(_ req: HTTPRequest) async -> HTTPResponse? {
         // Local tools only: the Host must be loopback (blocks DNS rebinding), and browsers are
         // refused (they send Origin), so a web page cannot drive your models.
         // From another device (only when sharing on the network is turned on): the key is required.
@@ -38,6 +39,22 @@ public actor ModelRouter {
         if let origin = req.headers["origin"], !origin.isEmpty, origin != "null" {
             return openAIError(403, "Browser requests are not accepted")
         }
+        // Some desktop tools send Origin: null, and so does a web page in a sandboxed frame. For JSON the
+        // browser asks first and gets no permission here; it sends a form or plain text without asking.
+        if req.headers["origin"] == "null", req.method == "POST", !Self.isJSON(req) {
+            return openAIError(403, "Browser requests are not accepted")
+        }
+        return nil
+    }
+
+    /// By the type itself: "text/plain; x=application/json" is plain text, which a web page may send freely.
+    static func isJSON(_ req: HTTPRequest) -> Bool {
+        let type = (req.headers["content-type"] ?? "").split(separator: ";").first.map(String.init) ?? ""
+        return type.trimmingCharacters(in: .whitespaces).lowercased() == "application/json"
+    }
+
+    public func handle(_ req: HTTPRequest) async -> HTTPResponse {
+        if let refusal = await refusal(req) { return refusal }
         let tool = RequestRecord.tool(userAgent: req.headers["user-agent"], client: req.headers["x-ghoststate-client"])
         let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
         let contentType = req.headers["content-type"] ?? ""
@@ -46,7 +63,7 @@ public actor ModelRouter {
             guard contentType.contains("multipart/form-data") else { return openAIError(415, "Send the audio as multipart/form-data") }
             return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool)
         }
-        if req.method == "POST", !contentType.contains("application/json") {
+        if req.method == "POST", !Self.isJSON(req) {
             return openAIError(415, "Send JSON with Content-Type: application/json")
         }
         switch (req.method, path) {
@@ -153,11 +170,15 @@ public actor ModelRouter {
         }
         let requested = json["model"]?.stringValue ?? ""
         let target: (model: ModelRecord, run: EngineRun)
-        do { target = try await self.target(for: requested, tool: tool) } catch { return openAIError(503, error.localizedDescription) }
+        let embeddings = path == "/embeddings"
+        do { target = try await self.target(for: requested, tool: tool, kinds: embeddings ? [.embedding] : [.text]) }
+        catch EngineError.unknownModel where embeddings {
+            return openAIError(503, "Ghost State has no embedding model. Download a GGUF one in Discover, such as Qwen/Qwen3-Embedding-0.6B-GGUF.")
+        } catch { return openAIError(503, error.localizedDescription) }
         json["model"] = .string(target.run.servedModelName)
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true
-        let meter = path == "/embeddings" ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")
+        let meter = embeddings ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")
         // A reasoning effort the model's template refuses: the nearest it accepts, learnt once and reused.
         let key = target.run.engineID + "|" + target.run.servedModelName
         var body = JSONValue.object(json)

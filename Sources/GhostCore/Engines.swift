@@ -140,6 +140,9 @@ public protocol EngineAdapter: Sendable {
     /// The model name clients pass in API requests.
     func servedModelName(for model: ModelRecord) -> String
     func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec
+    /// Arguments that keep web pages out (flag first), for an engine that by default lets any site open
+    /// in a browser call it. Passed only to a version that knows the flag.
+    func browserGuard(port: Int) -> [String]
     /// Path that returns 200 once the model is loaded and the server can answer requests.
     var healthPath: String { get }
     var install: InstallRecipe? { get }
@@ -170,6 +173,7 @@ public extension EngineAdapter {
     var install: InstallRecipe? { nil }
     var api: EngineAPI { .openAI }
     var apiPath: String { "/v1" }
+    func browserGuard(port: Int) -> [String] { [] }
     func acceptsDraft(_ draft: ModelRecord) -> Bool { false }
     var hasBuiltInDraft: Bool { false }
     func runsAfterJoining(_ model: ModelRecord) -> Bool { false }
@@ -333,7 +337,7 @@ extension Compatibility {
         case .image: return .incompatible("This is an image model; \(engine) runs language models. Use ComfyUI.")
         case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
         case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")
-        case .embedding: return .incompatible("This is an embedding model; \(engine) chat serving is not set up for it yet.")
+        case .embedding: return .incompatible("This is an embedding model (it turns text into numbers for search); llama.cpp Embeddings runs the GGUF ones.")
         case .draft: return .incompatible("This is a draft model that speeds up a bigger model; it is not a model on its own.")
         case .component: return .incompatible("This file is used alongside a model (engram table or vision projector), not a model on its own.")
         case .threeD: return .incompatible("This makes 3D objects; it runs in its own app (see Engines).")
@@ -397,6 +401,9 @@ public struct LlamaCppAdapter: EngineAdapter {
         return LiveCounters(generatedTokens: generated, promptTokens: prompt, activeRequests: active)
     }
 
+    /// Only its own chat page may call it from a browser (the default is every site).
+    public func browserGuard(port: Int) -> [String] { ["--cors-origins", "localhost"] }
+
     /// llama.cpp drafts are small GGUF models (Splash's DFlash folders do not apply).
     public func acceptsDraft(_ draft: ModelRecord) -> Bool { draft.format == .gguf && Files.isFile(atPath: draft.path) }
 
@@ -434,6 +441,39 @@ public struct LlamaCppAdapter: EngineAdapter {
         let candidates = Files.sortedEntries(dir + "/engram").map { dir + "/engram/" + $0 }
             + Files.sortedEntries(dir).filter { $0.localizedCaseInsensitiveContains("engram") }.map { dir + "/" + $0 }
         return candidates.first { $0.hasSuffix(".gguf_file") || ($0.hasSuffix(".gguf") && Files.isFile(atPath: $0)) }
+    }
+}
+
+/// llama.cpp serving an embedding model (text into vectors, for search in documents and code). A
+/// server of its own, beside the chat model: tools that search ask both in turn, and swapping one
+/// for the other on every question would reload the chat model each time.
+public struct LlamaCppEmbeddingsAdapter: EngineAdapter {
+    public let id = "llamacpp-embeddings"
+    public let displayName = "llama.cpp Embeddings"
+    public let defaultPort = 8098
+    public let startupTimeout: Double = 120
+    public let healthPath = "/health"
+    public var install: InstallRecipe? { LlamaCppAdapter().install }
+    public var runsAlongside: Bool { true }
+    public init() {}
+
+    public func detect() -> EngineInstall { LlamaCppAdapter().detect() }
+
+    public func compatibility(with model: ModelRecord) -> Compatibility {
+        guard model.kind == .embedding else { return .incompatible("llama.cpp Embeddings runs embedding models only.") }
+        guard model.format == .gguf else { return .incompatible("llama.cpp runs GGUF files; this model is \(model.format.rawValue).") }
+        return .compatible
+    }
+
+    public func servedModelName(for model: ModelRecord) -> String { model.name }
+    public func browserGuard(port: Int) -> [String] { LlamaCppAdapter().browserGuard(port: port) }
+
+    public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        // A text must fit in one batch, so the batch is as long as the context; past 8K costs memory for nothing.
+        let context = String(min(options.contextTokens ?? 8192, model.contextLength ?? 8192, 8192))
+        let args = ["-m", model.path, "--host", "127.0.0.1", "--port", String(port), "--alias", servedModelName(for: model),
+                    "-ngl", "999", "--embeddings", "-c", context, "-b", context, "-ub", context]
+        return LaunchSpec(executable: detect().executablePath ?? "llama-server", arguments: args + options.extraArguments)
     }
 }
 
