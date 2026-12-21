@@ -280,7 +280,8 @@ public actor EngineManager {
                     runs[a.id] = nil; run = nil; save()
                 }
             }
-            if status == .stopped, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
+            // Apple's small server is only ever Ghost State's own: one left behind is replaced at the next start.
+            if status == .stopped, a.id != "apple", Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
             if let t = transitions[a.id] { status = t }
             let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
             // The model's files as they sit in memory: a folder model's files, else the files on the
@@ -345,6 +346,7 @@ public actor EngineManager {
             let run = try await startService(svc, model: model, port: port, options: options)
             return StartOutcome(run: run, stopped: stopped)
         }
+        if a.id == "apple", Ports.isOpen(port) { await PortOwner.endLeftover(port, program: "ghoststate-apple") }
         if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
 
         var spec = try a.launchSpec(for: model, port: port, options: options)
@@ -710,6 +712,16 @@ public enum EngineMemory {
 
 /// Who is listening on a port, for error messages.
 public enum PortOwner {
+    /// Ends `program` listening on `port` when the helper that started it is gone (its parent is launchd):
+    /// nothing uses it any more, and it would keep the port from being used again.
+    static func endLeftover(_ port: Int, program: String) async {
+        guard let pid = Int32(describe(port).components(separatedBy: "pid ").last ?? ""), AppMemory.parent(pid) == 1 else { return }
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0, (String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) as NSString).lastPathComponent == program else { return }
+        kill(pid, SIGTERM)
+        for _ in 0..<30 where Ports.isOpen(port) { try? await Task.sleep(nanoseconds: 100_000_000) }
+    }
+
     public static func describe(_ port: Int) -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")

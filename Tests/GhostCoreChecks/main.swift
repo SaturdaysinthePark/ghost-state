@@ -259,4 +259,9 @@ if filter == "--part" {
     allChecks = allChecks.enumerated().filter { $0.offset % part[1] == part[0] - 1 }.map(\.element)
     filter = nil
 }
-exit(await runChecks(allChecks, filter: filter))
+let result = await runChecks(allChecks, filter: filter)
+// Engines outlive the helper that starts them on purpose; the stand-ins these checks started must not.
+var children = [pid_t](repeating: 0, count: 512)
+let bytes = proc_listchildpids(getpid(), &children, Int32(children.count * MemoryLayout<pid_t>.size))
+for pid in children.prefix(max(0, Int(bytes))) where pid > 0 { kill(-pid, SIGKILL); kill(pid, SIGKILL) }
+exit(result)

@@ -16,7 +16,7 @@ struct OverviewView: View {
                     if let p = app.pressureNotice { PressureBanner(notice: p) }
                     OverviewHero()
                     // With several running, the start list comes before each one's details, not a page below them.
-                    let running = app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }
+                    let running = app.engines.filter { ($0.run != nil || $0.status == .stopping) && $0.status != .starting }
                     if running.count > 1 { QuickStartCard() }
                     ForEach(running) { e in RunningEngineCard(engine: e) }
                     if running.count <= 1 { QuickStartCard() }
@@ -213,7 +213,7 @@ struct RunningEngineCard: View {
                     Label("On \(engine.name)", systemImage: "gearshape.2").foregroundStyle(Spectral.inkSecondary)
                 }
                 Spacer()
-                StatusPill(text: engine.status == .running ? "Running on \(engine.name)" : engine.status.label, color: engine.status.color,
+                StatusPill(text: engine.status == .running ? "Running on \(engine.name)" : engine.statusLabel, color: engine.status.color,
                            pulsing: engine.status == .starting || engine.status == .stopping)
             }
             if let web = engine.webURL, let url = URL(string: web) {

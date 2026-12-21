@@ -20,7 +20,7 @@ struct EnginesView: View {
                         Text("Update").font(.caption.weight(.semibold)).foregroundStyle(Spectral.cobalt)
                             .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Spectral.cobalt.opacity(0.12)))
                     }
-                    if e.installed { StatusPill(text: e.status.label, color: e.status.color) }
+                    if e.installed { StatusPill(text: e.statusLabel, color: e.status.color) }
                 }
                 .padding(.vertical, 4)
                 .tag(e.id)
@@ -86,7 +86,7 @@ struct EngineDetail: View {
                 Text(engine.name).font(.title2.weight(.semibold))
                 // Same as the list: an engine that is not installed is not "Stopped" (ENGUI-01).
                 if engine.installed {
-                    StatusPill(text: engine.status.label, color: engine.status.color)
+                    StatusPill(text: engine.statusLabel, color: engine.status.color)
                 } else {
                     StatusPill(text: "Not installed", color: Color.secondary)
                 }
@@ -104,6 +104,7 @@ struct EngineDetail: View {
                 Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }
                     .buttonStyle(.borderedProminent)
             }
+            if engine.installed, let note = engine.statusNote { Label(note, systemImage: "info.circle").font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
             if engine.installed { summary }
             if let why = engine.lastExit {
                 Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

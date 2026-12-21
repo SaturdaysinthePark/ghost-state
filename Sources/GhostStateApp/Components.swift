@@ -65,7 +65,7 @@ extension EngineRunStatus {
         case .starting: return "Starting"
         case .running: return "Running"
         case .stopping: return "Stopping"
-        case .external: return "Running outside Ghost State"
+        case .external: return "Port in use"
         }
     }
     var color: Color {
@@ -75,6 +75,18 @@ extension EngineRunStatus {
         case .external: return Spectral.lilac
         case .stopped: return Spectral.inkTertiary
         }
+    }
+}
+
+extension EngineState {
+    /// The status in words. "External" is two things: an app like Ollama running on its own, which Ghost
+    /// State uses, and some other program on the port an engine needs.
+    var statusLabel: String { status == .external && isService ? "Already running" : status.label }
+    /// What that means for the person; nil when the status says it all.
+    var statusNote: String? {
+        guard status == .external else { return nil }
+        return isService ? "\(name) is running on its own, with no model Ghost State started. Starting one of its models uses it as it is."
+            : "Another program is using the port \(name) needs, so a model can't start on it until that program quits. Other engines aren't affected."
     }
 }
 

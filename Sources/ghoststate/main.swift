@@ -180,7 +180,7 @@ case "status":
         var line = "\(e.name.rightPad(nameWidth)) \(e.installed ? e.status.rawValue : "not installed")"
         if let r = e.run { line += " · \(r.modelName) · port \(r.port)" }
         if let f = e.footprintBytes { line += " · \(ByteFormat.memory(f)) in use" }
-        if e.status == .external { line += " · started outside Ghost State" }
+        if e.status == .external { line += e.isService ? " · running on its own" : " · another program is using its port" }
         print(line)
         if let why = e.lastExit { print("           \(why)") }
     }

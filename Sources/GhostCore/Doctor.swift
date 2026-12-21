@@ -72,7 +72,7 @@ public struct Doctor: Codable, Sendable {
         }
         for e in installed {
             if let run = e.run { out.append(Finding(.note, "\(e.name) is \(e.status.rawValue) on port \(run.port)")) }
-            if e.status == .external { out.append(Finding(.note, "\(e.name) was started outside Ghost State, on port \(e.run?.port ?? 0)")) }
+            if e.status == .external { out.append(Finding(.note, e.isService ? "\(e.name) is running on its own" : "Another program is using the port \(e.name) needs")) }
         }
         return out
     }

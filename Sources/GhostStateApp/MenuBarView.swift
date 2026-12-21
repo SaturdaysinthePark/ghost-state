@@ -47,7 +47,7 @@ struct MenuBarView: View {
                     ForEach(app.runningEngines) { e in if let run = e.run {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
+                            StatusPill(text: e.statusLabel, color: e.status.color, pulsing: e.status != .running)
                             Text(e.name).foregroundStyle(.secondary)
                         }
                         Text(ModelNames.title(name: run.modelName)).font(.callout.weight(.medium)).lineLimit(2).help(run.modelName)
