@@ -1,49 +1,108 @@
 import GhostCore
 import SwiftUI
 
-/// Everything Ghost State did and every request it routed, kept for 30 days, grouped by day.
+/// Everything Ghost State did in one list: starts, stops, downloads, crashes, routed requests and
+/// comparisons, kept for 30 days, grouped by day, filtered by kind, time range, model and text.
 struct ActivityView: View {
     @Environment(AppModel.self) private var app
     @State private var filter: Filter = .all
+    @State private var range: Range = .week
+    @State private var model = ""
     @State private var search = ""
+    @State private var comparisons: [SavedComparison] = []
 
     enum Filter: String, CaseIterable, Identifiable {
-        case all = "All", models = "Models", downloads = "Downloads", requests = "Requests", problems = "Problems"
+        case all = "All", models = "Starts and stops", downloads = "Downloads", requests = "Requests", compares = "Compares", problems = "Problems"
         var id: String { rawValue }
     }
 
-    /// One row: a job or a routed request.
+    enum Range: String, CaseIterable, Identifiable {
+        case day = "Today", week = "Last 7 days", month = "Last 30 days"
+        var id: String { rawValue }
+        var since: Date {
+            let cal = Calendar.current, today = cal.startOfDay(for: Date())
+            switch self {
+            case .day: return today
+            case .week: return cal.date(byAdding: .day, value: -6, to: today) ?? today
+            case .month: return cal.date(byAdding: .day, value: -29, to: today) ?? today
+            }
+        }
+    }
+
+    /// One row: a job, a routed request or a finished comparison.
     enum Entry: Identifiable {
         case job(JobRecord)
         case request(RequestRecord)
+        case compare(SavedComparison)
         var id: String {
             switch self {
             case .job(let j): j.id
             case .request(let r): "r\(r.time.timeIntervalSince1970)\(r.model)\(r.tool)"
+            case .compare(let c): "c\(c.id)"
             }
         }
-        var time: Date { switch self { case .job(let j): j.started; case .request(let r): r.time } }
+        var time: Date {
+            switch self { case .job(let j): j.started; case .request(let r): r.time; case .compare(let c): c.updated }
+        }
         var text: String {
             switch self {
             case .job(let j): j.label + " " + (j.error ?? "")
-            case .request(let r): r.model + " " + r.tool
+            case .request(let r): r.model + " " + r.tool + " " + (r.error ?? "")
+            case .compare(let c): c.title + " " + c.models.joined(separator: " ")
+            }
+        }
+        /// What the row is, in one word, for the tag at its left.
+        var kind: String {
+            switch self {
+            case .request: return "Request"
+            case .compare: return "Compare"
+            case .job(let j):
+                switch j.kind {
+                case "start": return "Start"
+                case "stop", "idle-stop": return "Stop"
+                case "download": return "Download"
+                case "install", "update": return "Engine"
+                case "benchmark": return "Benchmark"
+                case "crash": return "Crash"
+                case "join": return "Join"
+                case "trash": return "Delete"
+                default: return j.kind.capitalized
+                }
             }
         }
     }
 
-    private var entries: [Entry] {
+    /// Models to filter by: every model this Mac has that shows up in the chosen range.
+    private var modelOptions: [(String, String)] {
+        let seen = Set(allEntries.map(\.text))
+        let names = app.models.filter { !$0.isPart }.map(\.name).filter { n in seen.contains { $0.contains(n) } }
+        return [("", "All models")] + Array(Set(names)).sorted().map { ($0, ModelNames.title(name: $0)) }
+    }
+
+    /// Everything in the chosen range, before the kind, model and text filters.
+    private var allEntries: [Entry] {
         let live = app.state?.jobs ?? []
         let liveIDs = Set(live.map(\.id))
         let jobs = live + app.activity.filter { !liveIDs.contains($0.id) }
-        var out: [Entry] = []
-        switch filter {
-        case .all: out = jobs.map(Entry.job) + app.requests.map(Entry.request)
-        case .models: out = jobs.filter { ["start", "stop", "idle-stop", "benchmark", "join", "trash"].contains($0.kind) }.map(Entry.job)
-        case .downloads: out = jobs.filter { $0.kind == "download" || $0.kind == "install" }.map(Entry.job)
-        case .requests: out = app.requests.map(Entry.request)
-        case .problems: out = jobs.filter { $0.status == .failed }.map(Entry.job) + app.requests.filter(\.failed).map(Entry.request)
+        let since = range.since
+        return (jobs.map(Entry.job) + app.requests.map(Entry.request) + comparisons.map(Entry.compare)).filter { $0.time >= since }
+    }
+
+    private var entries: [Entry] {
+        let out = allEntries.filter { e in
+            switch (filter, e) {
+            case (.all, _): true
+            case (.models, .job(let j)): ["start", "stop", "idle-stop", "benchmark", "crash", "join", "trash"].contains(j.kind)
+            case (.downloads, .job(let j)): ["download", "install", "update"].contains(j.kind)
+            case (.requests, .request): true
+            case (.compares, .compare): true
+            case (.problems, .job(let j)): j.status == .failed
+            case (.problems, .request(let r)): r.failed
+            default: false
+            }
         }
-        if !search.isEmpty { out = out.filter { $0.text.localizedCaseInsensitiveContains(search) } }
+        .filter { model.isEmpty || $0.text.contains(model) }
+        .filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
         return out.sorted { $0.time > $1.time }
     }
 
@@ -82,11 +141,15 @@ struct ActivityView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 TokensChart()
-                HStack {
+                VStack(alignment: .leading, spacing: 10) {
                     SegmentChips(options: Filter.allCases.map { ($0, $0.rawValue) }, selection: $filter)
-                    Spacer()
-                    SearchField(text: $search, prompt: "Search activity").frame(width: 220)
-                    Text("Kept for 30 days").font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        SegmentChips(options: Range.allCases.map { ($0, $0.rawValue) }, selection: $range)
+                        Dropdown(modelOptions, selection: $model, compact: true).fixedSize()
+                        SearchField(text: $search, prompt: "Search activity").frame(maxWidth: 240)
+                        Spacer()
+                        Text("\(entries.count) in the list · kept for 30 days").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if days.isEmpty {
                     EmptyState(title: filter == .problems ? "No problems" : "Nothing here yet", systemImage: "clock",
@@ -112,14 +175,17 @@ struct ActivityView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle("Activity")
-        .task { await app.refreshActivity() }
+        .task { comparisons = SavedComparison.loadAll(); await app.refreshActivity() }
     }
 
     @ViewBuilder private func row(_ e: Entry, repeats: [String: Int]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(e.kind).font(.caption2.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+                .frame(width: 62, alignment: .leading)
             switch e {
             case .job(let j): JobRow(job: j)
             case .request(let r): RequestRow(request: r)
+            case .compare(let c): CompareRow(comparison: c)
             }
             if let n = repeats[e.id], n > 1 {
                 Text("×\(n)").font(.caption.weight(.semibold)).monospacedDigit()
@@ -141,11 +207,13 @@ struct ActivityView: View {
 /// One routed request: which tool asked which model, how many tokens came back and how fast.
 /// A request the tool cancelled is normal traffic: grey, with how long it ran before the tool gave up.
 struct RequestRow: View {
+    @Environment(AppModel.self) private var app
     let request: RequestRecord
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundStyle(tint)
-            Text("\(request.tool) → \(request.model)").lineLimit(1)
+            Text("\(request.tool) → \(ModelNames.title(name: request.model))").lineLimit(1).help(request.model)
+            if !request.engine.isEmpty { Text("on \(app.engineName(request.engine))").foregroundStyle(.secondary).lineLimit(1) }
             Spacer()
             Group {
                 if request.ranOutOfContext, let p = request.promptTokens, let c = request.completionTokens {
@@ -172,5 +240,36 @@ struct RequestRow: View {
     }
     private var tint: Color {
         request.cancelledByClient ? Color.secondary : request.status == 200 ? Color.accentColor : .orange
+    }
+}
+
+/// One finished comparison: its two sides, and which was faster.
+struct CompareRow: View {
+    @Environment(AppModel.self) private var app
+    let comparison: SavedComparison
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.split.2x1").frame(width: 22, height: 22).foregroundStyle(Spectral.inkTertiary)
+            Text(sides.map(label).joined(separator: " vs ")).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if let verdict { Text(verdict).font(.callout).foregroundStyle(Spectral.inkSecondary) }
+            Text(comparison.updated.formatted(date: .omitted, time: .shortened))
+                .font(.callout.monospaced()).foregroundStyle(Spectral.inkTertiary)
+        }
+        .help(comparison.prompt)
+    }
+
+    private var sides: [CompareSide] { comparison.sides ?? comparison.models.map { CompareSide(model: $0) } }
+
+    private func label(_ side: CompareSide) -> String {
+        let name = ModelNames.title(name: side.model)
+        return side.engine.isEmpty ? name : "\(name) on \(app.engineName(side.engine))"
+    }
+
+    private var verdict: String? {
+        let speeds = sides.map { comparison.answers[$0.key]?.stats?.tokensPerSecond }
+        guard speeds.count == 2, let a = speeds[0], let b = speeds[1], a > 0, b > 0 else { return nil }
+        let fast = a >= b ? 0 : 1, by = (max(a, b) / min(a, b) - 1) * 100
+        return by < 3 ? "about the same speed" : "\(label(sides[fast])) \(Int(by.rounded()))% faster"
     }
 }
