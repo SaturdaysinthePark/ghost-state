@@ -249,6 +249,7 @@ struct MemoryFlow: View {
                let need = app.shortfall(fit) {
                 QuitSuggestion(need: need, fit: fit)
             }
+            if let m = app.memory ?? app.state?.system { GPULimitLine(memory: m) }
         }
         .spectralCard(padding: 20)
     }

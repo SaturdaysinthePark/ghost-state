@@ -96,6 +96,10 @@ struct MemoryCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
                     Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary)
+                    if let limit = memory.gpuLimitBytes {
+                        Text("GPU limit \(GPULimitText.gb(limit))").font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                            .help("The most macOS lets models hold on the GPU at once. \(GPULimitText.detail(memory)) Details are under Where memory goes; Settings can change it.")
+                    }
                 }
                 Text("Free is what Activity Monitor leaves: room for a model or more apps. It includes file cache, which macOS gives back as soon as something needs it.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary)
@@ -110,7 +114,6 @@ struct MemoryCard: View {
                 LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
             }
             Spacer(minLength: 0)
-            GPULimitLine(memory: memory)
             SwapLine(memory: memory)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

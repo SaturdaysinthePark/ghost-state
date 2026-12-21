@@ -1,7 +1,7 @@
 import GhostCore
 import SwiftUI
 
-/// The GPU memory limit, always visible on Overview's Memory card: what it is, who set it, and what it leaves.
+/// The GPU memory limit in one quiet line, under Where memory goes: what it is, who set it, what it leaves.
 struct GPULimitLine: View {
     let memory: MemoryInfo
     @Environment(\.openSettings) private var openSettings
@@ -9,17 +9,12 @@ struct GPULimitLine: View {
     var body: some View {
         if let limit = memory.gpuLimitBytes {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "cpu").foregroundStyle(Spectral.inkTertiary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("GPU memory limit").font(.callout.weight(.semibold))
-                    Text(GPULimitText.detail(memory)).font(.caption).foregroundStyle(GPULimitText.left(limit, memory) < GPUMemory.comfortable ? Spectral.amber : Spectral.inkTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .help("The most macOS lets models hold on the GPU at once, however much memory is free.")
-                Spacer(minLength: 4)
-                Text("\(GPULimitText.gb(limit)) of \(GPULimitText.gb(memory.totalBytes))").font(.callout.monospaced()).fixedSize().layoutPriority(1)
-                Button("Change…") { openSettings() }.controlSize(.small).help("Opens Settings, where the limit can be changed")
+                Text("GPU memory limit \(GPULimitText.gb(limit)). \(GPULimitText.detail(memory))").foregroundStyle(Spectral.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("The most macOS lets models hold on the GPU at once, however much memory is free.")
+                Button("Change in Settings") { openSettings() }.buttonStyle(.link)
             }
+            .font(.caption)
         }
     }
 }
