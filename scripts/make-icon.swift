@@ -81,10 +81,10 @@ func draw(size: CGFloat) -> NSBitmapImageRep {
     ctx.restoreGState()
     ctx.saveGState()
     ctx.addPath(tile); ctx.clip()
-    let bg = CGGradient(colorsSpace: nil, colors: [cg(rgb(0x1B1C22)), cg(rgb(0x0B0C0F))] as CFArray, locations: [0, 1])!
+    let bg = CGGradient(colorsSpace: nil, colors: [cg(rgb(0x34325A)), cg(rgb(0x15161F))] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: 100 * k), end: CGPoint(x: 0, y: 924 * k), options: [])
     // A faint lilac haze behind the head.
-    let haze = CGGradient(colorsSpace: nil, colors: [cg(lilac, 0.16), cg(lilac, 0)] as CFArray, locations: [0, 1])!
+    let haze = CGGradient(colorsSpace: nil, colors: [cg(lilac, 0.20), cg(lilac, 0)] as CFArray, locations: [0, 1])!
     ctx.drawRadialGradient(haze, startCenter: CGPoint(x: 512 * k, y: 430 * k), startRadius: 0,
                            endCenter: CGPoint(x: 512 * k, y: 430 * k), endRadius: 360 * k, options: [])
 
@@ -101,7 +101,7 @@ func draw(size: CGFloat) -> NSBitmapImageRep {
         ctx.restoreGState()
     } else {
         let cells: CGFloat = size >= 256 ? 34 : size >= 128 ? 20 : 12
-        let step = size / cells, dot = step * 0.66
+        let step = size / cells, dot = step * 0.72
         let solidTo: CGFloat = 0.45, hemDensity: CGFloat = 0.25, drift: CGFloat = 110 * k, driftDensity: CGFloat = 0.25
         var j = 0
         while CGFloat(j) * step < size {
@@ -119,7 +119,9 @@ func draw(size: CGFloat) -> NSBitmapImageRep {
                 }
                 if density <= 0 || bayer[j % 4][i % 4] / 16 >= density { continue }
                 let bright = hash(i, j) > 0.72
-                ctx.setFillColor(cg(ramp((c.x + c.y) / (2 * size)), bright ? 1 : 0.6))
+                // Bright dots lean toward white; the rest stay nearly opaque, so the ghost reads in the Dock.
+                let tint = ramp((c.x + c.y) / (2 * size))
+                ctx.setFillColor(bright ? cg(mix(tint, (1, 1, 1), 0.45)) : cg(mix(tint, (1, 1, 1), 0.08), 0.88))
                 ctx.fill(CGRect(x: c.x - dot / 2, y: c.y - dot / 2, width: dot, height: dot))
             }
             j += 1
@@ -129,7 +131,7 @@ func draw(size: CGFloat) -> NSBitmapImageRep {
             ctx.saveGState()
             ctx.clip(to: CGRect(x: 0, y: 0, width: size, height: top + (hem - top) * 0.55))
             ctx.setShadow(offset: .zero, blur: size * 0.04, color: cg(mint, 0.9))
-            ctx.setLineWidth(max(1, size * 0.006))
+            ctx.setLineWidth(max(1, size * 0.008))
             ctx.addPath(ghost); ctx.replacePathWithStrokedPath(); ctx.clip()
             let edge = CGGradient(colorsSpace: nil, colors: [cg(cobalt), cg(mint)] as CFArray, locations: [0, 1])!
             ctx.drawLinearGradient(edge, start: .zero, end: CGPoint(x: size, y: size), options: [])
