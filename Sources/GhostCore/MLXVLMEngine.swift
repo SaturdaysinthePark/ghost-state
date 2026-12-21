@@ -44,6 +44,7 @@ public struct MLXVLMAdapter: EngineAdapter {
         guard let key = requestKey else { throw EngineError.requestFailed("The key for MLX Vision could not be saved in \(stateDirectory.path).") }
         var args = ["--model", model.path, "--host", "127.0.0.1", "--port", String(port)]
         if let context = options.contextTokens { args += ["--max-kv-size", String(context)] }
+        if let n = options.parallel { args += ["--max-num-seqs", String(n)] }
         // In the environment, not the arguments: any program can read another's arguments.
         return LaunchSpec(executable: detect().executablePath ?? "mlx_vlm.server", arguments: args + options.extraArguments,
                           environment: ["MLX_VLM_SERVER_API_KEY": key])

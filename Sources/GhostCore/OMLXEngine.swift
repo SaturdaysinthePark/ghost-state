@@ -69,7 +69,8 @@ public struct OMLXAdapter: EngineAdapter {
         let free = (try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
         let args = ["serve", "--base-path", home.path, "--model-dir", models.path, "--no-hf-cache", "--host", "127.0.0.1", "--port", String(port),
                     "--headless", "--paged-ssd-cache-dir", home.appendingPathComponent("cache").path, "--paged-ssd-cache-max-size", "\(Self.cacheGB(freeBytes: free))GB"]
-        return LaunchSpec(executable: detect().executablePath ?? "omlx", arguments: args + options.extraArguments)
+        let together = options.parallel.map { ["--max-concurrent-requests", String($0)] } ?? []
+        return LaunchSpec(executable: detect().executablePath ?? "omlx", arguments: args + together + options.extraArguments)
     }
 
     private func write(_ value: JSONValue, to file: String) throws {

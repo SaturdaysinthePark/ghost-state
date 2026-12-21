@@ -155,6 +155,11 @@ public actor ModelRouter {
                    : "\(named), and there is no model on this Mac to answer with. Download one in Ghost State's Discover."
     }
 
+    /// The person's settings for this model, where the request has none of its own.
+    func tune(_ request: inout [String: JSONValue], for model: ModelRecord, tool: String) async {
+        await service.currentConfig().modelTuning?[model.id]?.fill(&request, tool: tool)
+    }
+
     private func recordRefused(model: String, engine: String, tool: String?, status: Int, error: Error) async {
         let why = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? ""
         await service.recordRequest(RequestRecord(time: Date(), model: model, engine: engine, tool: tool ?? "Unknown", api: "",
@@ -185,6 +190,7 @@ public actor ModelRouter {
                                                : await unknownModelMessage(requested))
         } catch { return openAIError(503, error.localizedDescription) }
         json["model"] = .string(target.run.servedModelName)
+        if !embeddings { await tune(&json, for: target.model, tool: tool) }
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true
         let meter = embeddings ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")

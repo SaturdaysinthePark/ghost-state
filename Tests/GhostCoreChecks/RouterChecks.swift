@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import GhostCore
 
 /// A service plus a router on random ports, with fake engines.
@@ -729,6 +730,47 @@ func makeRouterChecks() -> [Check] { [
         _ = try await HTTPClient.request(url, headers: ["Authorization": "mine"])
         for try await _ in HTTPClient.streamLines(url, json: [:], timeout: 5) {}
         expectEqual(seen.get(), [nil, "Bearer " + key, "mine", "Bearer " + key])
+    }),
+    ("tuning: a model's settings fill what a tool leaves open, and are kept per model", {
+        let t = ModelTuning(temperature: 0.6, topK: 20, maxTokens: 500)
+        var body: [String: JSONValue] = ["temperature": 0.1, "top_k": .null]
+        t.fill(&body, tool: "Claude Code")
+        expectEqual(body, ["temperature": 0.1, "top_k": 20, "max_tokens": 500])   // the tool's own choice stays
+        var limited: [String: JSONValue] = ["max_completion_tokens": 9]; t.fill(&limited, tool: "Zed"); expectEqual(limited["max_completion_tokens"], 9); expect(limited["max_tokens"] == nil, "the tool's own limit")
+        var chat: [String: JSONValue] = ["max_tokens": 32768]; t.fill(&chat, tool: RouterChat.clientName); expectEqual(chat["max_tokens"], 500)
+        expect(ModelTuning(temperature: 3).problem != nil && ModelTuning(parallel: 0).problem != nil && t.problem == nil, "values are checked")
+        let gguf = ModelRecord(id: "g", name: "g", path: "/g.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: ["llamacpp"], notes: "", kind: .text)
+        var options = LaunchOptions(); options.parallel = 6
+        let args = try LlamaCppAdapter().launchSpec(for: gguf, port: 1, options: options).arguments
+        expectEqual(args.firstIndex(of: "-np").map { args[$0 + 1] }, "6"); expect(args.contains("--kv-unified"), "one shared context")
+        try await RouterHarness.with { r in
+            let id = await r.h.service.modelList().first { $0.name == "Tiny-Q4_K_M" }?.id ?? ""
+            var s = GhostSettings(); s.modelTuning = [id: t]
+            expectEqual(try await r.h.client.update(s).modelTuning, [id: t])
+            expectEqual(GhostConfig.load(from: r.h.stateDir).modelTuning, [id: t])
+            s.modelTuning = [id: ModelTuning(topP: 7)]
+            do { _ = try await r.h.client.update(s); expect(false, "accepted Top P 7") } catch {}
+            s.modelTuning = [id: ModelTuning()]
+            expectEqual(try await r.h.client.update(s).modelTuning, [:])
+        }
+    }),
+    ("chat: pictures are made small, stripped of where they were taken, and sent as the API expects", {
+        let big = CGContext(data: nil, width: 4000, height: 2000, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let png = NSMutableData(), out = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, big.makeImage()!, [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 40.7]] as CFDictionary); CGImageDestinationFinalize(out)
+        guard let jpeg = ChatImage.prepared(png as Data), let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { expect(false, "prepared"); return }
+        expectEqual(p[kCGImagePropertyPixelWidth] as? Int, 1568); expectEqual(p[kCGImagePropertyPixelHeight] as? Int, 784); expect(p[kCGImagePropertyGPSDictionary] == nil, "no location")
+        // A see-through picture lands on white, not black.
+        let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        pixel.draw(CGImageSourceCreateImageAtIndex(source, 0, nil)!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        expect(pixel.data!.load(as: UInt8.self) > 250, "white behind")
+        expect(ChatImage.prepared(Data("not a picture".utf8)) == nil, "refuses other files")
+        guard case .array(let parts)? = RouterChat.Message(role: "user", content: "What is it?", images: [jpeg]).json["content"] else { expect(false, "parts"); return }
+        expectEqual(parts.map { $0["type"]?.stringValue }, ["image_url", "text"]); expect(parts[0]["image_url"]?["url"]?.stringValue?.hasPrefix("data:image/jpeg;base64,") == true, "as a data URL")
+        expectEqual(RouterChat.Message(role: "user", content: "hi").json["content"], "hi")
+        var sees = ModelRecord(id: "g", name: "g", path: "/g.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: ["llamacpp", "magnitude"], notes: "", kind: .text)
+        expectEqual(ChatImage.engines(for: sees), []); sees.companions.visionProjector = "/mmproj.gguf"; expectEqual(ChatImage.engines(for: sees), ["llamacpp"])
     }),
     ("engines: web pages are kept out, and embeddings run beside the chat model", {
         expectEqual(LlamaCppAdapter().browserGuard(port: 8091), ["--cors-origins", "localhost"])

@@ -12,10 +12,12 @@ public struct LaunchOptions: Codable, Sendable, Hashable {
     public var draftModelPath: String?
     /// Load the vision projector when the model has one (default true).
     public var vision: Bool?
+    /// How many requests are answered together, on engines that take a number (ModelTuning.parallelEngines).
+    public var parallel: Int?
 
     enum CodingKeys: String, CodingKey {
         case port, contextTokens, memoryLimitGB = "memoryLimitGb", extraArguments
-        case draftModelID = "draftModelId", draftModelPath, vision
+        case draftModelID = "draftModelId", draftModelPath, vision, parallel
     }
 
     public init(port: Int? = nil, contextTokens: Int? = nil, memoryLimitGB: Double? = nil, extraArguments: [String] = [],
@@ -33,6 +35,7 @@ public struct LaunchOptions: Codable, Sendable, Hashable {
         draftModelID = try c.decodeIfPresent(String.self, forKey: .draftModelID)
         draftModelPath = try c.decodeIfPresent(String.self, forKey: .draftModelPath)
         vision = try c.decodeIfPresent(Bool.self, forKey: .vision)
+        parallel = try c.decodeIfPresent(Int.self, forKey: .parallel)
     }
 }
 
@@ -430,6 +433,8 @@ public struct LlamaCppAdapter: EngineAdapter {
                     "--alias", servedModelName(for: model), "-ngl", "999", "--jinja", "--metrics",
                     "-c", String(options.contextTokens ?? 16384),
                     "--cache-ram", String(Self.promptCacheMiB(totalBytes: SystemStats.memory().totalBytes))]
+        // One shared context, not a share each: with a number given, llama-server would otherwise split it.
+        if let n = options.parallel { args += ["-np", String(n), "--kv-unified"] }
         // Qwen4-style models ship their per-layer embedding ("engram") table as a separate file.
         if let engram = model.companions.engram {
             args += ["--ple", engram, "-ot", "per_layer_token_embd=CPU"]

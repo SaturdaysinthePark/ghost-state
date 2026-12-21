@@ -28,6 +28,8 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var routerShareOnNetwork: Bool?
     /// The key other devices send (Authorization: Bearer … or x-api-key). Made when sharing is first turned on.
     public var routerNetworkKey: String?
+    /// What the person chose for a model, by model id.
+    public var modelTuning: [String: ModelTuning]?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -38,7 +40,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey {
         case modelDirectories, port, overrides, idleUnloadMinutes, routerPort, routerContextTokens
         case routerDefaultModelID = "routerDefaultModelId"   // what the snake_case key comes back as
-        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey
+        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning
     }
 
     /// Field by field: one that is missing or damaged takes its default, and the rest are kept.
@@ -51,7 +53,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
         routerDefaultModelID = read(.routerDefaultModelID); routerAliases = read(.routerAliases)
         routerEngines = read(.routerEngines); routerModelContext = read(.routerModelContext)
         routerToolModels = read(.routerToolModels); routerShareOnNetwork = read(.routerShareOnNetwork)
-        routerNetworkKey = read(.routerNetworkKey)
+        routerNetworkKey = read(.routerNetworkKey); modelTuning = read(.modelTuning)
     }
 
     public static func load(from dir: URL) -> GhostConfig {
@@ -210,12 +212,14 @@ public struct GhostSettings: Codable, Sendable, Hashable {
     public var routerModelContext: [String: Int]?
     /// Model id → engine id when the router starts it. A "" value removes one.
     public var routerEngines: [String: String]?
+    /// Model id → what the person chose for it. An empty one removes it.
+    public var modelTuning: [String: ModelTuning]?
     /// Set when the router could not listen on the chosen port. Read only.
     public var routerError: String?
 
     enum CodingKeys: String, CodingKey {
         case idleUnloadMinutes, routerContextTokens, routerDefaultModelID = "routerDefaultModelId", routerPort
-        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError
+        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError, modelTuning
     }
     public init(idleUnloadMinutes: Int? = nil, routerContextTokens: Int? = nil, routerDefaultModelID: String? = nil, routerPort: Int? = nil) {
         self.idleUnloadMinutes = idleUnloadMinutes; self.routerContextTokens = routerContextTokens
@@ -422,10 +426,13 @@ public actor GhostService {
     /// Stops models that have had no requests for the configured number of minutes.
     func unloadIdle() async {
         config = GhostConfig.load(from: stateDirectory)
-        guard let minutes = config.idleUnloadMinutes, minutes > 0 else { return }
-        let engines = self.engines
-        for idle in await engines.idleEngines(minutes: minutes) {
-            let name = await engines.currentRuns().first { $0.engineID == idle.engineID }?.modelName ?? idle.engineID
+        let engines = self.engines, runs = await engines.currentRuns()
+        for idle in await engines.idleEngines(minutes: 1) {
+            let run = runs.first { $0.engineID == idle.engineID }
+            // The model's own setting, else the general one.
+            guard let minutes = run.flatMap({ config.modelTuning?[$0.modelID]?.idleMinutes }) ?? config.idleUnloadMinutes,
+                  minutes > 0, idle.idleSeconds >= Double(minutes) * 60 else { continue }
+            let name = run?.modelName ?? idle.engineID
             _ = try? await jobs.submit(kind: "idle-stop", label: "Unloaded \(name) after \(minutes) min idle", group: "engine-control") {
                 try JSONValue.from(try await engines.stop(engineID: idle.engineID), ok: true)
             }
@@ -534,6 +541,7 @@ public actor GhostService {
         s.networkAddresses = config.routerShareOnNetwork == true ? NetworkAddresses.current() : nil
         s.routerToolModels = config.routerToolModels ?? [:]
         s.routerModelContext = config.routerModelContext ?? [:]
+        s.modelTuning = config.modelTuning ?? [:]
         s.routerEngines = config.routerEngines ?? [:]
         s.routerError = routerError
         return s
@@ -574,6 +582,10 @@ public actor GhostService {
         for (id, ctx) in s.routerModelContext ?? [:] {
             guard ctx == 0 || (2048...1_048_576).contains(ctx) else { throw EngineError.requestFailed("Context must be between 2K and 1M tokens.") }
             var m = config.routerModelContext ?? [:]; m[id] = ctx == 0 ? nil : ctx; config.routerModelContext = m.isEmpty ? nil : m
+        }
+        for (id, tuning) in s.modelTuning ?? [:] {
+            if let why = tuning.problem { throw EngineError.requestFailed(why) }
+            var m = config.modelTuning ?? [:]; m[id] = tuning.isEmpty ? nil : tuning; config.modelTuning = m.isEmpty ? nil : m
         }
         for (id, engine) in s.routerEngines ?? [:] {
             var m = config.routerEngines ?? [:]; m[id] = engine.isEmpty ? nil : engine; config.routerEngines = m.isEmpty ? nil : m
@@ -1178,7 +1190,9 @@ public actor GhostService {
     /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this
     /// Mac ("cannot resolve incoai/…-DFlash2"), downloads that draft into Ghost State's models
     /// folder (about 1 GB) and starts again with it. Splash only looks in the Hugging Face cache.
-    func startFetchingDraft(engineID: String, model: ModelRecord, options: LaunchOptions) async throws -> EngineManager.StartOutcome {
+    func startFetchingDraft(engineID: String, model: ModelRecord, options asked: LaunchOptions) async throws -> EngineManager.StartOutcome {
+        var options = asked
+        if options.parallel == nil { options.parallel = currentConfig().modelTuning?[model.id]?.parallel }
         do {
             return try await engines.start(engineID: engineID, model: model, options: options)
         } catch EngineError.exitedDuringStartup(let engine, let code, let log) where engineID == "splash" && options.draftModelPath == nil {
