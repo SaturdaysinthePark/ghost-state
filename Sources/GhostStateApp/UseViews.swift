@@ -164,6 +164,8 @@ struct ConnectView: View {
                                 .font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
                             Spacer()
                             CopyPill(text: snip.text, title: "Copy")
+                            CopyPill(text: ConnectGuide.curl(model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort), title: "Copy as curl")
+                                .help("A one-line test for Terminal: asks \(modelName.isEmpty ? "the model" : modelName) a short question through your address.")
                         }
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         Rectangle().fill(Spectral.hairline).frame(height: 1)

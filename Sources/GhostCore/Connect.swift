@@ -154,6 +154,16 @@ public enum ConnectGuide {
 
     public static func baseURL(port: Int) -> String { "http://127.0.0.1:\(port)" }
 
+    /// One line to paste in Terminal that asks the model a short question through the router: a quick
+    /// test that the address and the model answer, before setting up a tool.
+    public static func curl(model: String, port: Int) -> String {
+        let body: [String: Any] = ["model": model, "max_tokens": 64,
+                                   "messages": [["role": "user", "content": "Say hello in five words."]]]
+        let data = (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        let json = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "'", with: "'\\''")
+        return "curl -s \(baseURL(port: port))/v1/chat/completions -H 'Content-Type: application/json' -d '\(json)'"
+    }
+
     /// What Claude Code needs to talk to Ghost State, for one session only (see `ghoststate claude`).
     /// Every model slot points at the same local model, so sub-agents and quick tasks use it too.
     public static func claudeEnvironment(model: String, port: Int = ModelRouter.defaultPort, contextTokens: Int = 32768) -> [(String, String)] {

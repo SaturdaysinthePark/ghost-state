@@ -176,6 +176,11 @@ func makeRouterChecks() -> [Check] { [
                 expect(!s.instructions.lowercased().hasPrefix("save"), "\(tool.title): \(s.instructions)")
             }
         }
+        // Copy as curl: one line, the router's address, the model, and quotes in a name kept safe for the shell.
+        let curl = ConnectGuide.curl(model: "Qwen3.6", port: 47821)
+        expect(curl.hasPrefix("curl -s http://127.0.0.1:47821/v1/chat/completions ") && curl.contains("\"model\":\"Qwen3.6\"") && !curl.contains("\n"), curl)
+        let quoted = ConnectGuide.curl(model: "it's", port: 1)
+        expect(quoted.contains("it'\\''s"), quoted)
         // Zed's is a fragment: it says where in the file it goes.
         let zed = ConnectGuide.snippet(for: .zed, model: "Qwen3.6", port: 47821, contextTokens: 32768)
         expect(zed.instructions.contains("inside the outer { }"), zed.instructions)
