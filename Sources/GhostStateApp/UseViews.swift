@@ -896,14 +896,21 @@ struct CompareView: View {
 
     private var comparison: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Prompt", text: $prompt, axis: .vertical)
-                .lineLimit(2...6)
-                .textFieldStyle(.roundedBorder)
-            HStack {
-                Text("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
-                    .font(.caption).foregroundStyle(Spectral.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+            HStack(alignment: .top, spacing: 12) {
+                column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
+                column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
+            }
+            .frame(minHeight: 0, maxHeight: .infinity)
+            if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
+            if let a = results[leftSide.key]?.stats, let b = results[rightSide.key]?.stats, running == nil {
+                ResultStrip(left: (sideTitle(leftSide), a), right: (sideTitle(rightSide), b),
+                            measures: (measures[leftSide.key], measures[rightSide.key]))
+            }
+            // The prompt sits at the bottom, as in Chat, so the answers get the middle of the screen.
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Ask both the same thing", text: $prompt, axis: .vertical)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.roundedBorder)
                 if suiteTask != nil {
                     Button("Stop Tests", systemImage: "stop.fill") { suiteTask?.cancel(); suiteTask = nil; running = nil }
                 } else {
@@ -919,16 +926,9 @@ struct CompareView: View {
                         .disabled(!ready || prompt.isEmpty || suiteTask != nil)
                 }
             }
-            if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
-            if let a = results[leftSide.key]?.stats, let b = results[rightSide.key]?.stats, running == nil {
-                ResultStrip(left: (sideTitle(leftSide), a), right: (sideTitle(rightSide), b),
-                            measures: (measures[leftSide.key], measures[rightSide.key]))
-            }
-            HStack(alignment: .top, spacing: 12) {
-                column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
-                column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
-            }
-            .frame(minHeight: 0, maxHeight: .infinity)
+            Text("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
+                .font(.caption).foregroundStyle(Spectral.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
     }
