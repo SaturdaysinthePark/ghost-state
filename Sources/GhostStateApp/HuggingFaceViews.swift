@@ -105,8 +105,7 @@ struct HuggingFaceSettings: View {
                 case .refused?, .signedOut?: Button("Sign In…") { signingIn = true }
                 }
             } label: {
-                Text(title)
-                Text("Only needed for models whose publisher asks you to accept terms first.")
+                Text(title).help("Only needed for models whose publisher asks you to accept terms first.")
             }
         }
         .task { status = await HubAccount.status() }

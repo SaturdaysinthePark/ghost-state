@@ -495,7 +495,7 @@ struct ModelInspector: View {
                   systemImage: "apple.logo")
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             if let c = model.contextLength {
-                Text("Holds about \(Fmt.tokens(c)) tokens at once, prompt and answer together. Answers in text; it doesn't call tools.")
+                Text("Holds \(Fmt.tokens(c)) tokens · doesn't call tools").help("That is the prompt and the answer together. It answers in text only.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
             }
             if app.isRunning(model) {
@@ -707,7 +707,8 @@ struct ModelInspector: View {
             } else if let job = app.runningJob(kind: "join", about: model) {
                 ProgressView(value: job.progress ?? 0) { Text("Making a one-file copy…") }
             } else {
-                Text("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy (\(Fmt.disk(model.sizeBytes + extra)) of disk space); the original stays as it is.")
+                Text("Needs a one-file copy, \(Fmt.disk(model.sizeBytes + extra))")
+                    .help("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy; the original stays as it is.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Make a one-file copy") { app.join(model) }
                     .disabled(app.runningJobs.contains { $0.kind == "join" })
@@ -750,7 +751,9 @@ struct DuplicatesSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("These files are byte-for-byte the same model, kept by different apps or folders. The first in each group is the one to keep (the one in use, else Ghost State's own copy, else the oldest). Apps that used a removed copy will need to be pointed at the kept one.")
+            // Stays: what removing a copy does to other apps. How the one to keep is chosen is in the hover.
+            Text("Apps that used a removed copy need to be pointed at the kept one.")
+                .help("These files are byte-for-byte the same model, kept by different apps or folders. The first in each group is the one to keep: the one in use, else Ghost State's own copy, else the oldest.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if app.duplicates.isEmpty {
                 EmptyState(title: "No copies left", systemImage: "checkmark.circle", message: "Every model is stored once.")
@@ -812,7 +815,8 @@ struct UnusedSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("Not started in Ghost State or asked for by a tool in the last 30 days (as far back as Ghost State remembers), and on disk for longer than that. Other apps may still use them, so check before removing.")
+            Text("Other apps may still use them, so check before removing.")
+                .help("Not started in Ghost State or asked for by a tool in the last 30 days, which is as far back as it remembers, and on disk for longer than that.")
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             if unused.isEmpty {
                 EmptyState(title: "Nothing left to review", systemImage: "checkmark.circle", message: "Every model has been used recently.")

@@ -82,19 +82,17 @@ struct ConnectView: View {
                 Spacer()
                 CompatBadge(text: "OpenAI API")
                 CompatBadge(text: "Anthropic API")
-                if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) { CompatBadge(text: "Audio API") }
+                if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) { CompatBadge(text: "Audio API").help("Tools that read aloud or transcribe, such as Open WebUI, use the same address. They get your voice and speech models on MLX Audio, which runs beside the language model.") }
+                if app.models.contains(where: { !ImageModelSet.engines.isDisjoint(with: $0.engines) }) { CompatBadge(text: "Images API").help("Tools that make pictures use the same address, and get your image models.") }
             }
             HStack(spacing: 12) {
                 Text(address).font(Spectral.number(26)).textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.6)
                 Spacer()
                 CopyPill(text: address, title: "Copy address")
             }
-            Text("Use this one address in any tool, with any model's name. Ghost State starts the model you ask for on the right engine, and makes room first if memory is short. Your prompts stay on this Mac.")
-                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-            if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) {
-                Text("Voice: tools that read aloud or transcribe (Open WebUI, for one) use the same address. Text-to-speech and speech-to-text go to your voice and speech models on MLX Audio, which runs beside the language model.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            }
+            Text("Use it in any tool, with any model's name")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary)
+                .help("Ghost State starts the model you ask for on the right engine, and makes room first if memory is short. Your prompts stay on this Mac.")
         }
         .spectralCard(padding: 22)
     }
@@ -185,8 +183,7 @@ struct ConnectView: View {
                     let cli = "\(app.commandLineName) claude \"\(modelName)\""
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Or use one short command").font(.callout.weight(.semibold)).padding(.top, 6)
-                        Text("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code (for example -- --resume).")
-                            .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                            .help("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code, for example -- --resume.")
                         HStack(alignment: .top) {
                             Text(cli).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -359,7 +356,7 @@ private struct OpenCodeSetup: View {
                     if listed != names { Button("Update List") { app.addToOpenCode(); refresh() } }
                     Button("Remove") { app.removeFromOpenCode(); refresh() }
                 }
-                Text("Ghost State keeps the list current as you add or remove models. Restart OpenCode if it was open, then pick a Ghost State model.")
+                Text("Restart OpenCode if it was open, then pick a Ghost State model.").help("Ghost State keeps the list current as you add or remove models.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
             case .unreadable(let why):
                 Label(why, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Spectral.amber)
@@ -400,7 +397,7 @@ private struct NetworkSharing: View {
         let on = app.router.routerShareOnNetwork == true
         VStack(alignment: .leading, spacing: 10) {
             SettingRow(title: "Share with other devices on my network",
-                       detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.") {
+                       detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.", shown: true) {
                 Toggle("Share with other devices on my network", isOn: Binding(get: { on }, set: { v in var s = GhostSettings(); s.routerShareOnNetwork = v; app.updateRouter(s) }))
                     .toggleStyle(.switch).labelsHidden()
             }
@@ -418,7 +415,7 @@ private struct NetworkSharing: View {
                         Text("This Mac is not on a network right now.").font(.caption).foregroundStyle(Spectral.inkSecondary)
                     }
                     HStack {
-                        Text("Key").foregroundStyle(Spectral.inkSecondary)
+                        Text("Key").foregroundStyle(Spectral.inkSecondary).help("Other devices use this as their API key. Requests from this Mac do not need it.")
                         Text(showKey ? (app.router.routerNetworkKey ?? "") : String(repeating: "•", count: 20))
                             .font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                         Spacer()
@@ -428,8 +425,6 @@ private struct NetworkSharing: View {
                             .help("Make a new key; devices using the old one stop working")
                     }
                     .font(.callout)
-                    Text("Other devices use the key as their API key. Requests from this Mac do not need it.")
-                        .font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
                 .padding(12)
                 .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
@@ -556,13 +551,15 @@ struct CopyPill: View {
 
 private struct SettingRow<Control: View>: View {
     let title: String
+    /// What it does, in a hover; `shown` for one that must be read before the setting is changed.
     let detail: String
+    var shown = false
     @ViewBuilder let control: Control
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.callout.weight(.medium)).help(shown ? "" : detail)
+                if shown { Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 12)
             control
@@ -923,13 +920,11 @@ struct CompareView: View {
                     Button("Stop", systemImage: "stop.fill") { task?.cancel(); task = nil; running = nil }
                 } else {
                     Button("Compare", systemImage: "play.fill", action: run)
+                        .help("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
                         .buttonStyle(.borderedProminent)
                         .disabled(!ready || prompt.isEmpty || suiteTask != nil)
                 }
             }
-            Text("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
-                .font(.caption).foregroundStyle(Spectral.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
     }

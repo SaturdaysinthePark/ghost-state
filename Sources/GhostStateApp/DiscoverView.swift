@@ -385,6 +385,7 @@ struct DiscoverView: View {
     private var addByURL: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Hugging Face link or name").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
+                .help("A link to a model or to one of its files, or owner/name. Opens the model's card with its sizes and what fits.")
             HStack(spacing: 8) {
                 TextField("https://huggingface.co/owner/model", text: $addURL)
                     .textFieldStyle(.roundedBorder)
@@ -398,8 +399,7 @@ struct DiscoverView: View {
             if let addURLProblem {
                 Text(addURLProblem).font(.caption).foregroundStyle(Spectral.danger)
             } else {
-                Text("Also takes owner/name, or a link to one file. Opens the model's card with its sizes and what fits.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                EmptyView()
             }
         }
         .padding(10)
@@ -658,8 +658,6 @@ struct ModelCard: View {
                     picker
                     allChoices
                 }
-                Text("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
-                    .font(.caption).foregroundStyle(.tertiary)
             }
             .padding(20)
         }
@@ -771,7 +769,7 @@ struct ModelCard: View {
         let ch = choices[min(index, choices.count - 1)]
         return VStack(alignment: .leading, spacing: Spectral.Space.m) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Quality").font(.headline)
+                Text("Quality").font(.headline).help("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
                 TermHelp(.quantization, .gguf, .mlx)
                 let tier = QuantTier.label(ch.variant.label)
                 if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt) }
