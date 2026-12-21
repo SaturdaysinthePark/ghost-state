@@ -135,6 +135,21 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(try String(contentsOf: dir.appendingPathComponent("config.damaged.json"), encoding: .utf8), "{ half a fi")
     }),
 
+    ("doctor: a fresh Mac's problems each come with what to do, and the report is safe to share", {
+        let dir = URL(fileURLWithPath: tempDir())
+        let none = await Doctor.run(stateDirectory: dir, modelsDirectory: dir.path + "/models")
+        expect(none.problems.contains { $0.text.contains("helper is not running") }, none.text)
+        expect(Doctor.engines([], versions: []).first?.level == .problem && Doctor.models([]).first?.level == .problem, "no engine, no model")
+        expectEqual(Doctor.disk("/", free: 3_000_000_000).first?.level, .problem); expectEqual(Doctor.disk("/", free: 300_000_000_000).first?.level, .ok)
+        try Data("{".utf8).write(to: dir.appendingPathComponent("config.damaged.json"))
+        for f in [none.problems, Doctor.engines([], versions: []), Doctor.models([]), Doctor.settingsFile(dir)].joined() { expect(f.fix?.isEmpty == false, f.text) }
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let text = Doctor(version: "1", mac: "", findings: Doctor.models(try await h.client.models())).text
+        expect(!text.contains("Tiny"), "no model names: \(text)")
+        expectEqual(Doctor.clean("/Users/pat/x and /Users/pat", home: "/Users/pat"), "~/x and ~")
+    }),
+
     ("fit: a speech model has no context to count", {
         let m = ModelRecord(id: "w", name: "whisper", path: "", sizeBytes: 144_000_000, format: .safetensors, quant: "",
                             source: "", sourceKind: .huggingface, engines: [], notes: "", kind: .speech)

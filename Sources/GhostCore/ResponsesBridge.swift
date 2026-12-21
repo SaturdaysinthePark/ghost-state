@@ -370,6 +370,7 @@ public enum ResponsesBridge {
         let requested = request["model"]?.stringValue ?? ""
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: requested, tool: tool) }
+        catch EngineError.unknownModel { return Self.error(404, await router.unknownModelMessage(requested), type: "invalid_request_error") }
         catch { return Self.error(503, error.localizedDescription, type: "server_error") }
         let translated = chatRequest(from: request)
         guard case .object(var chat) = translated.chat else { return error(400, "Bad request") }

@@ -28,8 +28,11 @@ struct WelcomeView: View {
         guard fitting.count > 3 else { return fitting }
         return [fitting[0], fitting[fitting.count / 2], fitting[fitting.count - 1]]
     }
+    private var hasFiles: Bool { app.models.contains { !$0.path.hasPrefix("apple://") } }
     private var chosen: ModelRecord? {
+        // Nothing downloaded yet: Apple's built-in model, when this Mac has it.
         suggestions.first { $0.id == pick } ?? suggestions.first
+            ?? (hasFiles ? nil : app.models.first { $0.path.hasPrefix("apple://") && !$0.engines.isEmpty })
     }
 
     var body: some View {
@@ -71,7 +74,14 @@ struct WelcomeView: View {
             if let lib = app.library {
                 let labels = Set(app.models.map(\.sourceLabel)).subtracting(["Built into macOS"])
                 let sources = labels.sorted().map { $0 == "Folder" ? "your own folders" : $0 }
-                Text("\(lib.modelCount) models (\(Fmt.disk(lib.totalBytes))) from \(ListFormatter.localizedString(byJoining: sources)).")
+                let files = app.models.filter { !$0.path.hasPrefix("apple://") }.count
+                if files == 0 {
+                    Text(app.models.isEmpty ? "No models yet. Discover has ones that fit this Mac."
+                         : "No downloaded models yet. Apple's built-in model works right away, and Discover has more that fit this Mac.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("\(files) \(files == 1 ? "model" : "models") (\(Fmt.disk(lib.totalBytes))) from \(ListFormatter.localizedString(byJoining: sources)).")
+                }
             } else {
                 HStack { ProgressView().controlSize(.small); Text("Looking for models…") }
             }
@@ -79,7 +89,9 @@ struct WelcomeView: View {
             Text(ready.isEmpty ? "No engines found yet. The Engines screen shows how to get one; nothing is installed without asking."
                  : "Engines ready: \(ListFormatter.localizedString(byJoining: ready)).")
                 .foregroundStyle(.secondary)
-            if suggestions.isEmpty {
+            if suggestions.isEmpty, !hasFiles {
+                Button("Find a Model") { finish(); onDiscover() }
+            } else if suggestions.isEmpty {
                 Text("None of your models fits in the memory free right now. Discover finds one that does.")
                     .foregroundStyle(Spectral.amber)
             } else {
@@ -115,7 +127,7 @@ struct WelcomeView: View {
             if let m = chosen, let engine = app.preferredEngine(m) {
                 let running = app.isRunning(m)
                 let starting = app.engines.contains { $0.status == .starting && $0.run?.modelID == m.id }
-                Text("\(ModelNames.title(m)) on \(app.engineName(engine)). Ghost State loads it into memory; it stays there until you stop it.")
+                Text("\(ModelNames.title(m)) on \(app.engineName(engine)). \(m.sizeBytes > 0 ? "Ghost State loads it into memory; it stays there until you stop it." : "It's part of macOS, so there's nothing to download.")")
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     if running {

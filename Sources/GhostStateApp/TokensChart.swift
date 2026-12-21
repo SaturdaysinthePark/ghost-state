@@ -59,7 +59,7 @@ struct TokensChart: View {
 
     private var stats: some View {
         let r = report
-        let busiest = r?.tokensByModel.max { $0.value < $1.value }?.key
+        let busiest = r?.tokensByModel.filter { $0.value > 0 }.max { $0.value < $1.value }?.key
         return HStack(spacing: 0) {
             StatColumn(label: "Tokens", value: compact(r?.totalTokens ?? 0))
             divider

@@ -1,5 +1,9 @@
 # Troubleshooting
 
+Start with `ghoststate doctor` (or **Help › Copy Diagnostics** in the app): it checks the helper, engines,
+router, models, memory, disk and settings, and says what to do about each problem. The report has no
+model names, prompts or keys, so it can go straight into an issue.
+
 When something goes wrong, `ghoststate status` and `ghoststate engines` show what the helper sees, and
 each engine's output is in **Engines** (or `ghoststate logs ENGINE`). The files are in
 `~/Library/Application Support/GhostState/logs/`: `engine-<id>.log` per engine, and `helper.log`.

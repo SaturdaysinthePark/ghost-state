@@ -36,6 +36,7 @@ Getting ready for the first release, after a full review of the app.
 - A crash is explained (out of memory, crash or quit), kept in Activity and notified; the router waits
   before starting a model that keeps failing.
 - Restarting the helper no longer loses a starting model, the download queue, or answers being streamed.
+- `ghoststate doctor`, and Help › Copy Diagnostics, check the setup and say what is wrong and how to fix it.
 - After an engine crashes, the next request starts it again instead of failing until the helper notices.
 - A damaged settings file no longer resets every setting: each field is read on its own, and a file that
   can't be read at all is kept as `config.damaged.json`. The router's default model is remembered.

@@ -147,6 +147,14 @@ public actor ModelRouter {
         }
     }
 
+    /// For a tool: what to do about a name no model has, when nothing is running to answer instead.
+    func unknownModelMessage(_ requested: String) async -> String {
+        let named = requested.isEmpty ? "The request names no model" : "Ghost State has no model called “\(requested)”"
+        let any = await service.modelList().contains { $0.kind == .text && !$0.engines.isEmpty }
+        return any ? "\(named), and none is running. Use a name from GET /v1/models, or choose the model for unknown names in Connect."
+                   : "\(named), and there is no model on this Mac to answer with. Download one in Ghost State's Discover."
+    }
+
     private func recordRefused(model: String, engine: String, tool: String?, status: Int, error: Error) async {
         let why = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? ""
         await service.recordRequest(RequestRecord(time: Date(), model: model, engine: engine, tool: tool ?? "Unknown", api: "",
@@ -172,8 +180,9 @@ public actor ModelRouter {
         let target: (model: ModelRecord, run: EngineRun)
         let embeddings = path == "/embeddings"
         do { target = try await self.target(for: requested, tool: tool, kinds: embeddings ? [.embedding] : [.text]) }
-        catch EngineError.unknownModel where embeddings {
-            return openAIError(503, "Ghost State has no embedding model. Download a GGUF one in Discover, such as Qwen/Qwen3-Embedding-0.6B-GGUF.")
+        catch EngineError.unknownModel {
+            return openAIError(404, embeddings ? "Ghost State has no embedding model. Download a GGUF one in Discover, such as Qwen/Qwen3-Embedding-0.6B-GGUF."
+                                               : await unknownModelMessage(requested))
         } catch { return openAIError(503, error.localizedDescription) }
         json["model"] = .string(target.run.servedModelName)
         let url = URL(string: target.run.baseURL + path)!

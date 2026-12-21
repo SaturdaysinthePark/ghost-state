@@ -49,6 +49,7 @@ MODELS AND SYSTEM
   ghoststate memory [--json]                 Unified memory, swap and pressure
   ghoststate apps [--json]                   What is using memory, by app and kind of app
   ghoststate ps PATTERN [--json]             Processes whose command line matches a regular expression
+  ghoststate doctor [--json]                 Check the setup and say what is wrong (safe to paste in an issue)
   ghoststate version
 """
 
@@ -585,6 +586,11 @@ case "ps":
         print("\(String(p.pid).leftPad(7))  \((Processes.footprint(p.pid).map { ByteFormat.memory($0) } ?? "?").leftPad(8))  \(p.commandLine.prefix(120))")
     }
     if matches.isEmpty { print("No matching processes.") }
+
+case "doctor":
+    let report = await Doctor.run(stateDirectory: stateDir)
+    if json { printJSON(report) } else { print(report.text) }
+    if !report.problems.isEmpty { exit(1) }
 
 case "version", "--version", "-v":
     print(ghostStateVersion)

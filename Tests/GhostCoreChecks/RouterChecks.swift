@@ -691,7 +691,7 @@ func makeRouterChecks() -> [Check] { [
         expect(args.contains("--embeddings") && args.contains("8192") && !args.contains("32768"), args.joined(separator: " "))
         try await RouterHarness.with { r in
             let none = try await r.post("/v1/embeddings", ["model": "text-embedding-3-small", "input": "hi"], headers: ["Content-Type": "application/json"])
-            expectEqual(none.status, 503); expectEqual(await r.h.service.engines.currentRuns().count, 0)
+            expectEqual(none.status, 404); expectEqual(await r.h.service.engines.currentRuns().count, 0)
         }
     }),
     ("router: browsers, other hosts and non-JSON posts are refused", {

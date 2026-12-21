@@ -230,6 +230,7 @@ public enum AnthropicBridge {
         let requested = request["model"]?.stringValue ?? ""
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: requested, tool: tool) }
+        catch EngineError.unknownModel { return Self.error(404, "not_found_error", await router.unknownModelMessage(requested)) }
         catch { return Self.error(503, "overloaded_error", error.localizedDescription) }
         guard case .object(var openAI) = openAIRequest(from: request) else { return error(400, "invalid_request_error", "Bad request") }
         openAI["model"] = .string(target.run.servedModelName)

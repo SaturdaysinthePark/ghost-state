@@ -30,6 +30,7 @@ struct GhostStateApp: App {
             }
             CommandGroup(replacing: .help) {
                 Button("Welcome Guide") { app.showWelcomeGuide = true }
+                Button("Copy Diagnostics") { app.copyDiagnostics() }
             }
             CommandGroup(after: .newItem) {
                 Button("Rescan Models") { Task { await app.refreshModels(force: true) } }
@@ -150,6 +151,12 @@ struct MainView: View {
             Button("Cancel", role: .cancel) { app.startRequest = nil }
         } message: {
             Text("A link asked Ghost State to start this model. Starting it may stop the model that is running now.")
+        }
+        .alert("Diagnostics copied", isPresented: Binding(get: { app.diagnostics != nil }, set: { if !$0 { app.diagnostics = nil } })) {
+            Button("OK") { app.diagnostics = nil }
+        } message: {
+            Text((app.diagnostics.map { d in d.problems.isEmpty ? "No problems found." : d.problems.map { "\($0.text). \($0.fix ?? "")" }.joined(separator: "\n\n") } ?? "")
+                 + "\n\nThe full report is on the clipboard, ready to paste into an issue. It has no model names, prompts or keys.")
         }
         .alert("Link not opened", isPresented: Binding(get: { app.linkProblem != nil }, set: { if !$0 { app.linkProblem = nil } })) {
             Button("OK") { app.linkProblem = nil }

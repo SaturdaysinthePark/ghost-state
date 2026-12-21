@@ -42,6 +42,18 @@ final class AppModel {
     /// A model a link asked to start, waiting for the user to confirm.
     var startRequest: ModelRecord?
     var linkProblem: String?
+    /// The report just copied, shown once so the person sees what it says.
+    var diagnostics: Doctor?
+
+    /// Help › Copy Diagnostics: the same report as `ghoststate doctor`, for a bug report.
+    func copyDiagnostics() {
+        Task {
+            let report = await Doctor.run()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report.text, forType: .string)
+            diagnostics = report
+        }
+    }
 
     func open(_ url: URL) {
         guard let link = GhostLink(url) else { linkProblem = "Ghost State does not understand the link \(url.absoluteString)."; return }
@@ -322,7 +334,7 @@ final class AppModel {
 
     /// How a text model fits right now at the context it would start with.
     func fitVerdict(_ m: ModelRecord) -> FitEstimate.Verdict? {
-        if isRunning(m) { return .fits }
+        if isRunning(m) || m.path.hasPrefix("apple://") { return .fits }
         let ctx = router.routerModelContext?[m.id] ?? router.routerContextTokens ?? 32768
         return fit(m, context: ctx, options: LaunchOptions(contextTokens: ctx))?.verdict
     }
@@ -343,7 +355,7 @@ final class AppModel {
             case .tooBig?: symbol = "xmark.circle.fill"; tint = .systemRed
             case nil: symbol = "circle"; tint = .tertiaryLabelColor
             }
-            return .init(value: m.name, title: "\(ModelNames.line(m))  ·  \(ModelNames.size(m))", symbol: symbol, tint: tint)
+            return .init(value: m.name, title: ModelNames.line(m) + (m.sizeBytes > 0 ? "  ·  \(ModelNames.size(m))" : ""), symbol: symbol, tint: tint)
         }
     }
 
@@ -591,7 +603,7 @@ final class AppModel {
     /// Whether `model` fits right now with these options, counting what stopping the running model frees.
     /// `engineID`: the engine it would start on (by default, the one Ghost State would choose).
     func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, engineID: String? = nil) -> FitEstimate? {
-        guard let s = state else { return nil }
+        guard let s = state, !model.path.hasPrefix("apple://") else { return nil }   // Apple's model is part of macOS: nothing to load
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
         // Audio models keep no conversation in memory: no context to count.
