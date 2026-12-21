@@ -24,10 +24,13 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GhostStateApp" "$APP/Contents/MacOS/Ghost State"
 cp "$BIN/ghoststated" "$BIN/ghoststate" "$BIN/ghoststate-apple" "$APP/Contents/MacOS/"
 
-# Icon: drawn by a script, so there is no binary art to keep in sync.
-ICONSET="$(mktemp -d)/AppIcon.iconset"
-swift scripts/make-icon.swift "$ICONSET" >/dev/null
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+# Icons: drawn by a script, so there is no binary art to keep in sync. Violet is the app's own icon;
+# dark is the other choice in Settings (AppIconChoice loads it by this name).
+ICONS="$(mktemp -d)"
+swift scripts/make-icon.swift "$ICONS/AppIcon.iconset" violet >/dev/null
+swift scripts/make-icon.swift "$ICONS/AppIconDark.iconset" dark >/dev/null
+iconutil -c icns "$ICONS/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+iconutil -c icns "$ICONS/AppIconDark.iconset" -o "$APP/Contents/Resources/AppIconDark.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

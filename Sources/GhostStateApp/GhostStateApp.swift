@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let show = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
         MainActor.assumeIsolated {
             applyDockPolicy(show)
+            AppIconChoice.saved.apply()
             if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
                 Snapshotter.run(into: CommandLine.arguments[i + 1])
             }

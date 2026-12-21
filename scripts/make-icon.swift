@@ -1,151 +1,100 @@
-// Draws the Ghost State app icon and writes an .iconset folder.
-// Usage: swift scripts/make-icon.swift OUTPUT.iconset   (then: iconutil -c icns OUTPUT.iconset)
+// Draws a Ghost State app icon and writes an .iconset folder.
+// Usage: swift scripts/make-icon.swift OUTPUT.iconset [violet|dark]   (then: iconutil -c icns OUTPUT.iconset)
 //
-// The ghost is drawn in the app's own dot language (Spectral): square dots on a fixed grid, a few
-// brighter than the rest, coloured cobalt to lilac to mint. The head is solid; from the middle down
-// it thins out by ordered dither, and a few dots drift off below the hem. A glow edges the dome.
-// At 32 px and below the dots turn to mush, so the ghost is drawn solid there.
+// A ghost made of the square dots the app's charts use: solid at the head, thinning out by ordered
+// dither toward the hem. Few, large dots on a grid lined up with the ghost, so it reads in the Dock
+// and its two sides match. Two looks, chosen in Settings: violet (the default) and dark.
+// At 32 px and below dots turn to mush, so the ghost is drawn solid there.
 import AppKit
 
-let out = CommandLine.arguments.dropFirst().first ?? "AppIcon.iconset"
-try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+let arguments = Array(CommandLine.arguments.dropFirst())
+let out = arguments.first ?? "AppIcon.iconset"
+let style = arguments.dropFirst().first ?? "violet"
+guard ["violet", "dark"].contains(style) else { fatalError("unknown style \(style): violet or dark") }
+try! FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
 
-func rgb(_ v: UInt32) -> (CGFloat, CGFloat, CGFloat) {
-    (CGFloat((v >> 16) & 255) / 255, CGFloat((v >> 8) & 255) / 255, CGFloat(v & 255) / 255)
-}
-let cobalt = rgb(0x5B7CFF), lilac = rgb(0xC9A7FF), mint = rgb(0x6EF0C8)
-func cg(_ c: (CGFloat, CGFloat, CGFloat), _ a: CGFloat = 1) -> CGColor { CGColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: a) }
-func mix(_ a: (CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat, CGFloat), _ t: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
-    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
-}
-/// Cobalt → lilac → mint.
-func ramp(_ t: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
-    let t = max(0, min(1, t))
-    return t < 0.5 ? mix(cobalt, lilac, t * 2) : mix(lilac, mint, (t - 0.5) * 2)
-}
+typealias RGB = (CGFloat, CGFloat, CGFloat)
+func rgb(_ v: UInt32) -> RGB { (CGFloat((v >> 16) & 255) / 255, CGFloat((v >> 8) & 255) / 255, CGFloat(v & 255) / 255) }
+func cg(_ c: RGB, _ a: CGFloat = 1) -> CGColor { CGColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: a) }
+func mix(_ a: RGB, _ b: RGB, _ t: CGFloat) -> RGB { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t) }
+func gradient(_ a: RGB, _ b: RGB) -> CGGradient { CGGradient(colorsSpace: nil, colors: [cg(a), cg(b)] as CFArray, locations: [0, 1])! }
+
+let dark = style == "dark"
+let tileTop = dark ? rgb(0x34325A) : rgb(0x6E7BFF), tileBottom = dark ? rgb(0x15161F) : rgb(0x5A2FC4)
+let head = dark ? rgb(0xD9CCFF) : rgb(0xFFFFFF), hem = dark ? rgb(0x8FF5D6) : rgb(0xC9FBEA)
+
 let bayer: [[CGFloat]] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+/// A steady pseudo-random number per dot: which ones are brighter.
 func hash(_ x: Int, _ y: Int) -> CGFloat {
     let h = sin(Double(x) * 12.9898 + Double(y) * 78.233) * 43758.5453
     return CGFloat(h - floor(h))
 }
 
-// Geometry in a 1024 box, y down. Today's ghost outline, scaled to sit in the macOS icon grid.
-let zoom: CGFloat = 1.05
-func gx(_ v: CGFloat) -> CGFloat { 512 + (v - 512) * zoom }
-func gy(_ v: CGFloat) -> CGFloat { 500 + (v - 494) * zoom }
-
-func ghostPath(_ k: CGFloat) -> CGPath {
-    let l = gx(322) * k, r = gx(702) * k, top = gy(234) * k, bottom = gy(754) * k
-    let radius = (r - l) / 2, w = (r - l) / 3, dip = 70 * zoom * k
-    let p = CGMutablePath()
-    p.move(to: CGPoint(x: l, y: bottom))
-    p.addLine(to: CGPoint(x: l, y: top + radius))
-    p.addArc(center: CGPoint(x: l + radius, y: top + radius), radius: radius, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
-    p.addLine(to: CGPoint(x: r, y: bottom))
-    for i in 0..<3 {
-        let x0 = r - CGFloat(i) * w
-        p.addCurve(to: CGPoint(x: x0 - w, y: bottom),
-                   control1: CGPoint(x: x0 - w * 0.25, y: bottom - dip), control2: CGPoint(x: x0 - w * 0.75, y: bottom - dip))
-    }
-    p.closeSubpath()
-    return p
-}
-func eyesPath(_ k: CGFloat) -> CGPath {
-    let p = CGMutablePath()
-    for x: CGFloat in [440, 584] {
-        p.addEllipse(in: CGRect(x: (gx(x) - 34 * zoom) * k, y: (gy(458) - 46 * zoom) * k, width: 68 * zoom * k, height: 92 * zoom * k))
-    }
-    return p
-}
-
-func draw(size: CGFloat) -> NSBitmapImageRep {
-    let px = Int(size)
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+func draw(pixels: Int) -> NSBitmapImageRep {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                bytesPerRow: 0, bitsPerPixel: 0)!
-    NSGraphicsContext.saveGraphicsState()
-    let nsctx = NSGraphicsContext(bitmapImageRep: rep)!
-    NSGraphicsContext.current = nsctx
-    let ctx = nsctx.cgContext
-    // Work in y-down coordinates, like the sketches.
-    ctx.translateBy(x: 0, y: size)
-    ctx.scaleBy(x: 1, y: -1)
-    let k = size / 1024
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
+    // A 1024 box, y down.
+    ctx.translateBy(x: 0, y: CGFloat(pixels))
+    ctx.scaleBy(x: CGFloat(pixels) / 1024, y: -CGFloat(pixels) / 1024)
 
-    // macOS icon grid: an 824 rounded square centred in 1024, deep graphite like the app.
-    let tile = CGPath(roundedRect: CGRect(x: 100 * k, y: 100 * k, width: 824 * k, height: 824 * k),
-                      cornerWidth: 185 * k, cornerHeight: 185 * k, transform: nil)
+    // macOS icon grid: an 824 rounded square centred in 1024.
+    let tile = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerWidth: 185, cornerHeight: 185, transform: nil)
+    let k = CGFloat(pixels) / 1024   // shadows ignore the transform
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: 10 * k), blur: 24 * k, color: CGColor(gray: 0, alpha: 0.35))
-    ctx.addPath(tile); ctx.setFillColor(cg(rgb(0x0B0C0F))); ctx.fillPath()
+    ctx.setShadow(offset: CGSize(width: 0, height: -10 * k), blur: 24 * k, color: CGColor(gray: 0, alpha: 0.35))
+    ctx.addPath(tile); ctx.setFillColor(cg(tileBottom)); ctx.fillPath()
     ctx.restoreGState()
-    ctx.saveGState()
     ctx.addPath(tile); ctx.clip()
-    let bg = CGGradient(colorsSpace: nil, colors: [cg(rgb(0x34325A)), cg(rgb(0x15161F))] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: 100 * k), end: CGPoint(x: 0, y: 924 * k), options: [])
-    // A faint lilac haze behind the head.
-    let haze = CGGradient(colorsSpace: nil, colors: [cg(lilac, 0.20), cg(lilac, 0)] as CFArray, locations: [0, 1])!
-    ctx.drawRadialGradient(haze, startCenter: CGPoint(x: 512 * k, y: 430 * k), startRadius: 0,
-                           endCenter: CGPoint(x: 512 * k, y: 430 * k), endRadius: 360 * k, options: [])
+    ctx.drawLinearGradient(gradient(tileTop, tileBottom), start: CGPoint(x: 300, y: 100), end: CGPoint(x: 724, y: 924),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 
-    let ghost = ghostPath(k), eyes = eyesPath(k)
-    let top = gy(234) * k, hem = gy(754) * k
-
-    if size <= 32 {
-        // Solid ghost: dots do not survive this small.
-        ctx.saveGState()
-        let body = CGMutablePath(); body.addPath(ghost); body.addPath(eyes)
-        ctx.addPath(body); ctx.clip(using: .evenOdd)
-        let fill = CGGradient(colorsSpace: nil, colors: [cg(cobalt), cg(lilac), cg(mint)] as CFArray, locations: [0, 0.5, 1])!
-        ctx.drawLinearGradient(fill, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: hem), options: [])
-        ctx.restoreGState()
-    } else {
-        let cells: CGFloat = size >= 256 ? 34 : size >= 128 ? 20 : 12
-        let step = size / cells, dot = step * 0.72
-        let solidTo: CGFloat = 0.45, hemDensity: CGFloat = 0.25, drift: CGFloat = 110 * k, driftDensity: CGFloat = 0.25
-        var j = 0
-        while CGFloat(j) * step < size {
-            var i = 0
-            while CGFloat(i) * step < size {
-                let c = CGPoint(x: CGFloat(i) * step + step / 2, y: CGFloat(j) * step + step / 2)
-                defer { i += 1 }
-                if eyes.contains(c) { continue }
-                let y01 = (c.y - top) / (hem - top)
-                var density: CGFloat = 0
-                if ghost.contains(c) {
-                    density = y01 < solidTo ? 1.1 : 1.1 - (y01 - solidTo) / (1.02 - solidTo) * (1.1 - hemDensity)
-                } else if c.y > hem - step, c.y < hem + drift, c.x > gx(330) * k, c.x < gx(694) * k {
-                    density = driftDensity * (1 - (c.y - hem) / drift)
-                }
-                if density <= 0 || bayer[j % 4][i % 4] / 16 >= density { continue }
-                let bright = hash(i, j) > 0.72
-                // Bright dots lean toward white; the rest stay nearly opaque, so the ghost reads in the Dock.
-                let tint = ramp((c.x + c.y) / (2 * size))
-                ctx.setFillColor(bright ? cg(mix(tint, (1, 1, 1), 0.45)) : cg(mix(tint, (1, 1, 1), 0.08), 0.88))
-                ctx.fill(CGRect(x: c.x - dot / 2, y: c.y - dot / 2, width: dot, height: dot))
-            }
-            j += 1
+    let width: CGFloat = 490, radius = width / 2, left = 512 - radius
+    if pixels <= 32 {
+        // Solid: a dome, straight sides, three scallops, two eyes.
+        let top: CGFloat = 215, bottom: CGFloat = 800, w = width / 3
+        let ghost = CGMutablePath()
+        ghost.move(to: CGPoint(x: left, y: bottom))
+        ghost.addLine(to: CGPoint(x: left, y: top + radius))
+        ghost.addArc(center: CGPoint(x: 512, y: top + radius), radius: radius, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+        ghost.addLine(to: CGPoint(x: left + width, y: bottom))
+        for i in 0..<3 {
+            let x = left + width - CGFloat(i) * w
+            ghost.addCurve(to: CGPoint(x: x - w, y: bottom), control1: CGPoint(x: x - w * 0.25, y: bottom - 95),
+                           control2: CGPoint(x: x - w * 0.75, y: bottom - 95))
         }
-        // Glow around the dome only.
-        if cells > 14 {
-            ctx.saveGState()
-            ctx.clip(to: CGRect(x: 0, y: 0, width: size, height: top + (hem - top) * 0.55))
-            ctx.setShadow(offset: .zero, blur: size * 0.04, color: cg(mint, 0.9))
-            ctx.setLineWidth(max(1, size * 0.008))
-            ctx.addPath(ghost); ctx.replacePathWithStrokedPath(); ctx.clip()
-            let edge = CGGradient(colorsSpace: nil, colors: [cg(cobalt), cg(mint)] as CFArray, locations: [0, 1])!
-            ctx.drawLinearGradient(edge, start: .zero, end: CGPoint(x: size, y: size), options: [])
-            ctx.restoreGState()
+        ghost.closeSubpath()
+        for x: CGFloat in [512 - 98, 512 + 98] { ghost.addEllipse(in: CGRect(x: x - 48, y: 385, width: 96, height: 140)) }
+        ctx.addPath(ghost); ctx.clip(using: .evenOdd)
+        ctx.drawLinearGradient(gradient(head, hem), start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: bottom), options: [])
+        return rep
+    }
+
+    let columns = 14, rows = 16, drift = 2
+    let step = width / CGFloat(columns), dot = step * 0.8
+    let top = 512 - CGFloat(rows + drift - 1) * step / 2
+    let solidRows = 9
+    func isEye(_ c: Int, _ r: Int) -> Bool { (5..<8).contains(r) && ((3..<5).contains(c) || (9..<11).contains(c)) }
+    for r in 0..<(rows + drift) {
+        for c in 0..<columns where !isEye(c, r) {
+            let x = left + (CGFloat(c) + 0.5) * step, y = top + (CGFloat(r) + 0.5) * step
+            if y < top + radius, hypot(x - 512, y - (top + radius)) > radius { continue }   // outside the dome
+            if r >= solidRows {
+                let t = CGFloat(r - solidRows) / CGFloat(rows + drift - solidRows)
+                if bayer[r % 4][c % 4] / 16 >= 1 - t * 0.92 { continue }
+            }
+            let color = mix(head, hem, CGFloat(r) / CGFloat(rows))
+            ctx.setFillColor(cg(hash(c, r) > 0.7 ? mix(color, (1, 1, 1), 0.6) : color))
+            ctx.fill(CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
         }
     }
-    ctx.restoreGState()
-    NSGraphicsContext.restoreGraphicsState()
     return rep
 }
 
 for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 64), ("128x128", 128),
                    ("128x128@2x", 256), ("256x256", 256), ("256x256@2x", 512), ("512x512", 512), ("512x512@2x", 1024)] {
-    let data = draw(size: CGFloat(px)).representation(using: .png, properties: [:])!
+    let data = draw(pixels: px).representation(using: .png, properties: [:])!
     try! data.write(to: URL(fileURLWithPath: "\(out)/icon_\(name).png"))
 }
 print("wrote \(out)")

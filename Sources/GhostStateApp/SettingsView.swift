@@ -2,6 +2,20 @@ import AppKit
 import GhostCore
 import SwiftUI
 
+/// The two looks of the app's icon (scripts/make-icon.swift draws both).
+enum AppIconChoice: String, CaseIterable, Identifiable {
+    case violet, dark
+    static let key = "appIcon"
+    static var saved: AppIconChoice { UserDefaults.standard.string(forKey: key).flatMap(AppIconChoice.init) ?? .violet }
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var image: NSImage? { Bundle.main.image(forResource: self == .violet ? "AppIcon" : "AppIconDark") }
+
+    /// Changes the Dock icon of the running app. The app on disk is left alone: writing an icon into
+    /// it would break its signature. Violet is the app's own icon, so it needs no override.
+    @MainActor func apply() { NSApp.applicationIconImage = self == .violet ? nil : image }
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @AppStorage("showInDock") private var showInDock = true
@@ -13,7 +27,25 @@ struct SettingsView: View {
     @AppStorage("notifyFinished") private var notifyFinished = true
     @AppStorage("notifyMemory") private var notifyMemory = true
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.violet
     @State private var toolStatus: CommandLineTool.Status = .notInstalled
+
+    private func iconButton(_ choice: AppIconChoice) -> some View {
+        let on = appIcon == choice
+        return Button { appIcon = choice } label: {
+            VStack(spacing: 4) {
+                if let image = choice.image { Image(nsImage: image).resizable().frame(width: 56, height: 56) }
+                Text(choice.title).font(.caption.weight(on ? .semibold : .regular)).foregroundStyle(on ? Spectral.ink : Spectral.inkSecondary)
+            }
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(on ? Spectral.cobalt.opacity(0.12) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(on ? Spectral.cobalt : .clear, lineWidth: 1.5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(choice.title) app icon")
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
 
     var body: some View {
         Form {
@@ -80,6 +112,16 @@ struct SettingsView: View {
                     Text("Dark").tag("dark")
                 }
                 Toggle("Open at login", isOn: Binding(get: { loginItem }, set: { app.opensAtLogin = $0; loginItem = app.opensAtLogin })).accessibilityLabel("Open at login")
+                // Hidden in a `swift run` build, which has no icon files.
+                if AppIconChoice.allCases.allSatisfy({ $0.image != nil }) {
+                    LabeledContent {
+                        HStack(spacing: 12) { ForEach(AppIconChoice.allCases) { iconButton($0) } }
+                    } label: {
+                        Text("App icon")
+                        Text("Shown in the Dock while Ghost State is open. Finder, and the Dock when it's closed, show Violet.")
+                    }
+                    .onChange(of: appIcon) { appIcon.apply() }
+                }
                 Toggle("Show in Dock", isOn: $showInDock).accessibilityLabel("Show in Dock")
                     .onChange(of: showInDock) { applyDockPolicy(showInDock) }
                 Text("The menu bar icon is always there. Closing the window keeps models running.")
