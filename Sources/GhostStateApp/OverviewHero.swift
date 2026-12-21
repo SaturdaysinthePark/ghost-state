@@ -22,7 +22,7 @@ struct OverviewHero: View {
                     Text("No model running").font(.title2.weight(.semibold))
                     // Until both have happened once, the empty hero is the way in (UX O2).
                     if app.everStarted && app.everConnected {
-                        Text("Start one below, or point a tool at the router: it starts the model a request names.")
+                        Text("Start one below").help("Or point a tool at the router: it starts the model a request names.")
                             .foregroundStyle(Spectral.inkSecondary)
                     } else {
                         NextStep(number: 1, title: "Start a model", detail: "Pick one below that fits; it loads in a few seconds.",

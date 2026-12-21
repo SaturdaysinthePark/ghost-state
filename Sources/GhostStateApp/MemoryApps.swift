@@ -8,13 +8,17 @@ struct AppsMemoryCard: View {
     @Environment(AppModel.self) private var app
     @State private var showAll = false
 
+    private var figures: String {
+        "Activity Monitor's figures. They include memory macOS has compressed, so they add up to more than Apps on the Memory card. Quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now."
+    }
+
     var body: some View {
         let apps = app.appUsage
         let cats = AppMemory.byCategory(apps)
         let shown = Array(apps.filter { $0.bundlePath != nil }.prefix(showAll ? 20 : 6))
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                CardTitle(title: "What's using memory", systemImage: "square.stack.3d.up")
+                CardTitle(title: "What's using memory", systemImage: "square.stack.3d.up").help(figures)
                 Spacer()
                 if let t = app.appsUpdated {
                     Text("Updated \(t.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(Spectral.inkTertiary)
@@ -25,13 +29,13 @@ struct AppsMemoryCard: View {
             } else {
                 HalftoneBar(segments: segments(cats))
                 FlowRow(spacing: 14) {
-                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c)) }
+                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c), info: figures) }
                     if let models = modelsBytes, models > 0 {
-                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac)
+                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac, info: "The models running now: their weights, context and working memory.")
                     }
                     if let wired = wiredBytes, wired > 0 {
-                        LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor)
-                            .help("Wired memory: the kernel, graphics and system extensions. No app owns it and nothing can quit it.")
+                        LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor,
+                                   info: "Wired memory: the kernel, graphics and system extensions. No app owns it and nothing can quit it.")
                     }
                 }
                 let background = AppMemory.biggestBackground(apps)
@@ -47,8 +51,6 @@ struct AppsMemoryCard: View {
                     }
                 }
                 HStack {
-                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so they add up to more than Apps on the Memory card, and quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
-                        .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if apps.filter({ $0.bundlePath != nil }).count > 6 {
                         Button(showAll ? "Show Fewer" : "Show More") { withAnimation(Spectral.quick) { showAll.toggle() } }

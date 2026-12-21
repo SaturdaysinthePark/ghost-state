@@ -118,17 +118,6 @@ struct MenuBarView: View {
     }
 }
 
-/// The menu bar icon: a filled glyph while a model is loaded.
-struct MenuBarIcon: View {
-    @Environment(AppModel.self) private var app
-    var body: some View {
-        let running = app.runningEngine != nil
-        Image(systemName: running ? "brain.head.profile.fill" : "brain.head.profile")
-            .symbolEffect(.pulse, isActive: app.isBusy)
-            .accessibilityLabel(running ? "Ghost State: model running" : "Ghost State")
-    }
-}
-
 /// A small dot for whether a model fits in memory now: green, amber or red; grey when unknown.
 struct FitDot: View {
     let verdict: FitEstimate.Verdict?

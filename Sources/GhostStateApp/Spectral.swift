@@ -397,6 +397,9 @@ struct LegendItem: View {
     let value: String
     let color: Color
     var sparse = false
+    /// What the figure means, shown on hover: the screen itself keeps to names and figures.
+    var info: String? = nil
+    @State private var hovering = false
     var body: some View {
         HStack(spacing: 6) {
             HalftoneSwatch(color: color, sparse: sparse)
@@ -404,6 +407,11 @@ struct LegendItem: View {
             if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink) }
         }
         .font(.caption)
+        // A faint highlight says there is more to read here, without moving anything.
+        .background { if hovering, info != nil { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Spectral.inset).padding(.horizontal, -5).padding(.vertical, -3) } }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(info ?? "")
         .accessibilityElement(children: .combine)
     }
 }

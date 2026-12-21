@@ -61,9 +61,9 @@ struct HistoryChart: View {
                 }
                 .frame(height: 170)
                 FlowRow(spacing: 14) {
-                    LegendItem(name: "Free", value: "", color: Spectral.mint)
-                    LegendItem(name: "Swap", value: "", color: Spectral.amber)
-                    LegendItem(name: "Model", value: "", color: Spectral.cobalt)
+                    LegendItem(name: "Free", value: "", color: Spectral.mint, info: "Room for a model or more apps, as Activity Monitor counts it.")
+                    LegendItem(name: "Swap", value: "", color: Spectral.amber, info: Glossary.Term.swap.explanation)
+                    LegendItem(name: "Model", value: "", color: Spectral.cobalt, info: "What the running models held, only while one was loaded.")
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 2).fill(Spectral.amber.opacity(0.25)).frame(width: 11, height: 11)
                         Text("Memory pressure raised").foregroundStyle(Spectral.inkSecondary)

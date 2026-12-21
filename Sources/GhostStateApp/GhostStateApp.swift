@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // `swift run` builds are plain executables: make them behave like an app with a Dock icon.
         let show = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
+        // Explanations live in hovers rather than on the screens, so they come up quickly (macOS waits over a second).
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
         MainActor.assumeIsolated {
             applyDockPolicy(show)
             AppIconChoice.saved.apply()

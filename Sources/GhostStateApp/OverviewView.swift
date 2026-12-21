@@ -94,24 +94,23 @@ struct MemoryCard: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
-                    Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary)
+                    Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText()).help(Self.free)
+                    Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary).help(Self.free)
                     if let limit = memory.gpuLimitBytes {
                         Text("GPU limit \(GPULimitText.gb(limit))").font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
-                            .help("The most macOS lets models hold on the GPU at once. \(GPULimitText.detail(memory)) Details are under Where memory goes; Settings can change it.")
+                            .help("The most macOS lets models hold on the GPU at once. \(GPULimitText.detail(memory)) Settings can change it.")
                     }
                 }
-                Text("Free is what Activity Monitor leaves: room for a model or more apps. It includes file cache, which macOS gives back as soon as something needs it.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
             }
             // One bar for all of it, in the legend's order; the empty dots are the free part.
             MemoryBar(memory: memory)
             FlowRow(spacing: 14) {
                 // A running model's weights are held by the GPU, which macOS counts as wired.
-                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac)
-                LegendItem(name: "Apps (in memory now)", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt)
-                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true)
-                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
+                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac, info: Glossary.Term.wired.explanation)
+                LegendItem(name: "Apps (in memory now)", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt,
+                           info: "What open apps and background processes hold in memory right now, not counting what macOS has compressed or moved to disk.")
+                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true, info: Glossary.Term.compressed.explanation)
+                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline, info: Self.free)
             }
             Spacer(minLength: 0)
             SwapLine(memory: memory)
@@ -119,6 +118,7 @@ struct MemoryCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .spectralCard(padding: 20)
     }
+    private static let free = "Room for a model or more apps, as Activity Monitor counts it. It includes file cache, which macOS gives back as soon as something needs it."
     private var appsGB: Double {
         max(0, memory.totalGB - memory.availableGB - memory.wiredGB - Double(memory.compressedBytes) / 1_073_741_824)
     }
@@ -135,12 +135,6 @@ struct SwapLine: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
                 Text("Swap").font(.callout.weight(.semibold))
-                // The explanation gives way first; the figure never truncates (UX O4).
-                ViewThatFits(in: .horizontal) {
-                    Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
-                }
-                .help("Memory macOS has moved to disk")
                 Spacer(minLength: 4)
                 Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.memory(memory.swapUsedBytes)) of \(Fmt.memory(memory.swapTotalBytes))")
                     .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
@@ -149,15 +143,15 @@ struct SwapLine: View {
             if memory.swapTotalBytes > 0 {
                 HalftoneBar(segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)], height: 10)
             }
-            if gb >= 2 {
-                Text(gb >= 8
-                     ? "A lot is on disk, so switching apps and the model's answers will be slow. Stopping the model, a shorter context, or quitting apps you are not using brings it back."
-                     : "Some memory is on disk. Fine for now; if the Mac feels slow, quit apps you are not using.")
+            // Said on the card only when it calls for doing something; the rest is in the hover.
+            if gb >= 8 {
+                Text("A lot is on disk, so apps and answers will be slow. Stop a model or quit apps to bring it back.")
                     .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(12)
         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        .help(Glossary.Term.swap.explanation + (gb >= 2 && gb < 8 ? " This much is fine for now; if the Mac feels slow, quit apps you are not using." : ""))
         .accessibilityElement(children: .combine)
     }
 }

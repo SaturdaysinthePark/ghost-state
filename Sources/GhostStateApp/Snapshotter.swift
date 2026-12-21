@@ -22,6 +22,7 @@ import SwiftUI
                 }
                 NSApp.terminate(nil)
             }
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
             if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
                 for item in only {
                     for light in [false, true] {
@@ -44,6 +45,7 @@ import SwiftUI
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                        to: "\(dir)/\(item.rawValue).png")
             }
+            await menuBarIcons(to: "\(dir)/menubar-icon.png")
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
             await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
             await render(WelcomeView().environment(app), size: NSSize(width: 580, height: 480), to: "\(dir)/welcome.png")
@@ -77,6 +79,22 @@ import SwiftUI
             }
             NSApp.terminate(nil)
         }
+    }
+
+    /// The menu bar ghost at real size among ordinary symbols, on a dark bar, a light one and a mid-tone one, and enlarged.
+    static func menuBarIcons(to path: String) async {
+        let looks = [(false, false), (false, true), (true, false), (true, true)]
+        // Drawn twice: the ghost picks its colours by the appearance it is drawn in.
+        for light in [false, true] { await render(VStack(spacing: 0) {
+            ForEach([(Color(white: 0.16), Color.white), (Color(white: 0.95), .black), (Color(red: 0.45, green: 0.5, blue: 0.62), .white)], id: \.0) { bar, ink in
+                HStack(spacing: 14) {
+                    ForEach(["wifi", "battery.75percent"], id: \.self) { Image(systemName: $0).foregroundStyle(ink) }
+                    ForEach(looks.indices, id: \.self) { Image(nsImage: MenuBarGhost.image(running: looks[$0].0, moved: looks[$0].1)) }
+                    ForEach(looks.indices, id: \.self) { Image(nsImage: MenuBarGhost.image(running: looks[$0].0, moved: looks[$0].1)).resizable().interpolation(.none).frame(width: 60, height: 72) }
+                }
+                .frame(maxWidth: .infinity).frame(height: 90).background(bar)
+            }
+        }, size: NSSize(width: 520, height: 270), to: light ? path.replacingOccurrences(of: ".png", with: "-light.png") : path, light: light, settle: 0.5) }
     }
 
     /// `Ghost State --perf`: shows each screen for a while, as if someone were watching it, and

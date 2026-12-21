@@ -23,6 +23,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - The GPU memory limit, the most macOS lets models hold, is shown on Overview and counted in every "fits".
   Settings can change it until the next restart (macOS asks for your password).
 
+**Menu bar**
+- The app icon's ghost, in colour: violet while nothing runs, whole and turning mint while a model does.
+
 **Faster**
 - A model file's details are read again only when the file changes, so a request no longer waits about a
   second for the model list.
