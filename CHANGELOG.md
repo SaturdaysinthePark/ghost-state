@@ -5,6 +5,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 ## Unreleased (0.3)
 
 **Pictures**
+- A new Images screen: describe a picture, or start from one of yours, and watch it being drawn. Pictures
+  are kept on your Mac with their words, settings and seed.
+- The sidebar has a **Playground** section for Chat, Images and Compare. Connect is now under System.
 - A new engine, stable-diffusion.cpp, makes pictures on your Mac with FLUX.2 klein 4B (which also changes
   pictures you give it) and Z-Image Turbo. Installed from its GitHub release, checked against its checksum.
 - The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early

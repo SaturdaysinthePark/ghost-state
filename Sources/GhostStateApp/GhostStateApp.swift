@@ -38,7 +38,7 @@ struct GhostStateApp: App {
                 Button("Command Palette…") { app.showPalette = true }
                     .keyboardShortcut("k")
             }
-            // ⌘1–⌘8: each screen, in the sidebar's order.
+            // ⌘1–⌘9: each screen, in the sidebar's order.
             CommandMenu("Go") {
                 ForEach(Array(SidebarItem.allCases.enumerated()), id: \.element) { i, item in
                     Button(item.title) { app.linkScreen = item }
@@ -81,14 +81,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, models, discover, chat, compare, connect, engines, activity
+    case overview, models, discover, chat, images, compare, connect, engines, activity
     /// The item itself, so List rows carry the same type as the selection binding
     /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
     var id: SidebarItem { self }
     var title: String { rawValue.capitalized }
     /// The sidebar, grouped by what you are doing.
     static let groups: [(title: String, items: [SidebarItem])] = [
-        ("", [.overview]), ("Library", [.models, .discover]), ("Use", [.chat, .compare, .connect]), ("System", [.engines, .activity]),
+        ("", [.overview]), ("Library", [.models, .discover]), ("Playground", [.chat, .images, .compare]), ("System", [.connect, .engines, .activity]),
     ]
     var symbol: String {
         switch self {
@@ -96,6 +96,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .models: return "shippingbox"
         case .discover: return "sparkle.magnifyingglass"
         case .chat: return "bubble.left.and.bubble.right"
+        case .images: return "photo"
         case .compare: return "rectangle.split.2x1"
         case .connect: return "point.3.filled.connected.trianglepath.dotted"
         case .engines: return "gearshape.2"
@@ -131,6 +132,7 @@ struct MainView: View {
             case .models: ModelsView()
             case .discover: DiscoverView()
             case .chat: ChatView()
+            case .images: ImagesView()
             case .compare: CompareView()
             case .connect: ConnectView()
             case .engines: EnginesView()

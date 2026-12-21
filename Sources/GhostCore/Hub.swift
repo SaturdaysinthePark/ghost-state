@@ -76,7 +76,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// What Ghost State runs, shown under any "can't run" reason.
-    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through ComfyUI."
+    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through stable-diffusion.cpp (the Images screen lists them) or ComfyUI."
 
     /// The repository's model name without its format or size suffix, to find other versions of it:
     /// "Muse-Glimmer-1.5-30B-GGUF" and "…-30B-INT4" → "Muse-Glimmer-1.5-30B".

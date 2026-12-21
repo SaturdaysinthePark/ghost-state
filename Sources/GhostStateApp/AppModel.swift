@@ -21,6 +21,8 @@ final class AppModel {
     /// The engine the Engines screen should show when it opens (a link from a model to its missing engine).
     var linkEngine: String?
     func showEngine(_ id: String?) { linkEngine = id; linkScreen = .engines }
+    /// The Images screen's work: kept here, so a picture being drawn goes on while another screen is open.
+    let images = ImageStudio()
     /// The ⌘K command palette is open.
     var showPalette = false
     /// A start waiting on the "Start model?" preview.

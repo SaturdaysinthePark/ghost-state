@@ -89,6 +89,14 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
         return out
     }
 
+    /// The files of this model that are not in `folders` yet: `model` (one of `models`), unless some version
+    /// of the drawing model is there, and each part nothing fits.
+    public func filesToGet(_ model: File, in folders: [String]) -> [File] {
+        let files = folders.filter { Files.isDirectory(atPath: $0) }.flatMap { Files.walkFiles($0) }
+        let found = find(in: files)
+        return (files.contains { ImageModelSet.of(file: $0)?.id == id } ? [] : [model]) + parts.filter { found[$0.role.rawValue] == nil }.map(\.file)
+    }
+
     /// The parts `model` still needs on this Mac.
     public func missing(for model: ModelRecord) -> [Part] { parts.filter { model.companions.imageParts[$0.role.rawValue] == nil } }
 

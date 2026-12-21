@@ -14,6 +14,25 @@ import SwiftUI
             for _ in 0..<100 where app.state == nil || app.models.isEmpty || app.library == nil {
                 try? await Task.sleep(for: .milliseconds(200))
             }
+            // GHOSTSTATE_SNAPSHOT_SCREENS=images,chat: only those, whole pages rather than a window's worth, dark and light.
+            if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
+                for item in only {
+                    for light in [false, true] {
+                        await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
+                    }
+                }
+                // GHOSTSTATE_SNAPSHOT_PROMPT: also makes a real picture through the Images screen, and shows it on the way and done.
+                if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PROMPT"], let m = app.models.first(where: { $0.engines.contains("sdcpp") }), let set = ImageModelSet.of(file: m.path) {
+                    app.images.model = m.name; app.images.prompt = words; app.images.count = 2
+                    app.images.draw(set: set, port: app.routerPort)
+                    for i in 1...40 where app.images.drawing {
+                        await render(MainView(initial: .images).environment(app), size: NSSize(width: 1180, height: 760), to: "\(dir)/images-drawing-\(i).png", settle: 1.5)
+                    }
+                    await render(MainView(initial: .images).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/images-done.png")
+                    if let p = app.images.problem { print("problem: \(p)") }
+                }
+                NSApp.terminate(nil)
+            }
             for item in SidebarItem.allCases {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                        to: "\(dir)/\(item.rawValue).png")

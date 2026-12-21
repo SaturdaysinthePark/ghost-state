@@ -82,6 +82,12 @@ every tool one address.
 - **Idle unloading** stops a model after a set time without requests; with it off, an **idle
   reminder** (a notification with a Stop button) says when a model has sat unused for a while.
 
+**A playground for trying models**
+- **Chat** with any model, with pictures for the ones that can see.
+- **Images**: describe a picture and watch it being drawn on your Mac, or give it one to change. Every
+  picture is kept with its words, settings and seed, as an ordinary PNG file.
+- **Compare** two models, or one model on two engines, on the same prompt.
+
 **One address for every model**
 - A local router at `http://127.0.0.1:47821/v1` speaks the **OpenAI (Chat Completions and Responses) and Anthropic APIs**. Ask for
   any model by name and Ghost State starts it on the right engine, switching models when needed.

@@ -139,6 +139,48 @@ func makeImageChecks() -> [Check] { [
             expectEqual(last?["seed"]?.numberValue, 3)
         }
     }),
+    ("images: the Images screen's own client follows a drawing to the picture, and passes on why one failed", {
+        try await withImages(genSeconds: 1) { _, base in
+            let port = URL(string: base)!.port!
+            var steps = 0, early = 0, seeds: [Int] = []
+            for try await e in RouterImages.stream(RouterImages.body(model: "flux-2-klein-4b-Q4_0", prompt: "a fox", count: 2, width: 512, height: 512, steps: nil, seed: 5, picture: nil), port: port) {
+                switch e {
+                case .progress(_, let step, _): if step != nil { steps += 1 }
+                case .preview: early += 1
+                case .picture(_, let seed): seeds.append(seed)
+                }
+            }
+            expect(steps > 0, "no steps"); expectEqual(seeds, [5, 6])
+            var why = ""
+            do { for try await _ in RouterImages.stream(["prompt": "fail"], port: port) {} } catch { why = error.localizedDescription }
+            expectEqual(why, "out of paint")
+            do { for try await _ in RouterImages.stream(["prompt": ""], port: port) {} } catch { why = error.localizedDescription }
+            expect(why.contains("Say what to draw"), why)
+        }
+    }),
+    ("images: pictures are kept with their settings, under names Finder can sort", {
+        let store = PictureStore(folder: URL(fileURLWithPath: tempDir() + "/pictures"))
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        let p = MadePicture(prompt: "A fox/../ reading: “news” in a very long Paris café scene that goes on", model: "m", width: 512, height: 512, steps: 4, seed: 7, seconds: 2, created: when)
+        let a = try store.save(Data("one".utf8), p)
+        var q = p; q.id = "b"; q.created = when.addingTimeInterval(1)
+        let b = try store.save(Data("two".utf8), q)
+        expect(a.file != b.file && a.file.contains("A fox reading news in a very long Paris") && !a.file.contains("/"), "\(a.file) \(b.file)")
+        expectEqual(store.all().map(\.id), ["b", p.id])
+        expectEqual(try Data(contentsOf: store.url(store.all()[1])), Data("one".utf8))
+        try FileManager.default.removeItem(at: store.url(a))
+        expectEqual(store.all().map(\.id), ["b"])
+    }),
+    ("images: what a model still needs, and a line for Terminal that survives quotes", {
+        let dir = tempDir(), klein = ImageModelSet.all[0]
+        expectEqual(klein.filesToGet(klein.models[0], in: [dir]).count, 3)
+        writeFile(dir + "/" + kleinFiles[1], bytes: 10)
+        expectEqual(ImageModelSet.all[1].filesToGet(ImageModelSet.all[1].models[0], in: [dir]).map(\.name), ["z_image_turbo-Q4_K.gguf", "ae.safetensors"])   // the text encoder is shared
+        writeFile(dir + "/x/flux-2-klein-4b-Q8_0.gguf", bytes: 10)
+        expectEqual(klein.filesToGet(klein.models[0], in: [dir]).map(\.name), ["full_encoder_small_decoder.safetensors"])   // another version of it will do
+        let line = RouterImages.curl(["prompt": "the fox's den", "n": 1], port: 47821)
+        expect(line.contains(#"the fox'\''s den"#) && line.contains("/v1/images/generations"), line)
+    }),
     ("images: hanging up cancels the drawing", {
         try await withImages(genSeconds: 20) { h, base in
             let task = Task {
