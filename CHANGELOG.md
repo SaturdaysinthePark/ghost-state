@@ -4,6 +4,19 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.2)
 
+**Several models at once**
+- A model you start stays beside the ones running when they fit together; Overview shows a card for each,
+  and says what starting another would stop. Mark one **Keep loaded** so it is never stopped to make room.
+- llama.cpp, MLX and MLX Vision can each run several models.
+
+**Settings per model**
+- Temperature, Top P, Top K, the longest answer, requests at once and when it stops for being idle, in the
+  model's panel. They fill in what a tool doesn't send itself.
+
+**Chat**
+- Pictures: add, drop or paste them, for models that can see. They are made smaller and lose their
+  metadata (such as where a photo was taken) before they are sent, and are kept in the chat's own file.
+
 **Engines**
 - oMLX: MLX models with prompts remembered on the SSD, so long coding sessions don't reread them.
 - MLX Vision (mlx-vlm): MLX models that read images or sound.

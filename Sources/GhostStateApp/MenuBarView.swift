@@ -43,7 +43,8 @@ struct MenuBarView: View {
                         Button("Cancel") { app.stop(e.id) }.controlSize(.small)
                             .help("Stops \(e.name) and frees what it has loaded so far")
                     }
-                } else if let e = app.runningEngine, let run = e.run {
+                } else if !app.runningEngines.isEmpty {
+                    ForEach(app.runningEngines) { e in if let run = e.run {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
@@ -69,6 +70,7 @@ struct MenuBarView: View {
                         }
                         .controlSize(.small)
                     }
+                    } }
                 } else {
                     Text("No model running").foregroundStyle(.secondary).font(.callout)
                     // Favorites, then recent, then the smallest; each with whether it fits now (UX B1).

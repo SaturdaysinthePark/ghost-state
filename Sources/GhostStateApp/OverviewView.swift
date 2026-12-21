@@ -15,10 +15,11 @@ struct OverviewView: View {
                     if let w = app.state?.waiting, !w.isEmpty { WaitingBanner(waiting: w) }
                     if let p = app.pressureNotice { PressureBanner(notice: p) }
                     OverviewHero()
-                    ForEach(app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }) { e in
-                        RunningEngineCard(engine: e)
-                    }
-                    if app.runningEngine == nil { QuickStartCard() }
+                    // With several running, the start list comes before each one's details, not a page below them.
+                    let running = app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }
+                    if running.count > 1 { QuickStartCard() }
+                    ForEach(running) { e in RunningEngineCard(engine: e) }
+                    if running.count <= 1 { QuickStartCard() }
                     // Side by side at the same height: the headline numbers first.
                     HStack(alignment: .top, spacing: 16) {
                         MemoryCard(memory: app.memory ?? s.system, modelRunning: app.runningEngine != nil)
@@ -294,12 +295,20 @@ struct QuickStartCard: View {
     @Environment(AppModel.self) private var app
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CardTitle(title: "Start a model", systemImage: "play.circle")
+            HStack(spacing: 8) {
+                CardTitle(title: "Start a model", systemImage: "play.circle")
+                if !app.runningEngines.isEmpty {
+                    Text("When another model is running:").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                    SegmentChips(options: [(true, "Keep both if they fit"), (false, "Stop the other one")], selection: Binding(
+                        get: { app.keepSeveral }, set: { var s = GhostSettings(); s.keepSeveral = $0; app.updateRouter(s) }))
+                        .help("Also for tools that ask for a model. A model marked Keep loaded is never stopped.")
+                }
+            }
             if app.textModels.isEmpty {
                 Text(app.loadingModels ? "Looking for models…" : "No runnable language models found. Add a folder in Settings.")
                     .foregroundStyle(.secondary)
             }
-            let ordered = app.quickStartModels
+            let ordered = app.quickStartModels.filter { !app.isRunning($0) }
             ForEach(ordered.prefix(6)) { m in
                 HStack {
                     FavoriteStar(model: m)
@@ -309,6 +318,9 @@ struct QuickStartCard: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if let effect = app.startEffect(m) {
+                        Text(effect.text).font(.callout).foregroundStyle(effect.stops ? Spectral.amber : Spectral.ok).lineLimit(1)
+                    }
                     StartButton(model: m)
                 }
                 .padding(.vertical, 2)

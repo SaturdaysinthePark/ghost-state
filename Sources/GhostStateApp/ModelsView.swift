@@ -551,6 +551,7 @@ struct ModelInspector: View {
                 if model.companions.visionProjector != nil {
                     settingRow("Images") { Toggle("Read images (vision)", isOn: $vision).toggleStyle(.checkbox) }
                 }
+                if model.kind == .text { TuningRows(model: model, engineID: engineID) }
             }
             .font(.callout)
 
@@ -581,8 +582,8 @@ struct ModelInspector: View {
                 if let note = app.engineBusyNote {
                     Text(note).font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
-                if let other = app.runningEngine, other.run?.modelID != model.id {
-                    Text("Stops \(other.run?.modelName ?? other.name) first.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                if let effect = app.startEffect(model) {
+                    Text(effect.text + ".").font(.caption).foregroundStyle(effect.stops ? Spectral.amber : Spectral.ok)
                 }
             }
             if model.kind == .text {
@@ -1004,5 +1005,60 @@ enum ParamBand: String, CaseIterable, Identifiable {
         case .to30: return b >= 10 && b <= 30
         case .over30: return b > 30
         }
+    }
+}
+
+/// How one model answers and how it is kept running: rows of the model panel's settings grid. Each is
+/// saved as it is chosen, and used for the app, the command line and every tool.
+struct TuningRows: View {
+    @Environment(AppModel.self) private var app
+    let model: ModelRecord
+    let engineID: String
+
+    var body: some View {
+        let t = app.tuning(model.id)
+        heading("Answers", "Used when a request doesn't set its own. A tool that sends a temperature, say, keeps it. They apply from the next request.")
+        row("Temperature", "Lower is steadier, higher is more varied.") {
+            Dropdown(choices(t.temperature, [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1, 1.2]) { String(format: "%g", $0) }, selection: bind(\.temperature))
+        }
+        row("Top P", "Only the likeliest words, together this probable, are considered.") {
+            Dropdown(choices(t.topP, [0.8, 0.9, 0.95, 1]) { String(format: "%g", $0) }, selection: bind(\.topP))
+        }
+        row("Top K", "Only this many of the likeliest words are considered.") {
+            Dropdown(choices(t.topK, [0, 20, 40, 64]) { $0 == 0 ? "Off" : "\($0)" }, selection: bind(\.topK))
+        }
+        row("Longest answer", "An answer is cut off here.") {
+            Dropdown(choices(t.maxTokens, [1024, 2048, 4096, 8192, 16384, 32768], none: "No limit") { "\(Fmt.tokens($0)) tokens" }, selection: bind(\.maxTokens))
+        }
+        heading("Running", nil)
+        if ModelTuning.parallelEngines.contains(engineID) {
+            row("At once", "How many requests are answered together. More share the context, and each is slower. Needs the model restarted.") {
+                Dropdown(choices(t.parallel, [1, 2, 4, 8, 16]) { $0 == 1 ? "1 request" : "\($0) requests" }, selection: bind(\.parallel))
+            }
+        }
+        row("When idle", "When it is stopped to free memory.") {
+            Dropdown(choices(t.idleMinutes, [0, 15, 30, 60, 120], none: "As in Settings (\(app.idleMinutes.map { "\($0) min" } ?? "never"))") { $0 == 0 ? "Never stop" : "Stop after \($0) min" },
+                     selection: bind(\.idleMinutes))
+                .disabled(t.keepLoaded == true)
+        }
+        GridRow { Color.clear.frame(width: 1, height: 1); KeepLoadedButton(modelID: model.id) }
+    }
+
+    private func heading(_ title: String, _ help: String?) -> some View {
+        Text(title).font(.callout.weight(.semibold)).padding(.top, 6).gridCellColumns(2).help(help ?? "")
+    }
+    private func row<C: View>(_ label: String, _ help: String, @ViewBuilder _ content: () -> C) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(Spectral.inkSecondary).gridColumnAlignment(.leading)
+            content().help(help)
+        }
+    }
+    /// Default first, then the usual values, with the saved one among them when it is another.
+    private func choices<V: Comparable & Hashable>(_ saved: V?, _ usual: [V], none: String = "Default", _ name: (V) -> String) -> [(V?, String)] {
+        let all = Set(usual + (saved.map { [$0] } ?? [])).sorted()
+        return [(nil, none)] + all.map { (Optional($0), name($0)) }
+    }
+    private func bind<V>(_ key: WritableKeyPath<ModelTuning, V?>) -> Binding<V?> {
+        Binding(get: { app.tuning(model.id)[keyPath: key] }, set: { v in app.setTuning(model.id) { $0[keyPath: key] = v } })
     }
 }

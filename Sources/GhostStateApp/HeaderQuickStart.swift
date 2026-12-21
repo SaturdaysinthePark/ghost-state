@@ -14,7 +14,9 @@ struct HeaderQuickStart: View {
                     GhostOrb(mode: e.status == .starting ? .loading(0.5) : generating ? .generating : .idle,
                              accent: generating ? Spectral.mint : Spectral.lilac, size: 20)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(run.modelName).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        let more = app.runningEngines.count - 1
+                        Text(run.modelName + (more > 0 ? "  +\(more)" : "")).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                            .help(app.runningEngines.compactMap { $0.run?.modelName }.joined(separator: "\n"))
                         Text(e.status == .starting ? "Starting on \(e.name)…"
                              : generating ? "\(Int(e.liveTokensPerSecond ?? 0)) tok/s on \(e.name)" : "Ready on \(e.name)")
                             .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1)

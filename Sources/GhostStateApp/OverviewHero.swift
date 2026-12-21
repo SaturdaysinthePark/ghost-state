@@ -7,10 +7,14 @@ struct OverviewHero: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        if let e = app.engines.first(where: { $0.status == .starting }) {
-            StartingCard(engine: e)
-        } else if let e = app.runningEngine, let run = e.run {
-            LiveCard(engine: e, run: run)
+        let starting = app.engines.first { $0.status == .starting }
+        let live = app.runningEngines.filter { $0.status != .starting }
+        if starting != nil || !live.isEmpty {
+            // A card for each model in memory (0.2, several at once).
+            VStack(spacing: 12) {
+                if let starting { StartingCard(engine: starting) }
+                ForEach(live) { e in if let run = e.run { LiveCard(engine: e, run: run, small: live.count > 1) } }
+            }
         } else {
             HStack(alignment: .center, spacing: 20) {
                 GhostOrb(mode: .stopped, size: 110)
@@ -39,6 +43,8 @@ struct LiveCard: View {
     @Environment(AppModel.self) private var app
     let engine: EngineState
     let run: EngineRun
+    /// Less tall, when it is one of several.
+    var small = false
 
     private var generating: Bool { (engine.liveTokensPerSecond ?? 0) > 0.5 }
     private var tools: [String] {
@@ -48,15 +54,15 @@ struct LiveCard: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 22) {
-            GhostOrb(mode: generating ? .generating : .idle, accent: generating ? Spectral.mint : Spectral.lilac, size: 120)
+            GhostOrb(mode: generating ? .generating : .idle, accent: generating ? Spectral.mint : Spectral.lilac, size: small ? 84 : 120)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkle").foregroundStyle(Spectral.mint)
-                    Text("\(ModelNames.title(name: run.modelName)) is live on \(engine.name)").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text("\(ModelNames.title(name: run.modelName)) is live on \(app.engineName(engine.id))").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if generating, let t = engine.liveTokensPerSecond {
-                        Text(String(format: "%.0f", t)).font(Spectral.number(44)).contentTransition(.numericText())
+                        Text(String(format: "%.0f", t)).font(Spectral.number(small ? 32 : 44)).contentTransition(.numericText())
                         Text("tok/s now").foregroundStyle(Spectral.inkSecondary)
                     } else if let last = engine.lastActive {
                         TimelineView(.periodic(from: .now, by: 30)) { ctx in
@@ -67,19 +73,44 @@ struct LiveCard: View {
                     }
                 }
                 HStack(spacing: 14) {
-                    Label(engine.name, systemImage: "gearshape.2")
+                    Label(app.engineName(engine.id), systemImage: "gearshape.2")
                     if let f = engine.footprintBytes { Label(Fmt.memory(f), systemImage: "memorychip") }
                     Label(tools.isEmpty ? "No tools in the last hour" : tools.joined(separator: ", "), systemImage: "point.3.filled.connected.trianglepath.dotted")
-                    if let m = app.idleMinutes { Label("Stops after \(m) min idle", systemImage: "moon.zzz") }
+                    if app.tuning(run.modelID).keepLoaded == true { Label("Never stops when idle", systemImage: "moon.zzz") }
+                    else if let m = app.idleMinutes(for: run.modelID) { Label("Stops after \(m) min idle", systemImage: "moon.zzz") }
                 }
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            KeepLoadedButton(modelID: run.modelID)
+            IconAction("Stop \(run.modelName)", systemImage: "stop.fill", tint: Spectral.danger) { app.stop(engine.id) }
+                .disabled(engine.status == .stopping || app.isEngineBusy)
         }
-        .spectralCard(padding: 22)
+        .spectralCard(padding: small ? 16 : 22)
         .particleBorder(radius: Spectral.Radius.card)
         .animation(Spectral.settle, value: generating)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Marks a model to stay in memory: not stopped to make room for another, nor for being idle.
+struct KeepLoadedButton: View {
+    @Environment(AppModel.self) private var app
+    let modelID: String
+    var body: some View {
+        let on = app.tuning(modelID).keepLoaded == true
+        Button { app.setTuning(modelID) { $0.keepLoaded = on ? nil : true } } label: {
+            Label("Keep loaded", systemImage: on ? "pin.fill" : "pin").font(.callout.weight(on ? .semibold : .regular))
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .foregroundStyle(on ? Spectral.surface : Spectral.inkSecondary)
+                .background(Capsule().fill(on ? Spectral.ink : Spectral.inset))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(on ? "Stays in memory until you stop it. Click to let Ghost State stop it for another model or when idle."
+                 : "Keep it in memory: not stopped to make room for another model, nor for being idle")
+        .accessibilityAddTraits(on ? [.isSelected] : [])
     }
 }
 
@@ -146,10 +177,10 @@ struct MemoryFlow: View {
         guard let s = app.state else { return ([], 0, nil) }
         let mem = app.memory ?? s.system
         let total = Double(mem.totalBytes), free = Double(mem.availableBytes)
-        let engine = app.runningEngine
-        let footprint = Double(engine?.footprintBytes ?? 0)
+        let engines = app.runningEngines
+        let footprint = Double(engines.compactMap(\.footprintBytes).reduce(0, +))
         // What of the model is in memory now (a mixture-of-experts model holds only the experts it has used).
-        let weights = min(footprint, Double(engine?.weightsInMemoryBytes ?? engine?.weightsBytes ?? 0)), working = max(0, footprint - weights)
+        let weights = min(footprint, Double(engines.compactMap { $0.weightsInMemoryBytes ?? $0.weightsBytes }.reduce(0, +))), working = max(0, footprint - weights)
         let system = max(0, total - free - footprint)
         // "macOS and apps" in two: wired memory no app owns, and the apps (models' pinned weights come off the wired part).
         let split = mem.systemSplit(systemBytes: UInt64(system), modelWeightsBytes: UInt64(weights))
@@ -169,7 +200,7 @@ struct MemoryFlow: View {
         }
         return ([Stage(title: "Installed", bytes: total, color: Spectral.cobalt),
                  systemStage,
-                 Stage(title: engine?.run.map { "\($0.modelName) weights" } ?? "Model weights", bytes: weights, color: Spectral.cobalt),
+                 Stage(title: engines.count == 1 ? "\(engines[0].run?.modelName ?? "Model") weights" : engines.isEmpty ? "Model weights" : "\(engines.count) models' weights", bytes: weights, color: Spectral.cobalt),
                  Stage(title: "Context and working", bytes: working, color: Spectral.lilac),
                  Stage(title: "Free", bytes: free, color: Spectral.mint)], free, nil)
     }

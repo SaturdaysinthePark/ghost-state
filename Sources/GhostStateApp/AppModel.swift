@@ -216,11 +216,11 @@ final class AppModel {
         let minutes = Self.reminderMinutes
         var notice: IdleNotice?
         for e in s.engines {
-            guard let run = e.run, e.status == .running, let last = e.lastActive else { continue }
+            guard let run = e.run, e.status == .running, let last = e.lastActive, tuning(run.modelID).keepLoaded != true else { continue }
             let pressure = s.system.pressure == .warning || s.system.pressure == .critical
             let due = Double(pressure ? min(10, minutes) : minutes) * 60
             // Only when Ghost State would not stop it itself before then.
-            if let unload = idleMinutes, unload > 0, unload <= (pressure ? min(10, minutes) : minutes) { continue }
+            if let unload = idleMinutes(for: run.modelID), unload <= (pressure ? min(10, minutes) : minutes) { continue }
             let idle = now.timeIntervalSince(last)
             guard minutes > 0, idle >= due else { continue }
             let n = IdleNotice(engineID: e.id, model: run.modelName, minutes: Int(idle / 60),
@@ -246,10 +246,51 @@ final class AppModel {
     // MARK: derived
 
     var engines: [EngineState] { state?.engines ?? [] }
-    /// The model in memory (Apple's runs alongside, so it comes second).
-    var runningEngine: EngineState? {
+    /// Every model in memory: language models first, then speech and embeddings beside them. Apple's
+    /// takes no memory of its own, so it counts only when nothing else runs.
+    var runningEngines: [EngineState] {
         let live = engines.filter { $0.run != nil && $0.status != .stopped }
-        return live.first { $0.id != "apple" } ?? live.first
+        let own = live.filter { $0.id != "apple" }
+        return own.isEmpty ? live : own.filter { !runsAlongside($0.id) } + own.filter { runsAlongside($0.id) }
+    }
+    /// The one to show where there is room for one: the language model used last.
+    var runningEngine: EngineState? {
+        let all = runningEngines, main = all.filter { !runsAlongside($0.id) }
+        return (main.isEmpty ? all : main).max { ($0.lastActive ?? $0.run?.startedAt ?? .distantPast) < ($1.lastActive ?? $1.run?.startedAt ?? .distantPast) }
+    }
+    func runsAlongside(_ engineID: String) -> Bool { adapter(EngineCopy.base(engineID))?.runsAlongside == true }
+
+    // MARK: several models at once
+
+    var keepSeveral: Bool { router.keepSeveral != false }
+    func tuning(_ modelID: String) -> ModelTuning { router.modelTuning?[modelID] ?? ModelTuning() }
+    func setTuning(_ modelID: String, _ change: (inout ModelTuning) -> Void) {
+        var t = tuning(modelID); change(&t)
+        var s = GhostSettings(); s.modelTuning = [modelID: t]
+        updateRouter(s)
+    }
+    /// Minutes without requests before this model is stopped; nil never.
+    func idleMinutes(for modelID: String) -> Int? {
+        let t = tuning(modelID)
+        return t.keepLoaded == true ? nil : (t.idleMinutes ?? idleMinutes).flatMap { $0 > 0 ? $0 : nil }
+    }
+    /// The models that would be stopped to start this one, by the helper's own rule.
+    func modelsToStop(for model: ModelRecord, on engineID: String, needs: Int64) -> [RunPlan.Running] {
+        guard let s = state, !runsAlongside(engineID) else { return [] }
+        return RunPlan.stops(starting: model.id, on: engineID, copies: adapter(engineID)?.runsSeveral == true ? EngineCopy.most : 1, needs: needs,
+                             available: Int64((fitMemory ?? s.system).availableBytes),
+                             running: RunPlan.running(s.engines, tuning: router.modelTuning, alongside: runsAlongside), keepSeveral: keepSeveral)
+            .filter { $0.modelID != model.id }
+    }
+    /// What starting a model does to the ones running, in a few words; nil when none is.
+    func startEffect(_ model: ModelRecord) -> (text: String, stops: Bool)? {
+        let others = runningEngines.filter { $0.run?.modelID != model.id && !runsAlongside($0.id) }
+        guard !others.isEmpty, let engine = preferredEngine(model) else { return nil }
+        let ctx = router.routerModelContext?[model.id] ?? router.routerContextTokens ?? 32768
+        guard let fit = fit(model, context: ctx, options: LaunchOptions(contextTokens: ctx)) else { return nil }
+        let stops = modelsToStop(for: model, on: engine, needs: fit.totalBytes)
+        if stops.isEmpty { return (others.count == 1 ? "Fits beside \(ModelNames.title(name: others[0].run?.modelName ?? ""))" : "Fits beside the \(others.count) running", false) }
+        return ("Would stop " + ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), true)
     }
     var runningJobs: [JobRecord] { state?.jobs.filter { $0.status == .running } ?? [] }
     var isBusy: Bool { !runningJobs.isEmpty }
@@ -272,7 +313,7 @@ final class AppModel {
     /// True while an engine is changing: started, stopped, installed, updated or benchmarked.
     /// Downloads and joins never block these.
     var isEngineWorkBusy: Bool { runningJobs.contains { ["start", "stop", "idle-stop", "install", "update", "benchmark"].contains($0.kind) } }
-    func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }
+    func engineName(_ id: String) -> String { let base = EngineCopy.base(id); return engines.first { $0.id == base }?.name ?? id }
     func isRunning(_ model: ModelRecord) -> Bool { engines.contains { $0.run?.modelID == model.id } }
     /// The engine a model starts on unless one is picked (the same rule the router uses).
     func preferredEngine(_ model: ModelRecord) -> String? {
@@ -654,10 +695,14 @@ final class AppModel {
 
     /// What starting `model` would do now.
     func impact(_ model: ModelRecord, engineID: String, options: LaunchOptions) -> StartImpact? {
-        guard let fit = fit(model, context: options.contextTokens ?? 32768, options: options, engineID: engineID) else { return nil }
-        let other = runningEngine.flatMap { e -> (name: String, bytes: Int64)? in
-            guard let r = e.run, r.modelID != model.id else { return nil }
-            return (r.modelName, Int64(e.footprintBytes ?? 0))
+        guard var fit = fit(model, context: options.contextTokens ?? 32768, options: options, engineID: engineID) else { return nil }
+        let stops = modelsToStop(for: model, on: engineID, needs: fit.totalBytes)
+        let other: (name: String, bytes: Int64)? = stops.isEmpty ? nil
+            : (ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), stops.reduce(0) { $0 + $1.bytes })
+        // Room is what is free now plus what those free, not everything that runs.
+        if let s = state {
+            let same = s.engines.filter { $0.run?.modelID == model.id }.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+            fit.budgetBytes = min(Int64((fitMemory ?? s.system).availableBytes) + (other?.bytes ?? 0) + same, Int64(s.system.totalBytes))
         }
         let speed = SpeedEstimate.estimate(model: model, engineID: engineID, models: models, benchmarks: benchmarks, requests: requests)
         // The last time this model started, how long it took.
