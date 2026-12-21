@@ -184,7 +184,7 @@ public struct HubChoice: Codable, Sendable, Hashable {
             fit.message = "Fits this Mac: " + fit.message.prefix(1).lowercased() + fit.message.dropFirst()
         case .tight, .tooBig:
             // Red only when this Mac cannot hold it at all (an estimate's "tight" always can).
-            guard FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram) else { break }
+            guard FitEstimate.macCanHold(fit.totalBytes, memory) else { break }
             fit.verdict = .tight
             fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(ByteFormat.macMemory(UInt64(ram))), "
                 + "and \(gb(fit.budgetBytes)) is free right now. Close other apps"
@@ -1235,8 +1235,9 @@ public actor GhostService {
         let memory = SystemStats.memory()
         let need = FitEstimate.estimate(model: model, contextTokens: options.contextTokens ?? LaunchDefaults.choose(for: model, config: config, benchmarks: []).contextTokens,
                                         options: options, memory: memory, freedByStopping: 0, measured: measurements, engineID: engineID, streamsWeights: engineID == "splash")
-        return RunPlan.stops(starting: model.id, on: engineID, copies: engine.runsSeveral ? EngineCopy.most : 1, needs: need.totalBytes, available: Int64(memory.availableBytes),
-                             running: RunPlan.running(states, tuning: config.modelTuning, alongside: alongside), keepSeveral: config.keepSeveral != false)
+        let running = RunPlan.running(states, tuning: config.modelTuning, alongside: alongside)
+        return RunPlan.stops(starting: model.id, on: engineID, copies: engine.runsSeveral ? EngineCopy.most : 1, needs: need.totalBytes, available: memory.room(beside: running),
+                             running: running, keepSeveral: config.keepSeveral != false)
     }
 
     /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this

@@ -242,7 +242,7 @@ extension QuitAdvice {
     /// when it already fits, or the model is too big for this Mac whatever is quit). Suggestions
     /// aim for this; what they say uses the plain shortfall (see `sentence`).
     public static func need(_ fit: FitEstimate, totalBytes: UInt64) -> UInt64? {
-        guard fit.verdict != .fits, FitEstimate.macCanHold(fit.totalBytes, ramBytes: Int64(totalBytes)) else { return nil }
+        guard fit.verdict != .fits, fit.overGPULimit != true, FitEstimate.macCanHold(fit.totalBytes, MemoryInfo(totalBytes: totalBytes, availableBytes: 0)) else { return nil }
         let gap = fit.shortOfRoomBytes
         return gap > 0 ? UInt64(gap) : nil
     }

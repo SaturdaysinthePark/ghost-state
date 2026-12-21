@@ -53,9 +53,9 @@ public struct HubFacts: Codable, Sendable, Hashable {
 
     /// Whether a typical (Q4) download can run on a Mac with `memoryBytes` in all, by the same
     /// rule Discover's card uses for each download.
-    public func likelyFits(memoryBytes: UInt64) -> Bool? {
+    public func likelyFits(_ memory: MemoryInfo) -> Bool? {
         guard let b = typicalBytes else { return nil }
-        return FitEstimate.macCanHold(FitEstimate.roughNeed(fileBytes: b), ramBytes: Int64(memoryBytes))
+        return FitEstimate.macCanHold(FitEstimate.roughNeed(fileBytes: b), memory)
     }
 }
 

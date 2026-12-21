@@ -75,10 +75,21 @@ public struct FitEstimate: Codable, Sendable, Hashable {
     /// For an engine that streams weights from the SSD (Splash): the part it reads from disk
     /// instead of holding in memory. Nil or zero when everything is held.
     public var streamedBytes: Int64?
+    /// Too big only because of the GPU memory limit, which Settings can raise.
+    public var overGPULimit: Bool?
 
     /// The line between "fits this Mac" and "too big for this Mac": what a model may take and
     /// still leave macOS room, with other apps closed. Discover's list and its card both use it.
-    public static func macCanHold(_ totalBytes: Int64, ramBytes: Int64) -> Bool { totalBytes <= ramBytes * 85 / 100 }
+    public static func macCanHold(_ totalBytes: Int64, _ memory: MemoryInfo) -> Bool { totalBytes <= memory.modelCeiling }
+
+    /// Too big only for the GPU memory limit: the Mac itself could hold it if the limit were raised.
+    public static func overGPULimit(_ totalBytes: Int64, _ memory: MemoryInfo) -> Bool {
+        guard let limit = memory.gpuLimitBytes else { return false }
+        return totalBytes > Int64(limit) && totalBytes <= Int64(memory.totalBytes) * 85 / 100
+    }
+    static func limitMessage(_ need: String, _ memory: MemoryInfo) -> String {
+        "\(need), more than the \(ByteFormat.memory(Int64(memory.gpuLimitBytes ?? 0))) this Mac lets the GPU use. Raise the GPU memory limit in Settings, or choose a smaller quantization."
+    }
 
     /// What "fits" keeps free beside the model, so it is not squeezed the moment it runs.
     public static let roomToSpare: Int64 = 3 << 29
@@ -136,7 +147,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         if streamsWeights {
             // It never runs out: macOS compresses other apps' memory first, then Splash reads more from disk.
             verdict = total + roomToSpare <= budget ? .fits : .tight
-        } else if !macCanHold(total, ramBytes: ram) { verdict = .tooBig }
+        } else if !macCanHold(total, memory) { verdict = .tooBig }
         else if total + roomToSpare <= budget { verdict = .fits }               // 1.5 GB to spare
         else if total <= budget + total / 4 { verdict = .tight }
         else { verdict = .tooBig }
@@ -150,7 +161,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."
         case .tight: message = "\(need) but only \(gb(budget)) is free: macOS will compress or swap other apps' memory, and the first answers may be slow. Closing apps or a shorter context helps."
-        case .tooBig: message = !macCanHold(total, ramBytes: ram)
+        case .tooBig: message = overGPULimit(total, memory) ? limitMessage(need, memory) : !macCanHold(total, memory)
             ? "\(need), more than this Mac's \(ByteFormat.macMemory(UInt64(ram))) can hold. Choose a smaller quantization or context\(model.engines.contains("splash") ? ", or set a memory limit for Splash" : "")."
             : "\(need) but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
         }
@@ -160,8 +171,10 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         } else if streamsWeights, verdict == .tight {
             message = "\(need) but only \(gb(budget)) is free: macOS will compress other apps' memory, and Splash reads from disk what doesn't fit."
         }
-        return FitEstimate(weightsBytes: weights, contextBytes: context, overheadBytes: overhead, totalBytes: total,
+        var result = FitEstimate(weightsBytes: weights, contextBytes: context, overheadBytes: overhead, totalBytes: total,
                            budgetBytes: budget, verdict: verdict, contextKnown: !hasContext || model.contextMemory != nil, message: message,
                            streamedBytes: streamed > 0 ? streamed : nil)
+        if verdict == .tooBig, overGPULimit(total, memory) { result.overGPULimit = true }
+        return result
     }
 }

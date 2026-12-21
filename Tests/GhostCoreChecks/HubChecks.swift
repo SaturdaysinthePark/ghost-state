@@ -435,8 +435,8 @@ func makeHubChecks() -> [Check] { [
         expectEqual(HubFacts.parameters(in: "Llama-3.1-8B-Instruct").0, 8)
         expectEqual(HubModel(id: "x/Qwen2.5-VL-7B-Instruct-GGUF", pipelineTag: "image-text-to-text").facts.capabilities, [.vision])
         expectEqual(HubModel(id: "x/DeepSeek-R1-Distill-Qwen-14B-GGUF").facts.capabilities, [.reasoning])
-        expectEqual(f.likelyFits(memoryBytes: 36 << 30), true)
-        expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(memoryBytes: 36 << 30), false)
+        expectEqual(f.likelyFits(MemoryInfo(totalBytes: 36 << 30, availableBytes: 0)), true)
+        expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(MemoryInfo(totalBytes: 36 << 30, availableBytes: 0)), false)
         let md = "---\nlicense: mit\n---\n# Title\n\n![badge](x.png)\n\nThis model is a **small** coder tuned from [Qwen](https://q) for fast local use on laptops.\n\n## Usage\n\n```\nrun it\n```\n"
         expectEqual(Hub.summary(of: md), "This model is a small coder tuned from Qwen for fast local use on laptops.")
         let flito = "---\nlicense: x\n---\n\n# FLiTo\n\n[Paper](https://arxiv.org) <!-- TODO(release): arXiv URL --> ·\n[Project page](https://p) ·\n[Code](https://c)\n\nFLiTo is a fast one-step image-to-3D model that runs on a MacBook in seconds.\n"
@@ -528,7 +528,7 @@ func makeHubChecks() -> [Check] { [
         let gib: UInt64 = 1 << 30
         let busy = MemoryInfo(totalBytes: 36 * gib, availableBytes: 147 * gib / 10)
         let facts = HubModel(id: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF").facts
-        expectEqual(facts.likelyFits(memoryBytes: busy.totalBytes), true)
+        expectEqual(facts.likelyFits(MemoryInfo(totalBytes: busy.totalBytes, availableBytes: 0)), true)
         let v = Hub.variants(from: qwen4UncensoredFiles)
         let smallest = HubChoice.judge(v[0], memory: busy, freedByStopping: 0)
         expectEqual(v[0].name, "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS")
@@ -551,7 +551,7 @@ func makeHubChecks() -> [Check] { [
         expectEqual(q8?.fit.verdict, .tooBig)
         expect(q8?.fit.message.contains("more than this Mac's 36 GB") == true, q8?.fit.message ?? "")
         let small = MemoryInfo(totalBytes: 16 * gib, availableBytes: 12 * gib)
-        expectEqual(facts.likelyFits(memoryBytes: small.totalBytes), false)
+        expectEqual(facts.likelyFits(MemoryInfo(totalBytes: small.totalBytes, availableBytes: 0)), false)
         expect(choices.map { HubChoice.judge($0.variant, memory: small, freedByStopping: 0).verdict }.allSatisfy { $0 == .tooBig }, "all too big on 16 GB")
         // Free memory now still decides green.
         let idle = MemoryInfo(totalBytes: 36 * gib, availableBytes: 32 * gib)
@@ -563,7 +563,7 @@ func makeHubChecks() -> [Check] { [
             let q4 = Int64(billions * 1e9 * 4.85 / 8)
             let card = HubChoice.judge(HubVariant(name: "m-Q4_K_M", quant: "Q4_K_M", files: [HubFile(path: "m-Q4_K_M.gguf", size: q4)]),
                                        memory: mem, freedByStopping: 0).verdict
-            let list = HubModel(id: "o/M-\(Int(billions))B-GGUF").facts.likelyFits(memoryBytes: mem.totalBytes)
+            let list = HubModel(id: "o/M-\(Int(billions))B-GGUF").facts.likelyFits(MemoryInfo(totalBytes: mem.totalBytes, availableBytes: 0))
             expectEqual(list, card != .tooBig)
         }
     }),

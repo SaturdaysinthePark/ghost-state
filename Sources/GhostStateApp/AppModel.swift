@@ -279,9 +279,9 @@ final class AppModel {
     /// The models that would be stopped to start this one, by the helper's own rule.
     func modelsToStop(for model: ModelRecord, on engineID: String, needs: Int64) -> [RunPlan.Running] {
         guard let s = state, !runsAlongside(engineID) else { return [] }
+        let running = RunPlan.running(s.engines, tuning: router.modelTuning, alongside: runsAlongside)
         return RunPlan.stops(starting: model.id, on: engineID, copies: adapter(engineID)?.runsSeveral == true ? EngineCopy.most : 1, needs: needs,
-                             available: Int64((fitMemory ?? s.system).availableBytes),
-                             running: RunPlan.running(s.engines, tuning: router.modelTuning, alongside: runsAlongside), keepSeveral: keepSeveral)
+                             available: (fitMemory ?? s.system).room(beside: running), running: running, keepSeveral: keepSeveral)
             .filter { $0.modelID != model.id }
     }
     /// What starting a model does to the ones running, in a few words; nil when none is.
@@ -612,7 +612,7 @@ final class AppModel {
     }
     /// Fits, too big, or unknown (nil): the real answer when known, else the guess from the name.
     func likelyFits(_ m: HubModel, memoryBytes: UInt64) -> Bool? {
-        knownFits[m.id] ?? m.facts.likelyFits(memoryBytes: memoryBytes)
+        knownFits[m.id] ?? m.facts.likelyFits(state?.system ?? MemoryInfo(totalBytes: memoryBytes, availableBytes: 0))
     }
     /// Named files of a repository (an app recipe's checkpoint), through the download queue.
     func downloadFiles(repo: String, files: [String]) {

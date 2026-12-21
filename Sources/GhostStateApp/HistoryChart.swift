@@ -143,9 +143,13 @@ struct LiveActivity: View {
 /// The fit estimate as one coloured line.
 struct FitLine: View {
     let fit: FitEstimate
+    @Environment(\.openSettings) private var openSettings
     var body: some View {
         Label {
-            Text(fit.message).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(fit.message).fixedSize(horizontal: false, vertical: true)
+                if fit.overGPULimit == true { Button("GPU Memory Limit…") { openSettings() }.controlSize(.small) }
+            }
         } icon: {
             Image(systemName: icon).foregroundStyle(color)
         }

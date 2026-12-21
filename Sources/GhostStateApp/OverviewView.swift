@@ -110,6 +110,7 @@ struct MemoryCard: View {
                 LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
             }
             Spacer(minLength: 0)
+            GPULimitLine(memory: memory)
             SwapLine(memory: memory)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

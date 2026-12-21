@@ -117,8 +117,9 @@ public struct Doctor: Codable, Sendable {
 
     public static func memory(_ m: MemoryInfo) -> [Finding] {
         let line = "Memory: \(ByteFormat.memory(Int64(m.availableBytes))) free of \(ByteFormat.macMemory(m.totalBytes)), swap \(ByteFormat.memory(Int64(m.swapUsedBytes)))"
-        return m.pressure == .normal ? [Finding(.ok, line)]
-            : [Finding(.problem, line + ", and macOS is short of memory", fix: "Stop a model or quit apps; Overview shows what uses the most.")]
+        let gpu = m.gpuLimitBytes.map { [Finding(.note, "GPU memory limit: \(ByteFormat.memory(Int64($0)))" + (m.gpuLimitChosen == true ? ", set by hand" : ", set by macOS"))] } ?? []
+        return gpu + (m.pressure == .normal ? [Finding(.ok, line)]
+            : [Finding(.problem, line + ", and macOS is short of memory", fix: "Stop a model or quit apps; Overview shows what uses the most.")])
     }
 
     public static func disk(_ folder: String, free: Int64? = nil) -> [Finding] {

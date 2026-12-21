@@ -49,6 +49,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            GPULimitSettings()
             Section("Downloads go to") {
                 LabeledContent {
                     Button("Show in Finder") {

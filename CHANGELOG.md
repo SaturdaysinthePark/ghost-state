@@ -19,6 +19,10 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - Image models are marked "Makes pictures" and shown with the engines that really run them. One that comes in
   separate files brings the others it needs; one nothing here runs says so, and lists versions that do run.
 
+**Memory**
+- The GPU memory limit, the most macOS lets models hold, is shown on Overview and counted in every "fits".
+  Settings can change it until the next restart (macOS asks for your password).
+
 **Faster**
 - A model file's details are read again only when the file changes, so a request no longer waits about a
   second for the model list.

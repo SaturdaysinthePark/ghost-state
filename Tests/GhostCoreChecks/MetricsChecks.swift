@@ -23,6 +23,36 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("fit: the GPU memory limit counts, and is named when it is the only thing in the way", {
+        let gib = Int64(1) << 30
+        func mac(_ limit: Int64?, free: Int64 = 34) -> MemoryInfo { MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(free * gib), gpuLimitBytes: limit.map { UInt64($0 * gib) }) }
+        func fit(_ gb: Int64, _ m: MemoryInfo) -> FitEstimate {
+            FitEstimate.estimate(model: ModelRecord(id: "m", name: "M", path: "", sizeBytes: gb * gib, format: .gguf, quant: "", source: "", sourceKind: .local, engines: [], notes: "", kind: .image), contextTokens: 0, memory: m, freedByStopping: 0)
+        }
+        // 27 GB of model needs about 28.5: within 85% of 36 GB, past the usual 27 GB limit.
+        expectEqual(fit(27, mac(nil)).verdict, .fits)
+        let held = fit(27, mac(27))
+        expect(held.verdict == .tooBig && held.overGPULimit == true && held.message.contains("Raise the GPU memory limit"), held.message)
+        expectEqual(fit(27, mac(30)).verdict, .fits)
+        // Too big whatever the limit: raising it is not suggested.
+        let huge = fit(34, mac(27)); expect(huge.verdict == .tooBig && huge.overGPULimit == nil && !huge.message.contains("Raise"), huge.message)
+        // However high it is set, macOS keeps some room.
+        expectEqual(fit(31, mac(36)).verdict, .tooBig)
+        // Quitting apps can't help, so none are suggested.
+        expect(QuitAdvice.need(held, totalBytes: UInt64(36 * gib)) == nil, "suggested quitting apps")
+        // Several models share the one limit.
+        let one = RunPlan.Running(id: "llamacpp", modelID: "a", modelName: "A", bytes: 20 * gib, lastUsed: Date())
+        expectEqual(mac(27, free: 14).room(beside: [one]), 7 * gib); expectEqual(mac(nil, free: 14).room(beside: [one]), 14 * gib)
+    }),
+    ("gpu limit: macOS's own figures, the range offered, and a command that is only ever a number", {
+        let gib = UInt64(1) << 30
+        expectEqual([16, 36, 64].map { GPUMemory.usual(totalBytes: $0 * gib) / gib }, [10, 27, 48])
+        expectEqual(GPUMemory.range(totalBytes: 36 * gib), 27...32); expect(GPUMemory.range(totalBytes: 8 * gib) == nil, "offered on 8 GB")
+        expectEqual(GPUMemory.command(gigabytes: 30), "sudo sysctl iogpu.wired_limit_mb=30720")
+        expectEqual(GPUMemory.appleScript(gigabytes: nil), "do shell script \"/usr/sbin/sysctl iogpu.wired_limit_mb=0\" with administrator privileges")
+        let m = SystemStats.memory()
+        expect((m.gpuLimitBytes ?? 0) > gib && m.gpuLimitBytes! <= m.totalBytes, "\(String(describing: m.gpuLimitBytes))")
+    }),
     ("history: the database opens while another helper is still writing to it (a helper replacing another)", {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gs-hist-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
