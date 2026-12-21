@@ -408,7 +408,9 @@ private struct ImageModelsCard: View {
 
     private func look() async {
         let folders = [GhostPaths.modelsDirectory] + app.config.modelDirectories.map { ($0 as NSString).expandingTildeInPath } + ComfyUIInstall.modelFolders()
-        needed = await Task.detached { Dictionary(uniqueKeysWithValues: ImageModelSet.all.map { ($0.id, $0.filesToGet($0.models[0], in: folders)) }) }.value
+        // Models anywhere Ghost State looks count, not only in its own folder: the Hugging Face cache holds some.
+        let here = Set(app.models.compactMap { m in m.kind == .image ? ImageModelSet.of(m).flatMap { $0.missing(for: m).isEmpty ? $0.id : nil } : nil })
+        needed = await Task.detached { Dictionary(uniqueKeysWithValues: ImageModelSet.all.map { ($0.id, here.contains($0.id) ? [] : $0.filesToGet($0.models[0], in: folders)) }) }.value
     }
 
     private func line<V: View>(_ name: String, _ about: String, warn: Bool = false, @ViewBuilder _ trailing: () -> V) -> some View {

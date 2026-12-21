@@ -939,11 +939,14 @@ public actor GhostService {
         let folders = [imageRoots.ghostStateModels ?? GhostPaths.modelsDirectory] + imageRoots.localDirectories + imageRoots.comfyUIModels
         let imageSet = variants.contains { $0.format == nil } ? ImageModelSet.of(repo: repo) : nil
         let missing = imageSet.map { set in set.partsToGet(in: folders).map { HubChoice.Extra(role: $0.role.label, repo: $0.file.repo, path: $0.file.path, bytes: $0.file.bytes) } }
+        let elsewhere = Set(await modelList().filter { $0.sourceKind == .huggingface && $0.format == .safetensors }.map { $0.source.lowercased() })
         let isImage = imageSet != nil || variants.contains { $0.format == "mflux" }
         return variants.map { v in
             // Judged with every part, here already or not: all are held in memory.
             let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed, image: isImage, extraBytes: imageSet?.parts.reduce(0) { $0 + $1.file.bytes } ?? 0)
+            // A model that is a whole repository may already be here from another tool (the Hugging Face cache).
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
+                || (v.format != nil && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
             let types = typesByVariant[v.name] ?? []
             let refused = GGUFHeader.stockRefuses(types)
             // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).
