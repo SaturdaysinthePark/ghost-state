@@ -110,6 +110,38 @@ func makeServiceChecks() -> [Check] { [
         expectEqual(try await h.client.state().jobs.filter { $0.kind == "crash" }.count, 1)
     }),
 
+    ("api: a request right after an engine dies starts it again", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        guard let model = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        let pid = try await h.service.ensureRunning(model).pid
+        kill(pid, SIGKILL)
+        try await Task.sleep(nanoseconds: 300_000_000)   // no background tick in between
+        let again = try await h.service.ensureRunning(model)
+        expect(again.pid != pid && Ports.isOpen(again.port), "a live engine: \(again.pid)")
+    }),
+
+    ("config: a missing or damaged field costs only itself; an unreadable file is kept as a copy", {
+        let dir = URL(fileURLWithPath: tempDir())
+        let file = dir.appendingPathComponent("config.json")
+        try Data(#"{"model_directories":["/m"],"router_port":5000,"idle_unload_minutes":"soon","router_default_model_id":"abc"}"#.utf8).write(to: file)
+        let c = GhostConfig.load(from: dir)
+        expectEqual(c.modelDirectories, ["/m"]); expectEqual(c.routerPort, 5000); expectEqual(c.port, 47820); expectEqual(c.idleUnloadMinutes, nil)
+        expectEqual(c.routerDefaultModelID, "abc")
+        try c.save(to: dir)
+        expectEqual(GhostConfig.load(from: dir).routerDefaultModelID, "abc")
+        try Data("{ half a fi".utf8).write(to: file)
+        expectEqual(GhostConfig.load(from: dir).modelDirectories, [])
+        expectEqual(try String(contentsOf: dir.appendingPathComponent("config.damaged.json"), encoding: .utf8), "{ half a fi")
+    }),
+
+    ("fit: a speech model has no context to count", {
+        let m = ModelRecord(id: "w", name: "whisper", path: "", sizeBytes: 144_000_000, format: .safetensors, quant: "",
+                            source: "", sourceKind: .huggingface, engines: [], notes: "", kind: .speech)
+        let f = FitEstimate.estimate(model: m, contextTokens: 32768, memory: SystemStats.memory(), freedByStopping: 0)
+        expectEqual(f.contextBytes, 0); expect(f.contextKnown, "known"); expect(!f.message.contains("context "), f.message)
+    }),
+
     ("api: a start can be cancelled, by Stop or by cancelling its job (LIFE-03)", {
         // An engine that takes ten minutes to load (a 60 GB model started by mistake).
         let slow = FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), startupTimeout: 900, fakeArguments: ["--ready-after", "600"])

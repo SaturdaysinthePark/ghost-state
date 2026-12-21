@@ -35,10 +35,33 @@ public struct GhostConfig: Codable, Sendable, Hashable {
         self.idleUnloadMinutes = idleUnloadMinutes
     }
 
+    enum CodingKeys: String, CodingKey {
+        case modelDirectories, port, overrides, idleUnloadMinutes, routerPort, routerContextTokens
+        case routerDefaultModelID = "routerDefaultModelId"   // what the snake_case key comes back as
+        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey
+    }
+
+    /// Field by field: one that is missing or damaged takes its default, and the rest are kept.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys) -> T? { (try? c.decodeIfPresent(T.self, forKey: key)) ?? nil }
+        self.init(modelDirectories: read(.modelDirectories) ?? [], port: read(.port) ?? 47820, overrides: read(.overrides) ?? [:],
+                  idleUnloadMinutes: read(.idleUnloadMinutes))
+        routerPort = read(.routerPort); routerContextTokens = read(.routerContextTokens)
+        routerDefaultModelID = read(.routerDefaultModelID); routerAliases = read(.routerAliases)
+        routerEngines = read(.routerEngines); routerModelContext = read(.routerModelContext)
+        routerToolModels = read(.routerToolModels); routerShareOnNetwork = read(.routerShareOnNetwork)
+        routerNetworkKey = read(.routerNetworkKey)
+    }
+
     public static func load(from dir: URL) -> GhostConfig {
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent("config.json")),
-              let c = try? GhostJSON.decoder().decode(GhostConfig.self, from: data) else { return GhostConfig() }
-        return c
+        let file = dir.appendingPathComponent("config.json")
+        guard let data = try? Data(contentsOf: file) else { return GhostConfig() }
+        if let c = try? GhostJSON.decoder().decode(GhostConfig.self, from: data) { return c }
+        // Not JSON at all: the next save would overwrite it, so a copy is kept beside it.
+        let copy = dir.appendingPathComponent("config.damaged.json")
+        if (try? Data(contentsOf: copy)) != data { try? Files.writeAtomically(data, to: copy) }
+        return GhostConfig()
     }
 
     public func save(to dir: URL) throws {
@@ -459,7 +482,13 @@ public actor GhostService {
 
     public func ensureRunning(_ model: ModelRecord, tool: String = "Ghost State") async throws -> EngineRun {
         for _ in 0..<3 {
-            if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) { return run }
+            if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) {
+                if Ports.isOpen(run.port) { return run }
+                // It died and the periodic look hasn't noticed yet: look now, and start it again
+                // rather than send the request to an engine that is gone.
+                _ = await engines.states()
+                if await engines.currentRuns().contains(where: { $0.modelID == model.id }) { return run }
+            }
             if let why = routerHoldOff(model) { throw EngineError.requestFailed(why) }
             let launch = LaunchDefaults.choose(for: model, config: currentConfig(), benchmarks: benchmarks)
             guard let engineID = launch.engineID else {
@@ -595,21 +624,30 @@ public actor GhostService {
 
     // MARK: - models
 
+    /// The models in these folders, each with the engines that can run it. The command line uses this
+    /// too when no helper is running, so both give the same answer.
+    public static func scan(_ roots: ScanRoots, overrides: [String: ModelOverride], adapters: [any EngineAdapter]) -> [ModelRecord] {
+        let installed = Set(adapters.filter { $0.detect().installed }.map(\.id))
+        return Registry.scan(roots, overrides: overrides).map { m in
+            var m = m
+            if overrides[m.path]?.engines == nil {
+                m.engines = adapters.filter { $0.compatibility(with: m).isCompatible }.map(\.id)
+            }
+            // Offered, chosen and started only on engines that are here; the others are named
+            // so the app can offer to install one.
+            m.enginesNotInstalled = m.engines.filter { !installed.contains($0) }
+            m.engines = m.engines.filter { installed.contains($0) }
+            return m
+        }
+    }
+
     public func modelList(refresh: Bool = false) async -> [ModelRecord] {
         if refresh || Date().timeIntervalSince(modelsScannedAt) > 60 || models.isEmpty {
             config = GhostConfig.load(from: stateDirectory)   // pick up folders added with `ghoststate dirs add`
             let roots = scanRoots()
             let adapters = engines.adapters
-            let installed = Set(adapters.filter { $0.detect().installed }.map(\.id))
-            models = Registry.scan(roots, overrides: config.overrides).map { m in
+            models = Self.scan(roots, overrides: config.overrides, adapters: adapters).map { m in
                 var m = m
-                if config.overrides[m.path]?.engines == nil {
-                    m.engines = adapters.filter { $0.compatibility(with: m).isCompatible }.map(\.id)
-                }
-                // Offered, chosen and started only on engines that are here; the others are named
-                // so the app can offer to install one.
-                m.enginesNotInstalled = m.engines.filter { !installed.contains($0) }
-                m.engines = m.engines.filter { installed.contains($0) }
                 m.enginesAfterJoining = adapters.filter { $0.runsAfterJoining(m) }.map(\.id)
                 if !m.enginesAfterJoining.isEmpty, Files.isFile(atPath: joinedPath(for: m, in: roots)) {
                     m.joinedCopyPath = joinedPath(for: m, in: roots)

@@ -204,7 +204,7 @@ case "start":
             guard ["y", "yes"].contains(readLine()?.lowercased() ?? "") else { die("not started") }
         }
     }
-    print("Starting \(model.name) on \(engine) at \(choice.context / 1024)K context"
+    print("Starting \(model.name) on \(engine)\(model.kind == .text ? " at \(choice.context / 1024)K context" : "")"
           + (choice.chosen ? ", as the app and the router would (--engine and --context to change)" : "") + "…")
     do { await finish(try await c.start(engineID: engine, modelID: model.id, options: options), with: c) }
     catch { die(error.localizedDescription) }
@@ -267,7 +267,7 @@ case "models":
     } else {
         var roots = ScanRoots.defaults()
         roots.localDirectories += GhostConfig.load(from: stateDir).modelDirectories.map { ($0 as NSString).expandingTildeInPath }
-        models = Registry.scan(roots)
+        models = GhostService.scan(roots, overrides: GhostConfig.load(from: stateDir).overrides, adapters: EngineManager.standardAdapters())
     }
     if json { printJSON(models); break }
     if models.isEmpty { print("No models found. Add a folder with `ghoststate dirs add PATH`."); break }
@@ -401,6 +401,7 @@ case "chat":
             case .text(let t): print(t, terminator: ""); fflush(stdout)
             case .done(let st):
                 print("")
+                fflush(stdout)   // the answer's line ends before the figures, which go to stderr
                 let tps = st.tokensPerSecond.map { String(format: "%.1f tok/s · ", $0) } ?? ""
                 FileHandle.standardError.write(Data("\(tps)\(st.completionTokens ?? 0) tokens · \(String(format: "%.1f", st.seconds)) s\n".utf8))
             }

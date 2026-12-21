@@ -111,7 +111,9 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         let weights = EngineMemory.heldWeights(model, engram: model.companions.engram,
                                                projector: options.vision ?? true ? model.companions.visionProjector : nil,
                                                draftBytes: draft?.sizeBytes ?? 0)
-        let context = model.contextMemory?.bytes(context: contextTokens)
+        // Speech, voice, image and 3D models keep no context.
+        let hasContext = ![.speech, .voice, .image, .threeD].contains(model.kind)
+        let context = !hasContext ? 0 : model.contextMemory?.bytes(context: contextTokens)
             ?? Int64(contextTokens) * 128 * 1024   // unknown layout: assume a dense 7–8B-class cache
         // The engine's own working memory, plus its prompt cache where it keeps one (llama.cpp).
         let overhead = Int64(1 << 30) + weights / 50 + max(0, promptCacheBytes)
@@ -143,7 +145,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
         // "model" figure looks far smaller than the file (MEM-04).
         let table = min(model.sparseBytes ?? 0, model.sizeBytes) + (model.companions.engram.map { Files.size(atPath: $0) } ?? 0)
         let tableNote = table > 1 << 30 ? "; its \(gb(table)) per-layer table is read from disk as needed, not held" : ""
-        let need = "Needs about \(gb(total)) in memory (model \(gb(weights)), context \(gb(context)), working \(gb(overhead)))\(tableNote)"
+        let need = "Needs about \(gb(total)) in memory (model \(gb(weights))\(hasContext ? ", context \(gb(context))" : ""), working \(gb(overhead)))\(tableNote)"
         var message: String
         switch verdict {
         case .fits: message = "\(need); \(gb(budget)) is free."
@@ -159,7 +161,7 @@ public struct FitEstimate: Codable, Sendable, Hashable {
             message = "\(need) but only \(gb(budget)) is free: macOS will compress other apps' memory, and Splash reads from disk what doesn't fit."
         }
         return FitEstimate(weightsBytes: weights, contextBytes: context, overheadBytes: overhead, totalBytes: total,
-                           budgetBytes: budget, verdict: verdict, contextKnown: model.contextMemory != nil, message: message,
+                           budgetBytes: budget, verdict: verdict, contextKnown: !hasContext || model.contextMemory != nil, message: message,
                            streamedBytes: streamed > 0 ? streamed : nil)
     }
 }
