@@ -19,6 +19,12 @@ struct GhostStateApp: App {
         .defaultSize(width: 1180, height: 760)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                // The standard panel always shows the icon on disk; this one shows the icon chosen in Settings.
+                Button("About Ghost State") {
+                    NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: NSApp.applicationIconImage as Any])
+                }
+            }
             CommandGroup(after: .appSettings) {
                 Button("Install Command Line Tool…") { app.installCommandLineTool() }
             }
