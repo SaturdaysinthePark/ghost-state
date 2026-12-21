@@ -17,7 +17,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 **Speech to text**
 - whisper.cpp runs Whisper models as single files, downloaded in Discover (search "whisper"). It writes text or
-  subtitles, tells which language it hears, and translates into English at `/v1/audio/translations`.
+  subtitles, tells which language it hears, and translates into English at `/v1/audio/translations` (not with the turbo models, which only transcribe).
 - M4A recordings (iPhone, Voice Memos) work: macOS converts them.
 - `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
 

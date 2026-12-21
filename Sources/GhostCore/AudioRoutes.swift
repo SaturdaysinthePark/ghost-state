@@ -34,7 +34,7 @@ enum AudioRoutes {
         let whisper = target.run.engineID == "whispercpp"
         if translate {
             guard whisper else { return router.openAIError(400, "Translating speech needs a Whisper model on whisper.cpp. \(target.model.name) runs on MLX Audio, which writes down what is said.") }
-            guard !WhisperCppAdapter.englishOnly(target.model.name) else { return router.openAIError(400, "\(target.model.name) knows English only. Use a Whisper model without \".en\" in its name.") }
+            if let why = WhisperCppAdapter.cannotTranslate(target.model.name) { return router.openAIError(400, why) }
             Multipart.set(&form, "translate", "true")
         }
         if whisper, let i = form.firstIndex(where: { $0.name == "file" }), !SpeechAudio.readable(form[i].data) {
@@ -56,6 +56,7 @@ enum AudioRoutes {
         guard r.status == 200, case .data(let data) = r.body else { return r }
         func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n ", with: "\n") }
         if format == "text" { return HTTPResponse(status: 200, headers: ["Content-Type": "text/plain; charset=utf-8"], body: .data(Data(trim(String(decoding: data, as: UTF8.self)).utf8))) }
+        if format == "srt" || format == "vtt" { return HTTPResponse(status: 200, headers: r.headers, body: .data(Data((trim(String(decoding: data, as: UTF8.self)) + "\n").utf8))) }
         guard format == "json" || format == "verbose_json", case .object(var json)? = try? JSONDecoder().decode(JSONValue.self, from: data), let text = json["text"]?.stringValue else { return r }
         json["text"] = .string(trim(text))
         return .json(.object(json) as JSONValue)

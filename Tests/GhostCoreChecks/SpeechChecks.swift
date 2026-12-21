@@ -73,6 +73,10 @@ func makeSpeechChecks() -> [Check] { [
         expectEqual(String(decoding: try await ask("transcriptions", wav, ["response_format": "srt"]).body, as: UTF8.self).hasPrefix("1\n00:00"), true)
         let english = try JSONDecoder().decode(JSONValue.self, from: try await ask("translations", wav).body)
         expect(english["form"]?.stringValue?.contains("name=\"translate\"") == true, "not asked to translate")
+        // A turbo model would answer in the original language: refused, with models that can.
+        whisperFile(h.modelsDir + "/ggml-large-v3-turbo.bin"); _ = await h.service.modelList(refresh: true)
+        let turbo = try await ask("translations", wav, ["model": "whisper-large-v3-turbo"])
+        expect(turbo.status == 400 && String(decoding: turbo.body, as: UTF8.self).contains("whisper-small"), "\(turbo.status)")
         // A recording as an iPhone makes them.
         let dir = tempDir()
         let made = try await Exec.run("/usr/bin/afconvert", ["-f", "m4af", "-d", "aac", "/System/Library/Sounds/Ping.aiff", dir + "/ping.m4a"], timeout: 30)
