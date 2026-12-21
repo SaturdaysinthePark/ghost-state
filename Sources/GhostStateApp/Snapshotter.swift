@@ -26,6 +26,8 @@ import SwiftUI
             if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
                 for item in only {
                     for light in [false, true] {
+                        // The narrowest the window gets, too: where things run out of room.
+                        if light { await render(MainView(initial: item).environment(app), size: NSSize(width: 900, height: 1400), to: "\(dir)/\(item.rawValue)-narrow.png", light: true) }
                         await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
                     }
                 }

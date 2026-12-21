@@ -399,12 +399,15 @@ struct LegendItem: View {
     var sparse = false
     /// What the figure means, shown on hover: the screen itself keeps to names and figures.
     var info: String? = nil
+    /// Fills its column, with the figure at the right edge, so a grid of them lines up.
+    var spread = false
     @State private var hovering = false
     var body: some View {
         HStack(spacing: 6) {
             HalftoneSwatch(color: color, sparse: sparse)
-            Text(name).foregroundStyle(Spectral.inkSecondary)
-            if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink) }
+            Text(name).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
+            if spread { Spacer(minLength: 4) }
+            if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink).fixedSize() }
         }
         .font(.caption)
         // A faint highlight says there is more to read here, without moving anything.

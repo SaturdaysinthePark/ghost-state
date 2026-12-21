@@ -80,43 +80,98 @@ struct ConnectionCard: View {
     }
 }
 
+/// The top line of an Overview card: its name, and its headline figure on the right.
+struct StatHeader<Badge: View>: View {
+    let title: String
+    let systemImage: String
+    let value: String
+    let unit: String
+    var info = ""
+    @ViewBuilder let badge: Badge
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            CardTitle(title: title, systemImage: systemImage).fixedSize()
+            badge
+            Spacer(minLength: 8)
+            // On a narrow window the words go under the figure rather than being cut off.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) { figure; words }
+                VStack(alignment: .trailing, spacing: 0) { figure; words }
+            }
+            .help(info)
+        }
+    }
+    private var figure: some View { Text(value).font(Spectral.number(30)).contentTransition(.numericText()).fixedSize() }
+    private var words: some View { Text(unit).font(.callout).foregroundStyle(Spectral.inkSecondary).monospacedDigit().fixedSize() }
+}
+
+/// One quiet line at the foot of a card: a name, a figure and a thin bar (swap, a drive).
+struct QuietMeter: View {
+    let name: String
+    let figure: String
+    let rest: String
+    var tint = Spectral.ink
+    let segments: [HalftoneBar.Segment]
+    var info = ""
+    var warning: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.bottom, 5)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(figure).font(.callout.weight(.semibold).monospaced()).foregroundStyle(tint).fixedSize()
+                if !rest.isEmpty { Text(rest).font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit().fixedSize() }
+            }
+            .font(.callout)
+            HalftoneBar(segments: segments, height: 8)
+            if let warning { Text(warning).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
+        }
+        .contentShape(Rectangle())
+        .help(info)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct MemoryCard: View {
     let memory: MemoryInfo
     var modelRunning = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                CardTitle(title: "Memory", systemImage: "memorychip")
-                TermHelp(.wired, .compressed, .swap, .pressure)
-                Spacer()
-                StatusPill(text: memory.pressure.label, color: memory.pressure.color)
-                    .help("Memory pressure, as macOS reports it")
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText()).help(Self.free)
-                    Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary).help(Self.free)
-                    if let limit = memory.gpuLimitBytes {
-                        Text("GPU limit \(GPULimitText.gb(limit))").font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
-                            .help("The most macOS lets models hold on the GPU at once. \(GPULimitText.detail(memory)) Settings can change it.")
-                    }
-                }
+            StatHeader(title: "Memory", systemImage: "memorychip", value: String(format: "%.1f", memory.availableGB),
+                       unit: "GB free of \(Int(memory.totalGB.rounded()))", info: Self.free) {
+                StatusPill(text: memory.pressure.label, color: memory.pressure.color).fixedSize()
+                    .help("Memory pressure. " + Glossary.Term.pressure.explanation)
             }
             // One bar for all of it, in the legend's order; the empty dots are the free part.
             MemoryBar(memory: memory)
-            FlowRow(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 22)], spacing: 9) {
                 // A running model's weights are held by the GPU, which macOS counts as wired.
-                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac, info: Glossary.Term.wired.explanation)
-                LegendItem(name: "Apps (in memory now)", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt,
-                           info: "What open apps and background processes hold in memory right now, not counting what macOS has compressed or moved to disk.")
-                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true, info: Glossary.Term.compressed.explanation)
-                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline, info: Self.free)
+                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac, info: Glossary.Term.wired.explanation, spread: true)
+                LegendItem(name: "Apps", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt,
+                           info: "What open apps and background processes hold in memory right now, not counting what macOS has compressed or moved to disk.", spread: true)
+                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true, info: Glossary.Term.compressed.explanation, spread: true)
+                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline, info: Self.free, spread: true)
             }
             Spacer(minLength: 0)
-            SwapLine(memory: memory)
+            swap
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .spectralCard(padding: 20)
+    }
+
+    /// Swap: memory macOS has moved to disk. It is what makes a Mac feel slow, so it turns amber, then red;
+    /// the card itself says what to do only once there is a lot.
+    private var swap: some View {
+        let gb = memory.swapUsedGB, none = memory.swapTotalBytes == 0
+        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
+        return QuietMeter(name: "Swap", figure: none ? "None" : Fmt.memory(memory.swapUsedBytes), rest: none ? "" : "of \(Fmt.memory(memory.swapTotalBytes))",
+                          tint: gb >= 2 ? color : Spectral.ink,
+                          segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)],
+                          info: Glossary.Term.swap.explanation + (gb >= 2 && gb < 8 ? " This much is fine for now; if the Mac feels slow, quit apps you are not using." : ""),
+                          warning: gb >= 8 ? "A lot is on disk, so apps and answers will be slow. Stop a model or quit apps to bring it back." : nil)
     }
     private static let free = "Room for a model or more apps, as Activity Monitor counts it. It includes file cache, which macOS gives back as soon as something needs it."
     private var appsGB: Double {
@@ -124,58 +179,22 @@ struct MemoryCard: View {
     }
 }
 
-/// Swap: memory macOS has moved to disk, with its own bar. It is what makes a Mac feel slow, so it
-/// turns amber, then red, and says what to do once there is a lot.
-struct SwapLine: View {
-    let memory: MemoryInfo
-    var body: some View {
-        let gb = memory.swapUsedGB
-        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
-                Text("Swap").font(.callout.weight(.semibold))
-                Spacer(minLength: 4)
-                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.memory(memory.swapUsedBytes)) of \(Fmt.memory(memory.swapTotalBytes))")
-                    .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
-                    .fixedSize().layoutPriority(1)
-            }
-            if memory.swapTotalBytes > 0 {
-                HalftoneBar(segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)], height: 10)
-            }
-            // Said on the card only when it calls for doing something; the rest is in the hover.
-            if gb >= 8 {
-                Text("A lot is on disk, so apps and answers will be slow. Stop a model or quit apps to bring it back.")
-                    .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
-        .help(Glossary.Term.swap.explanation + (gb >= 2 && gb < 8 ? " This much is fine for now; if the Mac feels slow, quit apps you are not using." : ""))
-        .accessibilityElement(children: .combine)
-    }
-}
-
 struct LibraryCard: View {
     @Environment(AppModel.self) private var app
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            CardTitle(title: "Library", systemImage: "shippingbox")
             if let lib = app.library {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(lib.modelCount)").font(Spectral.number(36))
-                    Text(lib.modelCount == 1 ? "model" : "models").foregroundStyle(Spectral.inkSecondary)
-                    Text("· \(Fmt.disk(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
-                }
+                StatHeader(title: "Library", systemImage: "shippingbox", value: "\(lib.modelCount)", unit: "\(lib.modelCount == 1 ? "model" : "models"), \(Fmt.disk(lib.totalBytes))") { EmptyView() }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
                 Spacer(minLength: 0)
-                // Each drive in its own inset box, like Swap beside it.
                 ForEach(lib.volumes, id: \.path) { v in
-                    DriveCapacity(volume: v)
-                        .padding(12)
-                        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                    let other = max(0, v.totalBytes - v.freeBytes - v.modelBytes), total = Double(max(v.totalBytes, 1))
+                    QuietMeter(name: v.name, figure: "\(Fmt.disk(v.freeBytes)) free", rest: "of \(Fmt.disk(v.totalBytes))",
+                               segments: [.init(fraction: Double(v.modelBytes) / total, color: Spectral.cobalt), .init(fraction: Double(other) / total, color: Spectral.inkTertiary)],
+                               info: "Models \(Fmt.disk(v.modelBytes)) (blue), everything else \(Fmt.disk(other)) (grey), free \(Fmt.disk(v.freeBytes)).")
                 }
             } else {
+                CardTitle(title: "Library", systemImage: "shippingbox")
                 ProgressView().controlSize(.small)
             }
         }
@@ -184,17 +203,26 @@ struct LibraryCard: View {
     }
 }
 
-/// Disk use split by model kind, as a dot bar with a legend.
+/// Disk use split by model kind, largest first, as a dot bar with a legend in columns.
 struct KindBar: View {
     let bytesByKind: [String: Int64]
     let total: Int64
     var body: some View {
-        let parts = ModelKind.allCases.compactMap { k in bytesByKind[k.rawValue].map { (k, $0) } }
-        VStack(alignment: .leading, spacing: 10) {
+        let parts = ModelKind.allCases.compactMap { k in bytesByKind[k.rawValue].map { (k, $0) } }.sorted { $0.1 > $1.1 }
+        VStack(alignment: .leading, spacing: 14) {
             HalftoneBar(segments: parts.map { .init(fraction: Double($0.1) / Double(max(total, 1)), color: $0.0.tint) })
-            FlowRow(spacing: 14) {
-                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.disk(b), color: k.tint) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 16)], spacing: 9) {
+                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.disk(b), color: k.tint, info: Self.about(k), spread: true) }
             }
+        }
+    }
+    private static func about(_ k: ModelKind) -> String? {
+        switch k {
+        case .draft: "Small models that speed up a bigger one. They are not run on their own."
+        case .component: "Files used alongside a model, such as the part that lets it see pictures."
+        case .embedding: "Models that turn text into numbers, for searching documents or code."
+        case .unknown: "Files Ghost State doesn't recognise as a model it can run."
+        default: nil
         }
     }
 }
