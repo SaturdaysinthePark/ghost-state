@@ -116,8 +116,8 @@ public actor ModelRouter {
     /// engine serves it under. Names no model matches (a tool's own default, such as
     /// "claude-sonnet-…") go to the running model, else the default model.
     public func resolve(_ requested: String, tool: String? = nil, kinds: Set<ModelKind> = [.text]) async -> ModelRecord? {
-        // The images API is answered by stable-diffusion.cpp; ComfyUI's models have a page of their own.
-        let models = await service.modelList().filter { kinds.contains($0.kind) && !$0.engines.isEmpty && ($0.kind != .image || $0.engines.contains("sdcpp")) }
+        // The images API is answered by stable-diffusion.cpp and mflux; ComfyUI's models have a page of their own.
+        let models = await service.modelList().filter { kinds.contains($0.kind) && !$0.engines.isEmpty && ($0.kind != .image || !ImageModelSet.engines.isDisjoint(with: $0.engines)) }
         let cfg = await service.currentConfig()
         let runs = await service.engines.currentRuns()
         var name = requested

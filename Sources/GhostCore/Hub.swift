@@ -5,8 +5,8 @@ import Foundation
 /// (`EngineAdapter.hubFormats`); Discover's "Runs on" column and filter come from that, so a new
 /// engine appears there without Discover being changed.
 public enum HubFormat: String, Codable, Sendable, CaseIterable {
-    case gguf, mlx, muse
-    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse" } }
+    case gguf, mlx, muse, mflux
+    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse"; case .mflux: "mflux" } }
 }
 
 /// A model repository on Hugging Face, as search returns it.
@@ -34,13 +34,23 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case mlx
         /// A Muse model in ExecuTorch format: runs on Meta's Muse Inference engine (the Mac variants only).
         case muse
+        /// An image model saved by mflux, one Ghost State knows the settings of.
+        case mflux
         /// Nothing here runs it; the reason in plain words.
         case no(String)
     }
 
     public var runnable: Runnable {
         let t = Set((tags ?? []).map { $0.lowercased() })
-        if t.contains("gguf") || libraryName == "gguf" { return .gguf }
+        if libraryName == "mflux" || t.contains("mflux") {
+            return ImageModelSet.of(folder: id) != nil ? .mflux
+                : .no("This is an image model for mflux that Ghost State doesn't know the settings of yet. On mflux it runs \(ImageModelSet.names(on: "mflux")).")
+        }
+        if t.contains("gguf") || libraryName == "gguf" {
+            // An image model's GGUF file is one of three it needs: offered only when Ghost State knows the others.
+            guard isImage, ImageModelSet.of(repo: id) == nil else { return .gguf }
+            return .no("This is an image model Ghost State doesn't know how to run yet. In this format it runs \(ImageModelSet.names(on: "sdcpp")).")
+        }
         if t.contains("executorch") && t.contains("muse-inference") { return .muse }
         let task = pipelineTag ?? ""
         let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
@@ -66,6 +76,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case .gguf: return .gguf
         case .mlx: return .mlx
         case .muse: return .muse
+        case .mflux: return .mflux
         case .no: return nil
         }
     }
@@ -75,8 +86,14 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         ["text-to-speech", "automatic-speech-recognition"].contains(pipelineTag ?? "") || AudioKinds.isVoice(id) || AudioKinds.isSpeech(id)
     }
 
+    /// Repositories of models that make or change pictures. (One that answers questions about them is "image-text-to-text".)
+    public var isImage: Bool {
+        ["text-to-image", "image-to-image", "text-to-video", "image-to-video", "unconditional-image-generation"].contains(pipelineTag ?? "") || libraryName == "mflux"
+            || (pipelineTag == nil && ImageModelSet.isImageModel(file: (id as NSString).lastPathComponent))
+    }
+
     /// What Ghost State runs, shown under any "can't run" reason.
-    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through stable-diffusion.cpp (the Images screen lists them) or ComfyUI."
+    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through stable-diffusion.cpp and mflux (the Images screen lists them) or ComfyUI."
 
     /// The repository's model name without its format or size suffix, to find other versions of it:
     /// "Muse-Glimmer-1.5-30B-GGUF" and "…-30B-INT4" → "Muse-Glimmer-1.5-30B".
@@ -268,7 +285,7 @@ public enum Hub {
                               library: String = "gguf", task: String? = nil, base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
-        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : library == "muse" ? "muse-inference" : "gguf"), at: 0) }
+        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : library == "muse" ? "muse-inference" : library == "mflux" ? "mflux" : "gguf"), at: 0) }
         // MLX's tag also covers image, speech and other models: keep to ones that write text.
         // `task` picks another kind (text-to-speech, automatic-speech-recognition).
         if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
@@ -308,6 +325,16 @@ public enum Hub {
     public static func variants(from files: [HubFile], repo: String? = nil) -> [HubVariant] {
         let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
         if ggufs.isEmpty, files.contains(where: { $0.path.hasSuffix(".pte") }) { return museVariants(from: files) }
+        // An image model mflux saved: every part in its own folder, all needed.
+        if ggufs.isEmpty, files.contains(where: { $0.path == "transformer/0.safetensors" }) {
+            let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "mflux"
+            let keep = files.filter { f in
+                let lower = f.path.lowercased()
+                return !lower.hasPrefix("assets/") && lower != ".gitattributes" && ![".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: lower.hasSuffix)
+            }
+            let quant = Quant.guess(name)
+            return [HubVariant(name: name, quant: quant.isEmpty ? "mflux" : quant, files: keep.sorted { $0.path < $1.path }, format: "mflux")]
+        }
         // An MLX model is a folder: config, tokenizer and safetensors weights, downloaded together.
         if ggufs.isEmpty, files.contains(where: { $0.path == "config.json" }), files.contains(where: { $0.path.hasSuffix(".safetensors") }) {
             let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "MLX"

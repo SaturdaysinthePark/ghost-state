@@ -10,8 +10,14 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - The sidebar has a **Playground** section for Chat, Images and Compare. Connect is now under System.
 - A new engine, stable-diffusion.cpp, makes pictures on your Mac with FLUX.2 klein 4B (which also changes
   pictures you give it) and Z-Image Turbo. Installed from its GitHub release, checked against its checksum.
+- A second engine, mflux, runs image models in Apple's MLX format: Ideogram 4.6 and Qwen-Image 2.1 Turbo, and
+  mflux versions of the two above. Each model's licence is shown where some uses aren't allowed.
 - The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early
   views while it draws when a tool asks for them. Hanging up stops the drawing.
+
+**Discover**
+- Image models are marked "Makes pictures" and shown with the engines that really run them. One that comes in
+  separate files brings the others it needs; one nothing here runs says so, and lists versions that do run.
 
 **Faster**
 - A model file's details are read again only when the file changes, so a request no longer waits about a

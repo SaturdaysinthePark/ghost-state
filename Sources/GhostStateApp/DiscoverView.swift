@@ -226,11 +226,11 @@ struct DiscoverView: View {
     private var activeFilters: [ActiveFilter] {
         var a: [ActiveFilter] = []
         if fitsOnly { a.append(ActiveFilter(title: "Fits my Mac") { fitsOnly = false }) }
-        if format != "both" { a.append(ActiveFilter(title: format == "gguf" ? "GGUF only" : format == "muse" ? "Muse only" : "MLX only") { format = "both" }) }
+        if format != "both" { a.append(ActiveFilter(title: formatTitle) { format = "both" }) }
         if !engine.isEmpty { a.append(ActiveFilter(title: "Runs on " + engineTitle) { engine = "" }) }
         if size != .any { a.append(ActiveFilter(title: size.rawValue) { size = .any }) }
         if download != .any { a.append(ActiveFilter(title: download.rawValue) { download = .any }) }
-        for c in [HubFacts.Capability.coding, .vision, .reasoning] where capabilities.contains(c) {
+        for c in [HubFacts.Capability.coding, .vision, .reasoning, .images] where capabilities.contains(c) {
             a.append(ActiveFilter(title: c.title) { capabilities.remove(c) })
         }
         if !publisher.isEmpty { a.append(ActiveFilter(title: "by " + publisher) { publisher = "" }) }
@@ -247,18 +247,18 @@ struct DiscoverView: View {
     private var downloadEngines: [any EngineAdapter] { app.adapters.filter { !$0.hubFormats.isEmpty } }
 
     private var formatTitle: String {
-        switch format { case "gguf": "GGUF only"; case "mlx": "MLX only"; case "muse": "Muse only"; default: "Any format" }
+        switch format { case "gguf": "GGUF only"; case "mlx": "MLX only"; case "muse": "Muse only"; case "mflux": "mflux only"; default: "Any format" }
     }
 
     /// One entry per filter, each a sub-menu that shows what it is set to, so the menu stays short.
     private var filterMenu: [MenuEntry] {
         func label(_ title: String, _ value: String?) -> String { value.map { title + ": " + $0 } ?? title }
-        let formats: [MenuEntry] = [("both", "Any format"), ("gguf", "GGUF only"), ("mlx", "MLX only"), ("muse", "Muse only")]
+        let formats: [MenuEntry] = [("both", "Any format"), ("gguf", "GGUF only"), ("mlx", "MLX only"), ("muse", "Muse only"), ("mflux", "mflux only (pictures)")]
             .map { f in .item(f.1, checked: format == f.0) { format = f.0 } }
         let engines: [MenuEntry] = [.item("Any engine", checked: engine.isEmpty) { engine = "" },
                                     .item("An engine I have installed", checked: engine == "installed") { engine = "installed" }, .divider]
             + downloadEngines.map { a in .item(a.displayName, checked: engine == a.id) { engine = a.id } }
-        let goodAt: [MenuEntry] = [HubFacts.Capability.coding, .vision, .reasoning].map { c in
+        let goodAt: [MenuEntry] = [HubFacts.Capability.coding, .vision, .reasoning, .images].map { c in
             .item(c.title, checked: capabilities.contains(c)) {
                 if capabilities.contains(c) { capabilities.remove(c) } else { capabilities.insert(c) }
             }
@@ -349,13 +349,16 @@ struct DiscoverView: View {
     private func both(_ q: String, limit: Int) async -> [HubModel] {
         let s = q.isEmpty && sort == .downloads ? .trending : sort
         let format = format   // read once here: the async lets below run off the main actor
-        async let gguf = format == "mlx" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: limit)
-        async let mlx = format == "gguf" || format == "muse" ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
+        async let gguf = ["mlx", "muse", "mflux"].contains(format) ? [] : app.hubSearch(q, sort: s, limit: limit)
+        async let mlx = ["gguf", "muse", "mflux"].contains(format) ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
         async let muse = format == "both" || format == "muse" ? app.hubSearch(q, sort: s, limit: format == "muse" ? limit : 4, muse: true) : []
-        let a = await gguf, b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
+        async let mflux = format == "both" || format == "mflux" ? app.hubSearch(q, sort: s, limit: format == "mflux" ? limit : 12, mflux: true) : []
+        let a = (await gguf).filter { !$0.isImage || $0.runnable == .gguf }  // an image model only when its other parts are known
+        let b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
         let m = (await muse).filter { $0.runnable == .muse }                 // Meta's Muse models, for Muse Inference
+        let p = (await mflux).filter { $0.runnable == .mflux }               // image models, for mflux
         let ids = Set(a.map(\.id))
-        let merged = a + b.filter { !ids.contains($0.id) } + m.filter { !ids.contains($0.id) }
+        let merged = a + b.filter { !ids.contains($0.id) } + m.filter { !ids.contains($0.id) } + p.filter { !ids.contains($0.id) }
         switch s {
         case .downloads: return merged.sorted { ($0.downloads ?? 0) > ($1.downloads ?? 0) }
         case .likes: return merged.sorted { ($0.likes ?? 0) > ($1.likes ?? 0) }
@@ -475,12 +478,12 @@ struct DiscoverView: View {
 
 extension HubFacts.Capability {
     var title: String {
-        switch self { case .coding: "Coding"; case .vision: "Vision"; case .reasoning: "Reasoning"; case .embedding: "Embeddings"; case .tools: "Tools" }
+        switch self { case .coding: "Coding"; case .vision: "Vision"; case .reasoning: "Reasoning"; case .embedding: "Embeddings"; case .tools: "Tools"; case .images: "Makes pictures" }
     }
     var symbol: String {
         switch self {
         case .coding: "chevron.left.forwardslash.chevron.right"; case .vision: "eye"; case .reasoning: "brain"
-        case .embedding: "point.3.connected.trianglepath.dotted"; case .tools: "wrench.and.screwdriver"
+        case .embedding: "point.3.connected.trianglepath.dotted"; case .tools: "wrench.and.screwdriver"; case .images: "photo"
         }
     }
 }
@@ -542,6 +545,8 @@ struct ResultRow: View {
                 } else if model.runnable == .muse {
                     Text("Muse").fontWeight(.semibold).foregroundStyle(Spectral.cobalt)
                         .help("Meta's own format for Muse models. Runs on the Muse Inference engine.")
+                } else if model.runnable == .mflux {
+                    Text("mflux").fontWeight(.semibold).foregroundStyle(Spectral.rose).help("An image model in Apple's MLX format. Runs on the mflux engine.")
                 } else if model.runnable != .gguf {
                     Text("Can't run here").foregroundStyle(Spectral.inkTertiary)
                 } else if app.likelyFits(model, memoryBytes: memoryBytes) == false {
@@ -582,8 +587,9 @@ struct ModelCard: View {
         async let gguf = task == nil ? app.hubSearch(base, limit: 12) : []
         async let mlx = app.hubSearch(base, limit: 8, mlx: true, task: task)
         let owner = model.id.split(separator: "/").first.map(String.init)
-        let found = (await gguf + mlx).filter { c in
-            c.id != model.id && (c.runnable == .gguf || c.runnable == .mlx)
+        async let mflux = model.isImage ? app.hubSearch(base, limit: 8, mflux: true) : []
+        let found = (await gguf + mlx + mflux).filter { c in
+            c.id != model.id && [.gguf, .mlx, .mflux].contains(c.runnable)
                 && (c.id.split(separator: "/").last.map(String.init) ?? "").lowercased().hasPrefix(base.lowercased())
         }
         var seen = Set<String>()
@@ -602,6 +608,8 @@ struct ModelCard: View {
     @State private var startWhenDone = true
     @State private var verifying = false
 
+    /// What Ghost State knows about this image model; nil for every other kind.
+    private var imageSet: ImageModelSet? { !model.isImage ? nil : model.runnable == .mflux ? ImageModelSet.of(folder: model.id) : ImageModelSet.of(repo: model.id) }
     private var recommended: Int? { Hub.recommended(choices).flatMap { r in choices.firstIndex { $0.variant.name == r } } }
 
     var body: some View {
@@ -617,13 +625,15 @@ struct ModelCard: View {
                     || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
                 let engine = isAudio ? (id: "mlx-audio", name: "MLX Audio", tool: "mlx-audio")
                     : model.runnable == .muse ? (id: "muse", name: "Muse Inference", tool: "Meta's muse-inference")
+                    : model.runnable == .mflux ? (id: "mflux", name: "mflux", tool: "mflux")
+                    : model.isImage ? (id: "sdcpp", name: "stable-diffusion.cpp", tool: "")
                     : (id: "mlx", name: "MLX", tool: "Apple's mlx-lm")
-                if model.runnable == .mlx || model.runnable == .muse, app.engines.first(where: { $0.id == engine.id })?.installed != true {
+                if [.mlx, .muse, .mflux].contains(model.runnable) || (model.isImage && model.runnable == .gguf), app.engines.first(where: { $0.id == engine.id })?.installed != true {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Image(systemName: "info.circle").foregroundStyle(Spectral.cobalt)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Runs on the \(engine.name) engine, which isn't installed yet.").font(.callout.weight(.medium))
-                            Text("Ghost State installs \(engine.tool) with uv. You can download the model first.")
+                            Text(engine.tool.isEmpty ? "Ghost State installs it from its GitHub release (about 50 MB). You can download the model first." : "Ghost State installs \(engine.tool) with uv. You can download the model first.")
                                 .font(.caption).foregroundStyle(Spectral.inkSecondary)
                         }
                         Spacer()
@@ -705,7 +715,7 @@ struct ModelCard: View {
                 Label("Ghost State can't run \(name)", systemImage: "xmark.octagon").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
                 Text(why).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 Text(HubModel.whatRuns).font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            case .gguf, .muse:
+            case .gguf, .muse, .mflux:
                 EmptyView()
             }
             if !copies.isEmpty {
@@ -713,7 +723,7 @@ struct ModelCard: View {
                 Text("Versions Ghost State can run").font(.callout.weight(.semibold))
                 ForEach(copies) { c in
                     HStack(spacing: 10) {
-                        Tag(text: c.runnable == .mlx ? "MLX" : "GGUF", color: c.runnable == .mlx ? Spectral.cobalt : Spectral.mint)
+                        Tag(text: c.hubFormat?.title ?? "", color: c.runnable == .gguf ? Spectral.mint : Spectral.cobalt)
                         Text(c.id).font(.callout).lineLimit(1).truncationMode(.middle)
                         if c.id.split(separator: "/").first == model.id.split(separator: "/").first {
                             Text("same publisher").font(.caption).foregroundStyle(Spectral.inkTertiary)
@@ -792,6 +802,15 @@ struct ModelCard: View {
                         Button("Install Engine") { app.install(engine) }.controlSize(.small)
                     }
                 }
+            }
+            if let set = imageSet {
+                if set.restricted {
+                    Label("\(set.license). Read its licence on the model page before you use the pictures.", systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                if let extra = ch.alsoNeeds, !ch.downloaded || !extra.isEmpty {
+                    Label("Also downloads the \(ListFormatter.localizedString(byJoining: extra.map { "\($0.role.lowercased()) (\(Fmt.disk($0.bytes)))" })) it needs.", systemImage: "square.stack.3d.up").font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Makes pictures on the Images screen.").font(.caption).foregroundStyle(Spectral.inkTertiary)
             }
             if let why = ch.unsupported {
                 Label(why, systemImage: "xmark.octagon.fill")

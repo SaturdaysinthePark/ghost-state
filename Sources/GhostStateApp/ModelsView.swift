@@ -476,8 +476,9 @@ struct ModelInspector: View {
     private var whyNotRunnable: String {
         switch model.kind {
         case .image:
-            if case .incompatible(let why) = SDCppAdapter().compatibility(with: model) { return why + " ComfyUI (Engines) runs most others." }
-            return "Install stable-diffusion.cpp or ComfyUI on the Engines screen to run this model."
+            let folder = Files.isDirectory(atPath: model.path)
+            if case .incompatible(let why) = folder ? MFluxAdapter().compatibility(with: model) : SDCppAdapter().compatibility(with: model) { return why + " ComfyUI (Engines) runs most others." }
+            return "Install \(folder ? "mflux" : "stable-diffusion.cpp") or ComfyUI on the Engines screen to run this model."
         case .speech, .voice: return "MLX Audio runs speech and voice models as MLX folders; tools reach them at /v1/audio on Ghost State's address."
         case .draft: return "A draft model speeds up a bigger model; it is not run on its own."
         case .component: return "This file is used alongside a model, not on its own."

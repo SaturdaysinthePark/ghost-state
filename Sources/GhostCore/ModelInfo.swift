@@ -109,6 +109,10 @@ public enum ModelInspector {
 
     static func inspectFolder(_ dir: String) -> ModelMetadata {
         var meta = ModelMetadata()
+        if MFluxAdapter.isModel(dir) {
+            meta.kind = .image; meta.architecture = "mflux"
+            return meta
+        }
         if let index = readJSON(dir + "/model_index.json") {
             // A diffusers pipeline: a set of models that together make images (or video).
             meta.kind = .image

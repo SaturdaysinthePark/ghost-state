@@ -229,6 +229,19 @@ public enum Registry {
             }
         }
 
+        // a1) The same folders: image models mflux saved, each a folder of parts with everything it needs.
+        var imageFolders: [String] = []
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            for file in Files.walkFiles(dir) where file.hasSuffix("/transformer/0.safetensors") {
+                let folder = String(file.dropLast("/transformer/0.safetensors".count))
+                guard folder.hasPrefix(dir + "/"), MFluxAdapter.isModel(folder) else { continue }
+                imageFolders.append(folder)
+                let rel = String(folder.dropFirst(dir.count + 1))
+                accept(path: folder, name: rel, format: .safetensors, quant: Quant.guess(rel), source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "",
+                       kind: .local, size: Files.walkFiles(folder).filter { $0.hasSuffix(".safetensors") }.reduce(Int64(0)) { $0 + Files.size(atPath: $1) })
+            }
+        }
+
         // a2) The same folders: MLX models, each a folder with a config.json and safetensors weights
         //     (Discover downloads them to <root>/<owner>/<repo>).
         for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
@@ -239,7 +252,7 @@ public enum Registry {
                 if base == "config.json" { configs.insert(folder) }
                 if base.hasSuffix(".safetensors") { weights.insert(folder) }
             }
-            for folder in configs.intersection(weights).sorted() {
+            for folder in configs.intersection(weights).sorted() where !imageFolders.contains(where: { folder.hasPrefix($0 + "/") }) {
                 let rel = folder.hasPrefix(dir + "/") ? String(folder.dropFirst(dir.count + 1)) : (folder as NSString).lastPathComponent
                 let size = Files.walkFiles(folder).filter { $0.hasSuffix(".safetensors") }.reduce(Int64(0)) { $0 + Files.size(atPath: $1) }
                 accept(path: folder, name: rel, format: .safetensors, quant: Quant.guess(rel), source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "",

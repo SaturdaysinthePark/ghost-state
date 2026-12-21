@@ -106,7 +106,7 @@ public enum EngineChoice {
             .max(by: { $0.tokensPerSecond < $1.tokensPerSecond }) { return best.engineID }
         // A file in PrismML's PTQ1_0 format is tried on the PrismML build first: stock llama.cpp may refuse it.
         // Answers the images API and the app's own screens; ComfyUI is a page of its own.
-        if model.kind == .image, model.engines.contains("sdcpp") { return "sdcpp" }
+        if model.kind == .image, let e = model.engines.first(where: ImageModelSet.engines.contains) { return e }
         if model.customTensorTypes.contains(143), model.engines.contains("prismml") { return "prismml" }
         // MLX folders go to the MLX engine, made for them; Splash is the default for GGUF.
         // Ones that also take pictures or sound go to MLX Vision, when it is here: MLX would run them as text only.

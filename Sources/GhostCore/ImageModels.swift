@@ -13,7 +13,8 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
         public var repo: String
         public var path: String
         public var bytes: Int64
-        public var name: String { (path as NSString).lastPathComponent }
+        /// The file's name, or the repository's when the whole of it is the model.
+        public var name: String { ((path.isEmpty ? repo : path) as NSString).lastPathComponent }
     }
     /// A file that goes with the model: the one Ghost State downloads, and what else will do.
     public struct Part: Sendable, Hashable {
@@ -31,8 +32,16 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
     /// The model that draws, smallest first.
     public var models: [File]
     public var parts: [Part]
-    /// Matches the drawing model's file name (lowercase).
+    /// Matches the drawing model's file name, or a folder model's own name (lowercase).
     var accepts: String
+    /// The engine that runs it: "sdcpp" (separate files) or "mflux" (one folder with everything).
+    public var engine = "sdcpp"
+    /// What mflux's server calls it.
+    var family = ""
+    /// Its licence allows some uses only: said wherever the model is offered.
+    public var restricted = false
+    /// Listed on the Images screen. The others are recognised when someone downloads them in Discover.
+    public var listed = true
     public var steps: Int
     public var guidance: Double
     /// Width and height must be multiples of this.
@@ -56,12 +65,43 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
                       parts: [encoder, Part(role: .decoder, file: File(repo: "Comfy-Org/Z-Image-Turbo", path: "split_files/vae/ae.safetensors", bytes: 335_000_000),
                                             accepts: #"^(ae|flux1?[-_]vae)\.(safetensors|sft)$"#)],
                       accepts: #"^z[-_]image[-_]turbo[-_.].*(gguf|safetensors)$"#, steps: 9, guidance: 1, sizeStep: 16, edits: false),
+        // mflux: one repository holds the whole model, so `models` names repositories, with an empty path.
+        folder("ideogram-4.6", "Ideogram 4.6", "Precise changes to pictures, and text spelled right. 12 steps.", license: "Non-commercial use only", restricted: true,
+               [("VisualInference/Ideogram-4.6-dev-MLX-5bit", 16_370_000_000)], accepts: #"ideogram[-_.]?4[-_.]6"#, steps: 12, edits: true),
+        folder("qwen-image-2.1-turbo", "Qwen-Image 2.1 Turbo", "Follows long descriptions closely, and changes pictures. 8 steps.", license: "Research use only", restricted: true,
+               [("mflux-community/qwen-image-2-1-turbo-mflux-q4", 9_960_000_000)], accepts: #"qwen[-_.]?image[-_.]2[-_.]1[-_.]turbo"#, steps: 8, edits: true),
+        folder("flux2-klein-4b", "FLUX.2 klein 4B", "Fast: 4 steps a picture. Also changes pictures you give it.", license: "Apache 2.0",
+               [("mflux-community/flux2-klein-4b-mflux-q4", 4_620_000_000)], accepts: #"flux[-_.]?2[-_.]klein[-_.]4b"#, steps: 4, edits: true, listed: false),
+        folder("z-image-turbo", "Z-Image Turbo", "Realistic pictures and readable text in them, in 9 steps.", license: "Apache 2.0",
+               [("mflux-community/z-image-turbo-mflux-q4", 5_900_000_000)], accepts: #"z[-_.]image[-_.]turbo"#, steps: 9, edits: false, listed: false),
     ]
+
+    private static func folder(_ family: String, _ name: String, _ summary: String, license: String, restricted: Bool = false, _ repos: [(String, Int64)],
+                               accepts: String, steps: Int, edits: Bool, listed: Bool = true) -> ImageModelSet {
+        ImageModelSet(id: "mflux-" + family, name: name, summary: summary, license: license, models: repos.map { File(repo: $0.0, path: "", bytes: $0.1) }, parts: [],
+                      accepts: accepts, engine: "mflux", family: family, restricted: restricted, listed: listed, steps: steps, guidance: 1, sizeStep: 32, edits: edits)
+    }
+
+    /// The engines that answer the images API.
+    public static let engines: Set<String> = ["sdcpp", "mflux"]
+    static func names(on engine: String) -> String { ListFormatter.localizedString(byJoining: all.filter { $0.engine == engine }.map(\.name)) }
+
+    /// The set a model on this Mac belongs to: by its file, or by its name when it is a folder.
+    public static func of(_ model: ModelRecord) -> ImageModelSet? { Files.isDirectory(atPath: model.path) ? of(folder: model.name) : of(file: model.path) }
+    /// The set a folder model (or its repository) belongs to, by name.
+    public static func of(folder name: String) -> ImageModelSet? { all.first { $0.engine == "mflux" && matches(name.lowercased(), $0) } }
+    private static func matches(_ name: String, _ set: ImageModelSet) -> Bool { name.range(of: set.accepts, options: .regularExpression) != nil }
+    /// The set a model by this name belongs to, when its files can't be asked (a picture's record).
+    public static func of(name: String) -> ImageModelSet? { of(file: name + ".gguf") ?? of(folder: name) }
+    /// The set a GGUF repository's files belong to.
+    public static func of(repo: String) -> ImageModelSet? {
+        of(file: ((repo as NSString).lastPathComponent.replacingOccurrences(of: "-GGUF", with: "", options: .caseInsensitive)) + "-x.gguf")
+    }
 
     /// The set a model's file belongs to.
     public static func of(file: String) -> ImageModelSet? {
         let name = (file as NSString).lastPathComponent.lowercased()
-        return all.first { name.range(of: $0.accepts, options: .regularExpression) != nil }
+        return all.first { $0.engine == "sdcpp" && matches(name, $0) }
     }
 
     /// Whether a file's name says it is an image model, known here or not.
@@ -74,7 +114,7 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
         guard models.contains(where: { $0.kind == .image && of(file: $0.path) != nil }) else { return }
         let files = folders.filter { Files.isDirectory(atPath: $0) }.flatMap { Files.walkFiles($0) }
         for i in models.indices where models[i].kind == .image {
-            guard let set = of(file: models[i].path) else { continue }
+            guard let set = of(file: models[i].path), !Files.isDirectory(atPath: models[i].path) else { continue }
             models[i].companions.imageParts = set.find(in: files)
         }
     }
@@ -89,10 +129,20 @@ public struct ImageModelSet: Sendable, Hashable, Identifiable {
         return out
     }
 
+    /// The parts with nothing that fits in `folders` yet.
+    public func partsToGet(in folders: [String]) -> [Part] {
+        let found = find(in: folders.filter { Files.isDirectory(atPath: $0) }.flatMap { Files.walkFiles($0) })
+        return parts.filter { found[$0.role.rawValue] == nil }
+    }
+
     /// The files of this model that are not in `folders` yet: `model` (one of `models`), unless some version
     /// of the drawing model is there, and each part nothing fits.
     public func filesToGet(_ model: File, in folders: [String]) -> [File] {
         let files = folders.filter { Files.isDirectory(atPath: $0) }.flatMap { Files.walkFiles($0) }
+        guard engine == "sdcpp" else {
+            let here = files.contains { f in f.hasSuffix("/transformer/0.safetensors") && Self.of(folder: String(f.dropLast("/transformer/0.safetensors".count)).split(separator: "/").suffix(2).joined(separator: "/"))?.id == id }
+            return here ? [] : [model]
+        }
         let found = find(in: files)
         return (files.contains { ImageModelSet.of(file: $0)?.id == id } ? [] : [model]) + parts.filter { found[$0.role.rawValue] == nil }.map(\.file)
     }

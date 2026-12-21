@@ -163,6 +163,9 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var unsupported: String?
     /// An engine that is not installed yet but runs this download (its id), when the file is in its own format.
     public var needsEngine: String?
+    /// For an image model in separate files: the others it needs, which download with it.
+    public var alsoNeeds: [Extra]?
+    public struct Extra: Codable, Sendable, Hashable { public var role: String; public var repo: String; public var path: String; public var bytes: Int64 }
     public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil) {
         self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine
     }
@@ -170,9 +173,9 @@ public struct HubChoice: Codable, Sendable, Hashable {
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
     /// this second, so the yardstick is the Mac: green when it fits now, amber when it fits once
     /// other apps are closed, red only when this Mac cannot hold it at all.
-    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64) -> FitEstimate {
-        let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
-                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
+    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64, image: Bool = false, extraBytes: Int64 = 0) -> FitEstimate {
+        let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes + extraBytes, format: ["mlx", "mflux"].contains(v.format ?? "") ? .safetensors : .gguf, quant: v.quant,
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: image ? .image : .text)
         var fit = FitEstimate.estimate(model: model, contextTokens: FitEstimate.discoverContext, memory: memory, freedByStopping: freedByStopping)
         let ram = Int64(memory.totalBytes)
         let gb = { (b: Int64) in ByteFormat.memory(b) }
@@ -762,7 +765,7 @@ public actor GhostService {
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
             let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
-                                                                    library: ["mlx", "muse"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
+                                                                    library: ["mlx", "muse", "mflux"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
                                                                     task: req.query["task"].flatMap { ["text-to-speech", "automatic-speech-recognition"].contains($0) ? $0 : nil },
                                                                     base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
@@ -907,7 +910,7 @@ public actor GhostService {
         let token = Hub.storedToken()
         var typesByVariant: [String: [Int]] = [:]
         await withTaskGroup(of: (String, [Int]).self) { group in
-            for v in variants where v.format != "mlx" && check {
+            for v in variants where v.format == nil && check {
                 // Every shard has its own header, and a fork's type can sit in any of them.
                 let ggufs = v.files.filter { $0.path.lowercased().hasSuffix(".gguf") && !($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
                 guard !ggufs.isEmpty else { continue }
@@ -931,14 +934,26 @@ public actor GhostService {
             for await (name, types) in group { typesByVariant[name] = types }
         }
         let prismReady = engines.adapters.first { $0.id == "prismml" }?.detect().installed ?? false
+        // An image model in separate files: the others it needs, where they aren't here yet.
+        let imageRoots = scanRoots()
+        let folders = [imageRoots.ghostStateModels ?? GhostPaths.modelsDirectory] + imageRoots.localDirectories + imageRoots.comfyUIModels
+        let imageSet = variants.contains { $0.format == nil } ? ImageModelSet.of(repo: repo) : nil
+        let missing = imageSet.map { set in set.partsToGet(in: folders).map { HubChoice.Extra(role: $0.role.label, repo: $0.file.repo, path: $0.file.path, bytes: $0.file.bytes) } }
+        let isImage = imageSet != nil || variants.contains { $0.format == "mflux" }
         return variants.map { v in
-            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
+            // Judged with every part, here already or not: all are held in memory.
+            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed, image: isImage, extraBytes: imageSet?.parts.reduce(0) { $0 + $1.file.bytes } ?? 0)
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
             let types = typesByVariant[v.name] ?? []
             let refused = GGUFHeader.stockRefuses(types)
             // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).
             let prismOnly = !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 }
             if prismOnly { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: prismReady ? nil : "prismml") }
+            if isImage {
+                var c = HubChoice(variant: v, fit: fit, downloaded: have)
+                c.alsoNeeds = missing?.isEmpty == false ? missing : nil
+                return c
+            }
             return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: GGUFHeader.customQuantReason(types))
         }
     }
@@ -1107,6 +1122,15 @@ public actor GhostService {
             }
             savedDownloads[job.id] = b      // before the job reads its id and joins the queue, which saves it
             idBox.set(job.id)
+            // The other files an image model needs come with it, each its own line in the queue.
+            if chosen != nil, chosen?.format == nil, let set = ImageModelSet.of(repo: b.repo) {
+                let roots = scanRoots()
+                let folders = [roots.ghostStateModels ?? GhostPaths.modelsDirectory] + roots.localDirectories + roots.comfyUIModels
+                for part in set.partsToGet(in: folders) {
+                    let more = DownloadBody(repo: part.file.repo, variant: nil, files: [part.file.path], startWhenDone: nil)
+                    if let data = try? GhostJSON.encoder().encode(more) { _ = await hubDownload(body: data) }   // refused when it is already on its way
+                }
+            }
             return .json(job, status: 202)
         } catch {
             return .error(409, error.localizedDescription)

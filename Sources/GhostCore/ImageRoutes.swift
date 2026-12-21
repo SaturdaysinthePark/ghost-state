@@ -155,7 +155,7 @@ public struct ImageRequest: Sendable, Equatable {
     }
 }
 
-/// One picture job on stable-diffusion.cpp: sent, watched to its end, and cancelled if whoever asked goes away.
+/// One picture job on stable-diffusion.cpp (or mflux, whose server speaks the same way): sent, watched to its end, and cancelled if whoever asked goes away.
 struct ImageJob: Sendable {
     enum Update: Sendable, Equatable {
         case stage(String, step: Int?, steps: Int?, elapsed: Double)
@@ -170,7 +170,7 @@ struct ImageJob: Sendable {
     func run(_ body: JSONValue, update: @Sendable (Update) -> Void = { _ in }) async throws -> [String] {
         let sent = try await HTTPClient.request(URL(string: base + "/sdcpp/v1/img_gen")!, method: "POST", json: body, timeout: 60)
         guard sent.status == 202 || sent.status == 200, let id = sent.json?["id"]?.stringValue, let job = URL(string: base + "/sdcpp/v1/jobs/" + id) else {
-            throw Failure(status: sent.status == 429 ? 429 : sent.status == 400 ? 400 : 502, message: Self.message(sent.json) ?? "stable-diffusion.cpp refused the request (HTTP \(sent.status))")
+            throw Failure(status: sent.status == 429 ? 429 : sent.status == 400 ? 400 : 502, message: Self.message(sent.json) ?? "The engine refused the request (HTTP \(sent.status))")
         }
         do {
             var shown = "", lost = 0
@@ -180,7 +180,7 @@ struct ImageJob: Sendable {
                 guard let r = try? await HTTPClient.request(job, timeout: 30), r.status == 200, let j = r.json else {
                     try Task.checkCancellation()
                     lost += 1
-                    if lost >= 5 { throw Failure(status: 502, message: "stable-diffusion.cpp stopped before the picture was done. Its output on the Engines screen says why.") }
+                    if lost >= 5 { throw Failure(status: 502, message: "The engine stopped before the picture was done. Its output on the Engines screen says why.") }
                     continue
                 }
                 lost = 0
@@ -195,7 +195,7 @@ struct ImageJob: Sendable {
                 }
                 switch j["status"]?.stringValue {
                 case "completed":
-                    guard case .array(let images)? = j["result"]?["images"], !images.isEmpty else { throw Failure(status: 502, message: "stable-diffusion.cpp returned no picture") }
+                    guard case .array(let images)? = j["result"]?["images"], !images.isEmpty else { throw Failure(status: 502, message: "The engine returned no picture") }
                     return images.compactMap { $0["b64_json"]?.stringValue }
                 case "failed": throw Failure(status: 500, message: Self.message(j) ?? "The picture could not be made")
                 case "cancelled": throw CancellationError()
@@ -243,20 +243,24 @@ enum ImageRoutes {
     static func answer(_ request: ImageRequest, model: String, router: ModelRouter, tool: String) async -> HTTPResponse {
         // A model named outright that only ComfyUI runs: say so, rather than draw with another or start ComfyUI.
         if let named = await router.service.modelList().first(where: { $0.kind == .image && ($0.id == model || $0.name.caseInsensitiveCompare(model) == .orderedSame) }),
-           !named.engines.contains("sdcpp") {
-            if case .incompatible(let why) = SDCppAdapter().compatibility(with: named) { return router.openAIError(409, "\(named.name) can't be used here. \(why)") }
-            return router.openAIError(409, "\(named.name) needs stable-diffusion.cpp: install it on the Engines screen.")
+           ImageModelSet.engines.isDisjoint(with: named.engines) {
+            let engine = Files.isDirectory(atPath: named.path) ? MFluxAdapter().compatibility(with: named) : SDCppAdapter().compatibility(with: named)
+            if case .incompatible(let why) = engine { return router.openAIError(409, "\(named.name) can't be used here. \(why)") }
+            return router.openAIError(409, "\(named.name) needs \(Files.isDirectory(atPath: named.path) ? "mflux" : "stable-diffusion.cpp"): install it on the Engines screen.")
         }
         let target: (model: ModelRecord, run: EngineRun)
         do { target = try await router.target(for: model, tool: tool, kinds: [.image]) }
         catch EngineError.unknownModel {
             return router.openAIError(404, "Ghost State has no image model it can run. Download one, such as \(ImageModelSet.all[0].name), and stable-diffusion.cpp on the Engines screen.")
         } catch { return router.openAIError(503, error.localizedDescription) }
-        guard let set = ImageModelSet.of(file: target.model.path), target.run.engineID == "sdcpp" else {
-            return router.openAIError(409, "\(target.model.name) is running on another engine. Stop it, and the next request starts it on stable-diffusion.cpp.")
+        guard let set = ImageModelSet.of(target.model), target.run.engineID == set.engine else {
+            return router.openAIError(409, "\(target.model.name) is running on another engine. Stop it, and the next request starts it on the right one.")
         }
         guard request.pictures.isEmpty || set.edits else {
             return router.openAIError(400, "\(set.name) draws from words only. FLUX.2 klein 4B also changes pictures.")
+        }
+        guard request.mask == nil || set.engine == "sdcpp" else {
+            return router.openAIError(400, "\(set.name) changes whole pictures, not a marked part of one. Say what to change in the prompt instead.")
         }
         let seed = request.seed ?? Int.random(in: 0...Int(Int32.max) - ImageRequest.most)
         let body = request.native(for: set, seed: seed)

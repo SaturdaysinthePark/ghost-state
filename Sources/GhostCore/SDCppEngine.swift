@@ -14,6 +14,9 @@ public struct SDCppAdapter: ReleaseEngine {
     static let repo = "leejet/stable-diffusion.cpp"
     public let install: InstallRecipe? = InstallRecipe(method: .release, package: Self.repo, url: "https://github.com/\(Self.repo)/releases")
 
+    public var hubFormats: Set<HubFormat> { [.gguf] }
+    public func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat == .gguf && m.isImage }
+
     let home: String
     public init(home: String = GhostPaths.appsRoot + "/engines/sdcpp") { self.home = home }
 
@@ -32,8 +35,8 @@ public struct SDCppAdapter: ReleaseEngine {
         guard !Files.isDirectory(atPath: model.path), model.format == .gguf || model.format == .safetensors else {
             return .incompatible("\(displayName) runs single GGUF or safetensors files; this is a folder of parts.")
         }
-        guard let set = ImageModelSet.of(file: model.path) else {
-            return .incompatible("Ghost State doesn't know which files this image model needs. It runs \(ImageModelSet.all.map(\.name).joined(separator: " and ")).")
+        guard let set = ImageModelSet.of(model) else {
+            return .incompatible("Ghost State doesn't know which files this image model needs. It runs \(ImageModelSet.names(on: id)).")
         }
         let missing = set.missing(for: model)
         guard missing.isEmpty else {

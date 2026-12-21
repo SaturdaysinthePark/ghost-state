@@ -3,7 +3,7 @@ import Foundation
 /// What Discover can tell about a repository from its name and tags alone, before listing its
 /// files: size in parameters, what it is good at, who published it, and a rough memory need.
 public struct HubFacts: Codable, Sendable, Hashable {
-    public enum Capability: String, Codable, Sendable, CaseIterable { case coding, vision, reasoning, embedding, tools }
+    public enum Capability: String, Codable, Sendable, CaseIterable { case coding, vision, reasoning, embedding, tools, images }
 
     /// Total parameters, in billions (for mixture-of-experts models, all experts).
     public var billions: Double?
@@ -29,7 +29,7 @@ public struct HubFacts: Codable, Sendable, Hashable {
         if ["reasoning", "thinking", "-r1", "r1-", "qwq", "magistral", "deepseek-r"].contains(where: lower.contains) { caps.append(.reasoning) }
         if ["embedding", "feature-extraction", "sentence-similarity", "embed"].contains(where: lower.contains) { caps.append(.embedding) }
         if ["tool", "function-calling", "agent"].contains(where: lower.contains) { caps.append(.tools) }
-        capabilities = caps
+        capabilities = model.isImage ? [.images] : caps
     }
 
     /// "Qwen3-30B-A3B" → (30, 3); "gemma-3-270m" → (0.27, nil); "Llama-3.1-8B" → (8, nil).

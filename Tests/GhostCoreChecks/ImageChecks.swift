@@ -64,6 +64,62 @@ private func echoed(_ entry: JSONValue?) -> JSONValue? {
     entry?["b64_json"]?.stringValue.flatMap { Data(base64Encoded: $0) }.flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
 }
 
+/// A stand-in for the mflux package: a "model" that takes four steps and draws its own arguments.
+private let fakeMFlux = [
+    "mlx/__init__.py": "", "mlx/core.py": "def eval(*a): pass\ndef clear_cache(): pass\n",
+    "mflux/__init__.py": "", "mflux/models/__init__.py": "", "mflux/models/common/__init__.py": "",
+    "mflux/models/common/config.py": "class ModelConfig:\n    ideogram4_6_dev = staticmethod(lambda: 'dev')\n",
+    "mflux/models/ideogram4_6/__init__.py": #"""
+    import time, json
+    class Picture:
+        def __init__(self, text): self.text = text
+        def save(self, out, kind): out.write(self.text.encode())
+    class Result:
+        def __init__(self, text): self.image = Picture(text)
+    class Callbacks:
+        def __init__(self): self.all = []
+        def register(self, c): self.all.append(c)
+    class Config: num_inference_steps = 4
+    class Base:
+        def __init__(self, model_path, model_config): self.callbacks = Callbacks(); self.prompt_cache = {}
+        def generate_image(self, **k):
+            if k["prompt"] == "fail": raise ValueError("out of paint")
+            for t in range(4):
+                time.sleep(0.15)
+                for c in self.callbacks.all: c.call_in_loop(t, k["seed"], k["prompt"], None, Config, None)
+            return Result(json.dumps(dict(k, cls=type(self).__name__)))
+    class Ideogram46(Base): pass
+    class Ideogram46Edit(Base): pass
+    """#,
+]
+
+/// A folder laid out as mflux saves a model.
+private func mfluxModel(_ folder: String) {
+    for f in ["transformer/0.safetensors", "transformer/config.json", "vae/0.safetensors", "vae/config.json", "text_encoder/0.safetensors", "text_encoder/config.json"] { writeFile(folder + "/" + f, bytes: 10) }
+}
+
+/// mflux as the helper runs it, on the stand-in package (so without the -I that shuts a changed Python path out).
+struct FakeMFluxAdapter: EngineAdapter {
+    let id = "mflux"
+    let displayName = "mflux"
+    let defaultPort: Int
+    let packages: String
+    let real: MFluxAdapter
+    let startupTimeout: Double = 20
+    let healthPath = "/sdcpp/v1/capabilities"
+    var api: EngineAPI { .images }
+    var requestKey: String? { real.requestKey }
+    func detect() -> EngineInstall { real.detect() }
+    func compatibility(with model: ModelRecord) -> Compatibility { real.compatibility(with: model) }
+    func servedModelName(for model: ModelRecord) -> String { model.name }
+    func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
+        var spec = try real.launchSpec(for: model, port: port, options: options)
+        spec.arguments.removeAll { $0 == "-I" }
+        spec.environment["PYTHONPATH"] = packages
+        return spec
+    }
+}
+
 func makeImageChecks() -> [Check] { [
     ("images: a model's file names its set, and near relatives that need other settings do not", {
         expectEqual(ImageModelSet.of(file: "/x/flux-2-klein-4b-Q4_0.gguf")?.id, "flux2-klein-4b")
@@ -73,7 +129,7 @@ func makeImageChecks() -> [Check] { [
         }
         // Every file Ghost State downloads is one its own rules accept.
         for set in ImageModelSet.all {
-            for m in set.models { expectEqual(ImageModelSet.of(file: m.path)?.id, set.id) }
+            for m in set.models { expectEqual((m.path.isEmpty ? ImageModelSet.of(folder: m.repo) : ImageModelSet.of(file: m.path))?.id, set.id) }
             for p in set.parts { expect(p.file.bytes > 0 && set.missing(for: fakeModel()).contains(p), p.file.name) }
         }
         let klein = ImageModelSet.all[0]
@@ -238,6 +294,69 @@ func makeImageChecks() -> [Check] { [
             expectEqual(named.status, 409)
             expectEqual(await h.service.engines.currentRuns().map(\.engineID), ["sdcpp"])
         }
+    }),
+    ("mflux: its server draws, changes pictures, reports failures, stops when asked, and answers only Ghost State", {
+        let packages = tempDir(), port = freePort()
+        for (file, text) in fakeMFlux {
+            let url = URL(fileURLWithPath: packages + "/" + file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let engine = FakeMFluxAdapter(defaultPort: port, packages: packages, real: MFluxAdapter(stateDirectory: URL(fileURLWithPath: tempDir()), python: "/usr/bin/python3"))
+        try await withImages(files: [], extra: [engine]) { h, base in
+            mfluxModel(h.modelsDir + "/VisualInference/Ideogram-4.6-dev-MLX-5bit")
+            _ = await h.service.modelList(refresh: true)
+            let r = try await post(base + "/images/generations", ["prompt": "a sign", "n": 2, "seed": 5, "size": "1000x1000"])
+            guard case .array(let data)? = r.json?["data"], data.count == 2 else { return expect(false, "\(r)") }
+            let drawn = echoed(data[1])
+            expectEqual(drawn?["cls"]?.stringValue, "Ideogram46"); expectEqual(drawn?["seed"]?.numberValue, 6)
+            expectEqual(drawn?["num_inference_steps"]?.numberValue, 12); expectEqual(drawn?["width"]?.numberValue, 992)
+            let changed = try await post(base + "/images/edits", ["prompt": "bluer", "image": .string(png(640, 320).base64EncodedString())])
+            guard case .array(let edited)? = changed.json?["data"] else { return expect(false, "\(changed)") }
+            expectEqual(echoed(edited.first)?["cls"]?.stringValue, "Ideogram46Edit")
+            let failed = try await post(base + "/images/generations", ["prompt": "fail"])
+            expect(failed.status == 500 && failed.json?["error"]?["message"]?.stringValue == "out of paint", "\(failed)")
+            let masked = try await post(base + "/images/edits", ["prompt": "x", "image": .string(png(64, 64).base64EncodedString()), "mask": .string(png(64, 64).base64EncodedString())])
+            expectEqual(masked.status, 400)
+            // Hanging up stops it between steps.
+            let task = Task { for try await _ in RouterImages.stream(["prompt": "slow", "n": 8], port: URL(string: base)!.port!) {} }
+            try await Task.sleep(nanoseconds: 700_000_000); task.cancel()
+            var log = ""
+            for _ in 0..<30 { log = await h.service.engines.logs(engineID: "mflux"); if log.contains("cancelled") { break }; try await Task.sleep(nanoseconds: 100_000_000) }
+            expect(log.contains("cancelled"), log)
+            // Without the key, or from a web page, nothing.
+            var plain = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/sdcpp/v1/capabilities")!)
+            expectEqual((try await URLSession.shared.data(for: plain).1 as? HTTPURLResponse)?.statusCode, 401)
+            plain.setValue("https://example.com", forHTTPHeaderField: "Origin")
+            expectEqual((try await URLSession.shared.data(for: plain).1 as? HTTPURLResponse)?.statusCode, 403)
+        }
+    }),
+    ("mflux: a folder it saved is one image model, and its parts are not models of their own", {
+        let dir = tempDir()
+        mfluxModel(dir + "/VisualInference/Ideogram-4.6-dev-MLX-5bit"); mfluxModel(dir + "/someone/FIBO-2-mflux-q4")
+        let found = Registry.scan(ScanRoots(localDirectories: [], ghostStateModels: dir))
+        expectEqual(Set(found.map(\.name)), ["VisualInference/Ideogram-4.6-dev-MLX-5bit", "someone/FIBO-2-mflux-q4"])
+        expect(found.allSatisfy { $0.kind == .image }, "\(found.map(\.kind))")
+        let mflux = MFluxAdapter(stateDirectory: URL(fileURLWithPath: tempDir()), python: "/usr/bin/python3")
+        guard let ideogram = found.first(where: { $0.name.contains("Ideogram") }), let fibo = found.first(where: { $0.name.contains("FIBO") }) else { return }
+        expect(mflux.compatibility(with: ideogram).isCompatible && !mflux.compatibility(with: fibo).isCompatible, "known settings only")
+        let set = ImageModelSet.of(ideogram)
+        expect(set?.restricted == true && set?.filesToGet(set!.models[0], in: [dir]).isEmpty == true, "\(String(describing: set?.name))")
+        let spec = try mflux.launchSpec(for: ideogram, port: 1, options: LaunchOptions())
+        expect(spec.environment["HF_HUB_OFFLINE"] == "1" && !spec.arguments.contains { $0.contains(mflux.requestKey ?? "?") }, "the key is on the command line, or it may download")
+    }),
+    ("discover: image models go to image engines, with their other files; ones nothing here runs say so", {
+        func repo(_ id: String, _ task: String?, tags: [String], library: String? = nil) -> HubModel { var m = HubModel(id: id, pipelineTag: task, tags: tags); m.libraryName = library; return m }
+        let klein = repo("unsloth/FLUX.2-klein-4B-GGUF", "image-to-image", tags: ["gguf"], library: "ggml"), qwen = repo("unsloth/Qwen-Image-2.1-GGUF", "text-to-image", tags: ["gguf"])
+        let ideogram = repo("VisualInference/Ideogram-4.6-dev-MLX-5bit", "image-to-image", tags: ["mlx", "mflux"], library: "mlx"), fibo = repo("mflux-community/fibo2-mflux-q4", "text-to-image", tags: ["mflux"], library: "mflux")
+        func runs(_ m: HubModel) -> [String] { EngineManager.standardAdapters().filter { $0.runsHubRepo(m) }.map(\.id) }
+        expectEqual(runs(klein), ["sdcpp"]); expectEqual(runs(ideogram), ["mflux"]); expectEqual(runs(qwen), []); expectEqual(runs(fibo), [])
+        for m in [qwen, fibo] { if case .no(let why) = m.runnable { expect(why.contains("image model"), why) } else { expect(false, "\(m.id) offered") } }
+        // A model that looks at pictures is still a language model.
+        expect(runs(repo("unsloth/Qwen3-VL-8B-GGUF", "image-text-to-text", tags: ["gguf"])).contains("llamacpp"), "vision model lost")
+        let files = [HubFile(path: "README.md", size: 1), HubFile(path: "assets/a.png", size: 9), HubFile(path: "text_encoder/0.safetensors", size: 5), HubFile(path: "transformer/0.safetensors", size: 7), HubFile(path: "vae/0.safetensors", size: 2)]
+        let v = Hub.variants(from: files, repo: ideogram.id)
+        expect(v.count == 1 && v[0].format == "mflux" && v[0].files.count == 4, "\(v)")
     }),
     ("images: with no image model, the answer says what to get", {
         try await withImages(files: []) { _, base in

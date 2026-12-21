@@ -15,6 +15,13 @@ import SwiftUI
                 try? await Task.sleep(for: .milliseconds(200))
             }
             // GHOSTSTATE_SNAPSHOT_SCREENS=images,chat: only those, whole pages rather than a window's worth, dark and light.
+            if let repos = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_CARDS"]?.split(separator: ",").map(String.init) {
+                for repo in repos {
+                    guard let m = await app.hubModel(repo) else { print("no \(repo)"); continue }
+                    await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 760, height: 760), to: "\(dir)/card-\(repo.replacingOccurrences(of: "/", with: "_")).png", light: true, settle: 7)
+                }
+                NSApp.terminate(nil)
+            }
             if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
                 for item in only {
                     for light in [false, true] {
@@ -22,7 +29,7 @@ import SwiftUI
                     }
                 }
                 // GHOSTSTATE_SNAPSHOT_PROMPT: also makes a real picture through the Images screen, and shows it on the way and done.
-                if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PROMPT"], let m = app.models.first(where: { $0.engines.contains("sdcpp") }), let set = ImageModelSet.of(file: m.path) {
+                if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PROMPT"], let m = app.models.first(where: { !ImageModelSet.engines.isDisjoint(with: $0.engines) && $0.name.localizedCaseInsensitiveContains(ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_MODEL"] ?? "") }), let set = ImageModelSet.of(m) {
                     app.images.model = m.name; app.images.prompt = words; app.images.count = 2
                     app.images.draw(set: set, port: app.routerPort)
                     for i in 1...40 where app.images.drawing {

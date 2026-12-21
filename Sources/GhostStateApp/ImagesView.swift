@@ -10,7 +10,7 @@ struct ImagesView: View {
     @State private var choosing = false
     @State private var dropping = false
 
-    private var usable: [ModelRecord] { app.models.filter { $0.kind == .image && $0.engines.contains("sdcpp") } }
+    private var usable: [ModelRecord] { app.models.filter { $0.kind == .image && !ImageModelSet.engines.isDisjoint(with: $0.engines) } }
 
     var body: some View {
         let studio = app.images
@@ -65,12 +65,12 @@ private struct ImageForm: View {
     @Binding var choosing: Bool
 
     private var chosen: ModelRecord? { models.first { $0.name == app.images.model } }
-    private var set: ImageModelSet? { chosen.flatMap { ImageModelSet.of(file: $0.path) } }
+    private var set: ImageModelSet? { chosen.flatMap(ImageModelSet.of) }
 
     /// Why Make Picture can't be used now; nil when it can.
     private var blocked: String? {
         guard let set else { return models.isEmpty ? "Get an image model below to start." : "Choose a model." }
-        if app.images.source != nil, !set.edits { return "\(set.name) draws from words only. FLUX.2 klein 4B can change pictures." }
+        if app.images.source != nil, !set.edits { return "\(set.name) draws from words only. FLUX.2 klein 4B and Ideogram 4.6 can change pictures." }
         return nil
     }
 
@@ -161,7 +161,8 @@ private struct ImageForm: View {
     }
 
     private func title(_ m: ModelRecord) -> String {
-        (ImageModelSet.of(file: m.path)?.name ?? ModelNames.title(m)) + (m.quant.isEmpty ? "" : " · \(m.quant)")
+        let set = ImageModelSet.of(m)
+        return (set?.name ?? ModelNames.title(m)) + (m.quant.isEmpty ? "" : " · \(m.quant)") + (set?.engine == "mflux" && set?.listed == false ? " · mflux" : "")
     }
     private func row<V: View>(_ title: String, @ViewBuilder _ control: () -> V) -> some View {
         GridRow { Text(title).foregroundStyle(Spectral.inkSecondary).fixedSize(); control().frame(maxWidth: .infinity, alignment: .leading) }
@@ -270,7 +271,7 @@ private struct ImageStage: View {
     }
 }
 
-@MainActor private func modelTitle(_ p: MadePicture) -> String { ImageModelSet.of(file: p.model + ".gguf")?.name ?? ModelNames.title(name: p.model) }
+@MainActor private func modelTitle(_ p: MadePicture) -> String { ImageModelSet.of(name: p.model)?.name ?? ModelNames.title(name: p.model) }
 
 @MainActor private enum PictureActions {
     static func save(_ p: MadePicture, _ studio: ImageStudio) {
@@ -345,31 +346,38 @@ private struct ImageModelsCard: View {
     /// The files each model still needs; nil until looked for.
     @State private var needed: [String: [ImageModelSet.File]] = [:]
     @State private var version: [String: Int] = [:]
-    @State private var confirming = false
+    /// The engine waiting for a yes to its installation.
+    @State private var installing: EngineState?
 
-    private var engine: EngineState? { app.engines.first { $0.id == "sdcpp" } }
+    /// The engines that draw and aren't here yet.
+    private var missing: [EngineState] { app.engines.filter { ImageModelSet.engines.contains($0.id) && !$0.installed } }
+    private static func about(_ id: String) -> String {
+        id == "mflux" ? "Runs Ideogram 4.6 and Qwen-Image 2.1, on Apple's MLX. Installed with uv, about 250 MB."
+            : "Runs FLUX.2 klein and Z-Image Turbo. From its GitHub release, about 50 MB, checked before it is used."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Image models").font(.headline).padding(.bottom, 10)
-            if let engine, !engine.installed {
-                line(engine.name, "The engine that draws. From its GitHub release, checked before it is used.") {
+            ForEach(missing) { engine in
+                line("\(engine.name) (engine)", Self.about(engine.id)) {
                     if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(engine.name) }) { ProgressView().controlSize(.small); Text("Installing…").foregroundStyle(Spectral.inkSecondary) }
-                    else { Button("Install…") { confirming = true } }
+                    else { Button("Install…") { installing = engine } }
                 }
             }
-            ForEach(ImageModelSet.all) { set in
-                line(set.name, "\(set.summary) \(set.license).") { state(set) }
+            ForEach(ImageModelSet.all.filter(\.listed)) { set in
+                line(set.name, "\(set.summary) \(set.license). Runs on \(app.engineName(set.engine)).", warn: set.restricted) { state(set) }
             }
         }
         .spectralCard()
-        .alert("Install stable-diffusion.cpp?", isPresented: $confirming) {
-            Button("Install") { app.install("sdcpp") }
+        .alert("Install \(installing?.name ?? "")?", isPresented: Binding(get: { installing != nil }, set: { if !$0 { installing = nil } }), presenting: installing) { engine in
+            Button("Install") { app.install(engine.id) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Ghost State will download the latest release (about 50 MB) from github.com/leejet/stable-diffusion.cpp, check its checksum, and unpack it. It runs only when you make a picture.")
+        } message: { engine in
+            if let command = engine.install?.command { Text("Ghost State will run:\n\(command.joined(separator: " "))\n\nIt runs only when you make a picture with one of its models.") }
+            else { Text("Ghost State will download the latest release (about 50 MB) from github.com/\(engine.install?.package ?? ""), check its checksum, and unpack it. It runs only when you make a picture.") }
         }
-        .task(id: app.models.map(\.id).joined() + "\(app.downloadQueue.count)") { await look() }
+        .task(id: app.models.map(\.id).joined() + app.models.filter { $0.kind == .image }.map(\.name).joined() + "\(app.downloadQueue.count)") { await look() }
     }
 
     @ViewBuilder private func state(_ set: ImageModelSet) -> some View {
@@ -382,11 +390,11 @@ private struct ImageModelsCard: View {
         } else if let files, files.isEmpty {
             Text("On this Mac").foregroundStyle(Spectral.ok)
         } else if let files {
-            if files.contains(where: { set.models.contains($0) }) {
+            if set.models.count > 1, files.contains(where: { set.models.contains($0) }) {
                 Dropdown(set.models.enumerated().map { ($0.offset, $0.offset == 0 ? "Smaller, \(Fmt.disk($0.element.bytes))" : "Finer detail, \(Fmt.disk($0.element.bytes))") }, selection: Binding(get: { version[set.id] ?? 0 }, set: { version[set.id] = $0 }), compact: true)
             }
             let get = files.map { f in set.models.contains(f) ? set.models[version[set.id] ?? 0] : f }
-            Button("Download \(Fmt.disk(get.reduce(0) { $0 + $1.bytes }))") { get.forEach { app.downloadFiles(repo: $0.repo, files: [$0.path]) } }
+            Button("Download \(Fmt.disk(get.reduce(0) { $0 + $1.bytes }))") { get.forEach { $0.path.isEmpty ? app.download(repo: $0.repo, variant: $0.name) : app.downloadFiles(repo: $0.repo, files: [$0.path]) } }
                 .help(get.map { "\($0.name), \(Fmt.disk($0.bytes))" }.joined(separator: "\n"))
         }
     }
@@ -395,7 +403,7 @@ private struct ImageModelsCard: View {
     private func downloads(_ set: ImageModelSet) -> [JobRecord] {
         let files = needed[set.id] ?? []
         let all = files.contains { set.models.contains($0) } ? files + set.models : files
-        return app.downloadQueue.filter { job in all.contains { job.label.hasSuffix(" " + $0.path) } }
+        return app.downloadQueue.filter { job in all.contains { job.label.hasSuffix(" " + ($0.path.isEmpty ? $0.name : $0.path)) } }
     }
 
     private func look() async {
@@ -403,13 +411,13 @@ private struct ImageModelsCard: View {
         needed = await Task.detached { Dictionary(uniqueKeysWithValues: ImageModelSet.all.map { ($0.id, $0.filesToGet($0.models[0], in: folders)) }) }.value
     }
 
-    private func line<V: View>(_ name: String, _ about: String, @ViewBuilder _ trailing: () -> V) -> some View {
+    private func line<V: View>(_ name: String, _ about: String, warn: Bool = false, @ViewBuilder _ trailing: () -> V) -> some View {
         VStack(spacing: 0) {
             Rectangle().fill(Spectral.hairline).frame(height: 1)
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.callout.weight(.semibold))
-                    Text(about).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                    Text(about).font(.caption).foregroundStyle(warn ? Spectral.amber : Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
                 trailing()

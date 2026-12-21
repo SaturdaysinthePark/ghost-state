@@ -195,7 +195,7 @@ public extension EngineAdapter {
     var runsSeveral: Bool { false }
     var servesAnyModel: Bool { false }
     var hubFormats: Set<HubFormat> { [] }
-    func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat.map { hubFormats.contains($0) && !m.isAudio } ?? false }
+    func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat.map { hubFormats.contains($0) && !m.isAudio && !m.isImage } ?? false }
 }
 
 /// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),
@@ -353,7 +353,7 @@ extension Compatibility {
         switch model.kind {
         case .text: return nil
         case .unknown: return .incompatible(unrecognised)
-        case .image: return .incompatible("This is an image model; \(engine) runs language models. stable-diffusion.cpp or ComfyUI runs it.")
+        case .image: return .incompatible("This is an image model; \(engine) runs language models. stable-diffusion.cpp, mflux or ComfyUI runs it.")
         case .speech: return .incompatible("This is a speech-to-text model; \(engine) runs language models. MLX Audio runs it.")
         case .voice: return .incompatible("This is a text-to-speech model; \(engine) runs language models. MLX Audio runs it.")
         case .embedding: return .incompatible("This is an embedding model (it turns text into numbers for search); llama.cpp Embeddings runs the GGUF ones.")
