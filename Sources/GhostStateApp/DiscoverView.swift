@@ -8,7 +8,11 @@ struct DiscoverView: View {
     @Environment(AppModel.self) private var app
     @State private var query = ""
     @FocusState private var searchFocused: Bool
-    @State private var sort: HubSort = .downloads
+    @State private var sort: HubSort = .trending
+    /// How many of each format to ask Hugging Face for; Load More raises it (its limit is 1,000 at a time).
+    @State private var wanted = 100
+    @State private var mayHaveMore = false
+    @State private var loadingMore = false
     @State private var results: [HubModel] = []
     /// Repositories in other formats, shown apart (Ghost State cannot run them) so a search never just comes up empty.
     @State private var others: [HubModel] = []
@@ -125,8 +129,9 @@ struct DiscoverView: View {
                 Divider().opacity(0.5)
                 // One view of the results: the table (it sorts by any column). What Ghost State can't run is
                 // listed too, dimmed ("Nothing here runs it").
-                DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes)
+                DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes, sort: $sort)
                     .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
+                countBar
                 DownloadQueue()
             }
             .frame(minWidth: 400, idealWidth: 760, maxWidth: .infinity)
@@ -139,7 +144,7 @@ struct DiscoverView: View {
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
                 }
             }
-            .frame(minWidth: 320, idealWidth: 420, maxWidth: 460, maxHeight: .infinity)
+            .frame(minWidth: 320, idealWidth: 360, maxWidth: 380, maxHeight: .infinity)
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
@@ -147,14 +152,15 @@ struct DiscoverView: View {
         // Search as you type: after a short pause, so each keystroke doesn't send a request.
         // A new keystroke cancels the wait; Enter searches at once.
         .task(id: query) {
+            wanted = 100
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !q.isEmpty else { results = []; others = []; return }
             try? await Task.sleep(for: .milliseconds(q.count < 3 ? 700 : 350))
             guard !Task.isCancelled else { return }
             await search()
         }
-        .onChange(of: sort) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
-        .onChange(of: format) { Task { if isBrowsing { await loadTrending() } else { await search() } } }
+        .onChange(of: sort) { wanted = 100; Task { if isBrowsing { await loadTrending() } else { await search() } } }
+        .onChange(of: format) { wanted = 100; Task { if isBrowsing { await loadTrending() } else { await search() } } }
     }
 
     // MARK: search and filters
@@ -347,7 +353,7 @@ struct DiscoverView: View {
 
     /// GGUF and/or MLX results for the same query, together, most downloaded (or by the chosen sort) first.
     private func both(_ q: String, limit: Int) async -> [HubModel] {
-        let s = q.isEmpty && sort == .downloads ? .trending : sort
+        let s = sort
         let format = format   // read once here: the async lets below run off the main actor
         async let gguf = ["mlx", "muse", "mflux"].contains(format) ? [] : app.hubSearch(q, sort: s, limit: limit)
         async let mlx = ["gguf", "muse", "mflux"].contains(format) ? [] : app.hubSearch(q, sort: s, limit: format == "mlx" ? limit : limit / 2, mlx: true)
@@ -357,6 +363,7 @@ struct DiscoverView: View {
         let b = (await mlx).filter { $0.runnable == .mlx }   // only what the MLX engine can load
         let m = (await muse).filter { $0.runnable == .muse }                 // Meta's Muse models, for Muse Inference
         let p = (await mflux).filter { $0.runnable == .mflux }               // image models, for mflux
+        mayHaveMore = limit < 1000 && a.count + b.count + p.count >= limit / 3
         let ids = Set(a.map(\.id))
         let merged = a + b.filter { !ids.contains($0.id) } + m.filter { !ids.contains($0.id) } + p.filter { !ids.contains($0.id) }
         switch s {
@@ -370,7 +377,10 @@ struct DiscoverView: View {
 
     private func loadTrending() async {
         searching = true
-        trending = await both("", limit: 100)
+        let asked = sort
+        let found = await both("", limit: wanted)
+        guard asked == sort else { return }   // another order was chosen while this was out
+        trending = found
         searching = false
         if format != "gguf" {
             async let voice = app.hubSearch("", sort: .trending, limit: 4, mlx: true, task: "text-to-speech")
@@ -443,8 +453,9 @@ struct DiscoverView: View {
         // Apps first: found by name or description here, without waiting for Hugging Face.
         let apps = matchingApps(q)
         if !apps.isEmpty { results = apps; selected = apps[0].id }
-        let found = await both(q, limit: 50)
-        guard isCurrent(q) else { return }   // typing moved on while this was out
+        let asked = sort
+        let found = await both(q, limit: wanted)
+        guard isCurrent(q), asked == sort else { return }   // typing moved on while this was out
         results = apps + found.filter { m in !apps.contains { $0.id == m.id } }
         // Whisper's own repository has no tag any of these searches go by.
         let words = q.lowercased()
@@ -463,7 +474,30 @@ struct DiscoverView: View {
         } else {
             others = []
         }
-        selected = shown.first?.id ?? results.first?.id ?? others.first?.id
+        if !loadingMore { selected = shown.first?.id ?? results.first?.id ?? others.first?.id }
+    }
+
+    /// Asks for more of the same list, keeping the model that is open.
+    private func loadMore() async {
+        wanted = min(1000, wanted + 200)
+        loadingMore = true
+        defer { loadingMore = false }
+        if isBrowsing { await loadTrending() } else { await search() }
+    }
+
+    /// Under the table: how many are listed, and more of them.
+    private var countBar: some View {
+        HStack(spacing: 8) {
+            let n = shown.count, hidden = (isBrowsing ? trending : results).count - n
+            Text(n == 1 ? "1 model" : "\(n) models").monospacedDigit()
+            if hidden > 0 { Text("· \(hidden) hidden by filters").foregroundStyle(Spectral.inkTertiary).monospacedDigit() }
+            Spacer()
+            if loadingMore { ProgressView().controlSize(.small) }
+            if mayHaveMore { Button("Load More") { Task { await loadMore() } }.controlSize(.small).disabled(searching) }
+        }
+        .font(.callout).foregroundStyle(Spectral.inkSecondary)
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .overlay(alignment: .top) { Divider().opacity(0.5) }
     }
 
     /// The date a row shows when results are ordered by one.
@@ -781,14 +815,14 @@ struct ModelCard: View {
                 Text("Quality").font(.headline).help("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
                 TermHelp(.quantization, .gguf, .mlx)
                 let tier = QuantTier.label(ch.variant.label)
-                if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt) }
+                if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt).lineLimit(1).fixedSize() }
                 Text(ch.variant.label).font(tier.isEmpty ? .headline : .callout)
                     .foregroundStyle(tier.isEmpty ? Spectral.cobalt : Spectral.inkSecondary)
                     .lineLimit(1).truncationMode(.middle)
-                if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
                 Spacer()
-                Text(Fmt.disk(ch.variant.totalBytes)).font(Spectral.number(17))
+                Text(Fmt.disk(ch.variant.totalBytes)).font(Spectral.number(17)).lineLimit(1).fixedSize()
             }
+            if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
             QualitySlider(stops: choices.map(\.variant.label),
                           selection: $index, recommended: recommended,
                           tint: { i in choices[i].unsupported != nil ? Spectral.danger : color(choices[i].fit.verdict) })

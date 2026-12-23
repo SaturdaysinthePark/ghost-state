@@ -765,7 +765,7 @@ public actor GhostService {
         case ("GET", ["hub", "search"]):
             guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
-            let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
+            let limit = min(1000, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
                                                                     library: ["mlx", "muse", "mflux"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
                                                                     task: req.query["task"].flatMap { ["text-to-speech", "automatic-speech-recognition"].contains($0) ? $0 : nil },

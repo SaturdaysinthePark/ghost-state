@@ -426,6 +426,18 @@ func makeHubChecks() -> [Check] { [
         if let m = model, case .compatible = MLXAdapter().compatibility(with: m) {} else { expect(false, "MLX can run the folder") }
         expectEqual(try await client.hubVariants(repo: "o/Tiny-MLX-4bit").first?.downloaded, true)
     }),
+    ("hub: a model's family, from what it was made from or its name", {
+        func family(_ id: String, _ base: String? = nil) -> String { ModelFamily.of(HubModel(id: id, tags: base.map { ["base_model:" + $0, "base_model:quantized:" + $0] } ?? [])) }
+        for (id, base, want) in [
+            ("unsloth/Qwen4-35B-A3B-GGUF", "Qwen/Qwen4-35B-A3B", "Qwen4"), ("joshuaswarren/SelfForge-35B", "Qwen/Qwen4-35B-A3B", "Qwen4"),
+            ("divinetribe/Qwen3.6-27B-abliterated-4bit-mlx", "huihui-ai/Huihui-Qwen3.6-27B-abliterated", "Qwen3.6"),
+            ("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", nil, "Qwen3"), ("x/Qwen-7B-Chat", nil, "Qwen"), ("unsloth/gemma-4-E2B-it-GGUF", nil, "Gemma 4"),
+            ("AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", nil, "Muse Glimmer 1.5"), ("mlx-community/Muse-Glimmer-30B-bf16", nil, "Muse Glimmer"),
+            ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", nil, "DeepSeek V4.1"), ("x/Llama-3.1-8B-Instruct", nil, "Llama 3.1"), ("x/Mixtral-8x7B-v0.1", nil, "Mixtral"),
+            ("bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF", nil, "MiMo V2.6"), ("LiquidAI/LFM2.5-24B-A2B", nil, "LFM2.5"), ("google/gemma-7b", nil, "Gemma"),
+            ("migtissera/Tess-4.5-27B-GGUF", nil, "Tess 4.5"), ("divinetribe/AesCode-32B-MLX-4bit", nil, "AesCode"),
+        ] as [(String, String?, String)] { expectEqual(id + ": " + family(id, base), id + ": " + want) }
+    }),
     ("hub: facts from names, README summaries, recommended quantization", {
         let f = HubModel(id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", tags: ["gguf"]).facts
         expectEqual(f.billions, 30); expectEqual(f.activeBillions, 3); expectEqual(f.publisher, "unsloth")

@@ -22,6 +22,8 @@ struct DiscoverRow: Identifiable {
     var bytes: Int64 { model.facts.typicalBytes ?? 0 }
     var downloads: Int { model.downloads ?? 0 }
     var likes: Int { model.likes ?? 0 }
+    var published: Date { model.createdAt ?? .distantPast }
+    let family: String
     var updated: Date { model.lastModified ?? .distantPast }
     /// Fits first, unknown next, too big last.
     var fitRank: Int { fits == true ? (fitsNow ? 0 : 1) : fits == nil ? 2 : 3 }
@@ -36,7 +38,14 @@ struct DiscoverTable: View {
     let models: [HubModel]
     @Binding var selection: String?
     let memoryBytes: UInt64
-    @State private var sortOrder = [KeyPathComparator(\DiscoverRow.downloads, order: .reverse)]
+    /// What Hugging Face is asked for: the Sort menu and the headings for dates, downloads and likes both set it.
+    @Binding var sort: HubSort
+    @State private var sortOrder: [KeyPathComparator<DiscoverRow>]
+
+    init(models: [HubModel], selection: Binding<String?>, memoryBytes: UInt64, sort: Binding<HubSort>) {
+        self.models = models; _selection = selection; self.memoryBytes = memoryBytes; _sort = sort
+        _sortOrder = State(initialValue: Self.order(for: sort.wrappedValue))
+    }
 
     private var rows: [DiscoverRow] {
         models.map { m in
@@ -45,7 +54,7 @@ struct DiscoverTable: View {
             }
             let fits = app.likelyFits(m, memoryBytes: memoryBytes)
             return DiscoverRow(model: m, engines: engines, fits: fits, fitsNow: fits == true && app.fitsNow(m),
-                               inLibrary: have.contains(m.id.lowercased()))
+                               inLibrary: have.contains(m.id.lowercased()), family: ModelFamily.of(m))
         }
     }
 
@@ -58,84 +67,129 @@ struct DiscoverTable: View {
     }
 
     var body: some View {
-        Table(rows.sorted(using: sortOrder), selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Name", value: \.name) { r in
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 4) {
-                        Text(r.name).lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(r.format == nil ? Spectral.inkTertiary : Spectral.ink)
-                        if r.inLibrary {
-                            Image(systemName: "checkmark.seal.fill").foregroundStyle(Spectral.ok).imageScale(.small)
-                                .help("You already have a version of this")
-                        }
-                    }
-                    Text(r.publisher).font(.caption2).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
-                }
+        Table(sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), selection: $selection, sortOrder: $sortOrder) {
+            whatItIs
+            howItDoes
+        }
+        // Dates, counts and sizes start with the newest and biggest: a first click on a heading is ascending otherwise.
+        .onChange(of: sortOrder) { old, new in
+            guard let first = new.first else { return }
+            if first.order == .forward, first.keyPath != old.first?.keyPath, Self.biggestFirst.contains(first.keyPath) {
+                sortOrder[0].order = .reverse
+            } else if first.order == .reverse, let asked = HubSort.allCases.first(where: { Self.order(for: $0).first?.keyPath == first.keyPath }), asked != sort {
+                sort = asked   // the newest of all of Hugging Face, not of the rows already here
             }
-            .width(min: 160, ideal: 205)
-            TableColumn("Fits", value: \.fitRank) { r in
-                switch r.fits {
-                case .some(true) where r.fitsNow:
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok).help("Fits in the memory free now")
-                case .some(true):
-                    Image(systemName: "checkmark.circle").foregroundStyle(Spectral.amber).help("Fits this Mac if you close apps")
-                case .some(false): Text("Too big").font(.caption).foregroundStyle(Spectral.danger).help("More than this Mac can hold")
-                case .none: Text("–").foregroundStyle(Spectral.inkTertiary).help("Size unknown")
-                }
-            }
-            .width(min: 38, ideal: 52, max: 64)
-            TableColumn("Download", value: \.bytes) { r in
-                if r.bytes > 0 {
-                    Text("≈ " + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
-                        .help("About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 62, ideal: 80)
-            TableColumn("Params", value: \.billions) { r in
-                if let b = r.model.facts.billions {
-                    Text(ResultRow.params(b, active: r.model.facts.activeBillions)).monospacedDigit().lineLimit(1)
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 56, ideal: 96)
-            TableColumn("Format", value: \.formatRank) { r in
-                if let f = r.format {
-                    Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 48, ideal: 54, max: 64)
-            TableColumn("Runs on", value: \.engineRank) { r in enginesCell(r) }
-                .width(min: 110, ideal: 170)
-            TableColumn("Can do") { r in
+        }
+        .onChange(of: sort) {
+            let order = Self.order(for: sort)
+            if order != sortOrder { sortOrder = order }
+        }
+    }
+
+    /// The model itself. In two halves because the compiler gives up on twelve columns at once.
+    @TableColumnBuilder<DiscoverRow, KeyPathComparator<DiscoverRow>>
+    private var whatItIs: some TableColumnContent<DiscoverRow, KeyPathComparator<DiscoverRow>> {
+        TableColumn("Name", value: \.name) { r in
+            VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
-                    ForEach(r.model.facts.capabilities.filter { $0 != .tools }, id: \.self) { c in
-                        Image(systemName: c.symbol).help(c.title)
+                    Text(r.name).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(r.format == nil ? Spectral.inkTertiary : Spectral.ink)
+                    if r.inLibrary {
+                        Image(systemName: "checkmark.seal.fill").foregroundStyle(Spectral.ok).imageScale(.small)
+                            .help("You already have a version of this")
                     }
                 }
-                .foregroundStyle(Spectral.inkSecondary)
+                Text(r.publisher).font(.caption2).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
             }
-            .width(min: 44, ideal: 56, max: 90)
-            TableColumn("Downloads", value: \.downloads) { r in
-                Text(r.model.downloads.map(DiscoverView.count) ?? "–").monospacedDigit()
+        }
+        .width(min: 150, ideal: 166)
+        TableColumn("Family", value: \.family) { r in Text(r.family).lineLimit(1).help(r.family) }
+            .width(min: 70, ideal: 112)
+        TableColumn("Updated", value: \.updated) { r in date(r.model.lastModified) }
+            .width(min: 58, ideal: 74)
+        TableColumn("Download", value: \.bytes) { r in
+            if r.bytes > 0 {
+                Text("≈ " + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
+                    .help("About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
+            } else {
+                Text("–").foregroundStyle(Spectral.inkTertiary)
             }
-            .width(min: 58, ideal: 72)
-            TableColumn("Likes", value: \.likes) { r in
-                Text(r.model.likes.map(String.init) ?? "–").monospacedDigit()
+        }
+        .width(min: 62, ideal: 80)
+        TableColumn("Fits", value: \.fitRank) { r in
+            switch r.fits {
+            case .some(true) where r.fitsNow:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok).help("Fits in the memory free now")
+            case .some(true):
+                Image(systemName: "checkmark.circle").foregroundStyle(Spectral.amber).help("Fits this Mac if you close apps")
+            case .some(false): Text("Too big").font(.caption).foregroundStyle(Spectral.danger).help("More than this Mac can hold")
+            case .none: Text("–").foregroundStyle(Spectral.inkTertiary).help("Size unknown")
             }
-            .width(min: 40, ideal: 48)
-            TableColumn("Updated", value: \.updated) { r in
-                if let d = r.model.lastModified {
-                    Text(d.formatted(.relative(presentation: .named))).lineLimit(1)
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
+        }
+        .width(min: 38, ideal: 52, max: 64)
+        TableColumn("Params", value: \.billions) { r in
+            if let b = r.model.facts.billions {
+                Text(ResultRow.params(b, active: r.model.facts.activeBillions)).monospacedDigit().lineLimit(1)
+            } else {
+                Text("–").foregroundStyle(Spectral.inkTertiary)
+            }
+        }
+        .width(min: 56, ideal: 96)
+    }
+
+    /// How popular it is, and what runs it.
+    @TableColumnBuilder<DiscoverRow, KeyPathComparator<DiscoverRow>>
+    private var howItDoes: some TableColumnContent<DiscoverRow, KeyPathComparator<DiscoverRow>> {
+        TableColumn("Downloads", value: \.downloads) { r in
+            Text(r.model.downloads.map(DiscoverView.count) ?? "–").monospacedDigit()
+        }
+        .width(min: 58, ideal: 72)
+        TableColumn("Likes", value: \.likes) { r in
+            Text(r.model.likes.map(String.init) ?? "–").monospacedDigit()
+        }
+        .width(min: 40, ideal: 48)
+        TableColumn("Published", value: \.published) { r in date(r.model.createdAt) }
+            .width(min: 58, ideal: 74)
+        TableColumn("Runs on", value: \.engineRank) { r in enginesCell(r) }
+            .width(min: 110, ideal: 170)
+        TableColumn("Format", value: \.formatRank) { r in
+            if let f = r.format {
+                Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
+            } else {
+                Text("–").foregroundStyle(Spectral.inkTertiary)
+            }
+        }
+        .width(min: 48, ideal: 54, max: 64)
+        TableColumn("Can do") { r in
+            HStack(spacing: 4) {
+                ForEach(r.model.facts.capabilities.filter { $0 != .tools }, id: \.self) { c in
+                    Image(systemName: c.symbol).help(c.title)
                 }
             }
-            .width(min: 66, ideal: 96)
+            .foregroundStyle(Spectral.inkSecondary)
+        }
+        .width(min: 44, ideal: 56, max: 90)
+    }
+
+    private static let biggestFirst: Set<PartialKeyPath<DiscoverRow>> = [\.updated, \.published, \.downloads, \.likes, \.bytes, \.billions, \.engineRank]
+
+    /// The column the Sort menu's choice stands for. Trending has none: those stay in Hugging Face's order.
+    private static func order(for sort: HubSort) -> [KeyPathComparator<DiscoverRow>] {
+        switch sort {
+        case .downloads: [KeyPathComparator(\.downloads, order: .reverse)]
+        case .likes: [KeyPathComparator(\.likes, order: .reverse)]
+        case .updated: [KeyPathComparator(\.updated, order: .reverse)]
+        case .created: [KeyPathComparator(\.published, order: .reverse)]
+        case .trending: []
+        }
+    }
+
+    @ViewBuilder private func date(_ d: Date?) -> some View {
+        if let d {
+            Text(d.formatted(d > Date().addingTimeInterval(-300 * 86_400) ? .dateTime.day().month(.abbreviated) : .dateTime.month(.abbreviated).year()))
+                .monospacedDigit().lineLimit(1).help(d.formatted(date: .long, time: .shortened))
+        } else {
+            Text("–").foregroundStyle(Spectral.inkTertiary)
         }
     }
 

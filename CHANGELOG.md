@@ -9,7 +9,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - **The sidebar** is redrawn: each screen has its colour and says what is happening there (memory free, engine updates,
   tokens today, the tools using your models). It stays where it is, and ends with the running model, its speed and Stop.
 - With a model loaded, Overview uses about a fifth of the processor time it did.
-- Discover shows whether a model fits, and its download size, right after its name. Models has room for every engine's name.
+- **Discover** has Family and Published columns, and every column sorts. The Sort menu now decides the order (it was
+  overruled by downloads), headings for dates, downloads and likes ask Hugging Face too, "Most downloaded" means it, and Load More goes past the first hundred.
+- Models has room for every engine's name.
 - Stopping an engine that isn't running no longer leaves a failure in Activity.
 
 **Pictures**
