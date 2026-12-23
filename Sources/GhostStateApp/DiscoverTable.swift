@@ -72,32 +72,7 @@ struct DiscoverTable: View {
                     Text(r.publisher).font(.caption2).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
                 }
             }
-            .width(min: 170, ideal: 250)
-            TableColumn("Format", value: \.formatRank) { r in
-                if let f = r.format {
-                    Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 48, ideal: 54, max: 64)
-            TableColumn("Params", value: \.billions) { r in
-                if let b = r.model.facts.billions {
-                    Text(ResultRow.params(b, active: r.model.facts.activeBillions)).monospacedDigit().lineLimit(1)
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 56, ideal: 96)
-            TableColumn("Download", value: \.bytes) { r in
-                if r.bytes > 0 {
-                    Text("≈ " + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
-                        .help("About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
-                } else {
-                    Text("–").foregroundStyle(Spectral.inkTertiary)
-                }
-            }
-            .width(min: 62, ideal: 80)
+            .width(min: 160, ideal: 205)
             TableColumn("Fits", value: \.fitRank) { r in
                 switch r.fits {
                 case .some(true) where r.fitsNow:
@@ -109,6 +84,31 @@ struct DiscoverTable: View {
                 }
             }
             .width(min: 38, ideal: 52, max: 64)
+            TableColumn("Download", value: \.bytes) { r in
+                if r.bytes > 0 {
+                    Text("≈ " + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
+                        .help("About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
+                } else {
+                    Text("–").foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            .width(min: 62, ideal: 80)
+            TableColumn("Params", value: \.billions) { r in
+                if let b = r.model.facts.billions {
+                    Text(ResultRow.params(b, active: r.model.facts.activeBillions)).monospacedDigit().lineLimit(1)
+                } else {
+                    Text("–").foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            .width(min: 56, ideal: 96)
+            TableColumn("Format", value: \.formatRank) { r in
+                if let f = r.format {
+                    Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
+                } else {
+                    Text("–").foregroundStyle(Spectral.inkTertiary)
+                }
+            }
+            .width(min: 48, ideal: 54, max: 64)
             TableColumn("Runs on", value: \.engineRank) { r in enginesCell(r) }
                 .width(min: 110, ideal: 170)
             TableColumn("Can do") { r in

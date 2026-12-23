@@ -418,9 +418,9 @@ func makeServiceChecks() -> [Check] { [
         _ = try await h.client.job(first.id, wait: true)
         let failedStop = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
         expectEqual(failedStop.status, .done)
-        let second = try await h.client.job(try await h.client.stop(engineID: "fa").id, wait: true)
-        expectEqual(second.status, .failed)
-        expect(second.error?.contains("not running") == true, second.error ?? "")
+        // Nothing left to stop: refused with why, and no failure is kept in Activity for it.
+        expectEqual(await status { try await h.client.stop(engineID: "fa") }, 409)
+        expectEqual(try await h.client.state().jobs.filter { $0.kind == "stop" }.map(\.status), [.done])
     }),
 
     ("api: live events stream the full state", {

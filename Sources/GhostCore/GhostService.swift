@@ -1185,6 +1185,10 @@ public actor GhostService {
                     await jobs.cancel(starting.id)
                     return .json(starting, status: 202)
                 }
+                // Nothing to stop: say so, but it is no failure to keep in Activity.
+                if let e = await engines.states().first(where: { $0.id == engineID }), e.run == nil, e.status == .stopped {
+                    return .error(409, EngineError.notRunning(adapter.displayName).localizedDescription)
+                }
                 job = try await jobs.submit(kind: "stop", label: "Stop \(adapter.displayName)", group: "engine-control") {
                     try JSONValue.from(try await engines.stop(engineID: engineID), ok: true)
                 }

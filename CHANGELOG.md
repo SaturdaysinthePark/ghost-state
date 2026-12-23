@@ -7,6 +7,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
   started and stopped, and shows where a model would land before you start it. Models to start are tiles.
 - **The sidebar** stays where it is, and ends with the running model and the memory left.
+- With a model loaded, Overview uses about a fifth of the processor time it did.
+- Discover shows whether a model fits, and its download size, right after its name. Models has room for every engine's name.
+- Stopping an engine that isn't running no longer leaves a failure in Activity.
 
 **Pictures**
 - A new Images screen: describe a picture, or start from one of yours, and watch it being drawn. Pictures

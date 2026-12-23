@@ -136,7 +136,7 @@ struct SettingsView: View {
                     Button("Check Now") { Task { await app.checkForUpdates(force: true) } }
                     if let s = app.lastUpdateCheck { Text(s).font(.caption).foregroundStyle(.secondary) }
                 }
-                Toggle("Check for updates automatically", isOn: $autoCheckUpdates)
+                Toggle("Check for updates automatically", isOn: $autoCheckUpdates).accessibilityLabel("Check for updates automatically")
                 Text("Once a day for Ghost State (GitHub) and every 6 hours for engines (Homebrew, PyPI, GitHub). Only version numbers are asked for; nothing about you or your models is sent. Off, nothing is checked until you ask.")
                     .font(.caption).foregroundStyle(.secondary)
             }

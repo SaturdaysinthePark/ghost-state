@@ -229,6 +229,7 @@ struct ModelsView: View {
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .accessibilityElement(children: .ignore).accessibilityLabel(on ? "\(title): \(value!)" : title).accessibilityAddTraits(.isButton)
     }
 
     /// "35B-A3B" → 35, "270M" → 0.27: the first number in the label, in billions. Nil when it has none.
@@ -250,7 +251,6 @@ struct ModelsView: View {
         Table(filtered, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.name) { m in
                 HStack(spacing: 8) {
-                    Image(systemName: m.kind.symbol).foregroundStyle(m.kind.tint).frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
                         // Always a second line, so every row is the same height: who made it, and what it is.
@@ -280,7 +280,7 @@ struct ModelsView: View {
                     .help(m.enginesNotInstalled.isEmpty ? text
                           : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
             }
-            .width(min: 80, ideal: 140, max: 220)
+            .width(min: 120, ideal: 215, max: 320)
             TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
                 .width(min: 90, ideal: 110, max: 130)
             TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }

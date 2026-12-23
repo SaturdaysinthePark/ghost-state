@@ -50,7 +50,7 @@ struct GPULimitSettings: View {
                     Slider(value: Binding(get: { value }, set: { wanted = $0 }), in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
                         Text("New limit")
                     } minimumValueLabel: { Text("\(range.lowerBound) GB").font(.caption) } maximumValueLabel: { Text("\(range.upperBound) GB").font(.caption) }
-                        .accessibilityValue("\(Int(value)) GB")
+                        .accessibilityLabel("New GPU memory limit").accessibilityValue("\(Int(value)) GB")
                     Label("\(Int(value)) GB for models leaves \(GPULimitText.gb(left)) for macOS and apps." + (left < GPUMemory.comfortable ? " That is little: with a model that fills it, other apps may slow down badly or be closed by macOS." : ""),
                           systemImage: left < GPUMemory.comfortable ? "exclamationmark.triangle" : "checkmark.circle")
                         .font(.callout).foregroundStyle(left < GPUMemory.comfortable ? Spectral.amber : Spectral.ok).fixedSize(horizontal: false, vertical: true)

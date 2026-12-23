@@ -103,7 +103,7 @@ struct LiveCard: View {
             .fixedSize()
         }
         .spectralCard(padding: small ? 16 : 22)
-        .particleBorder(radius: Spectral.Radius.card)
+        .particleBorder(radius: Spectral.Radius.card, moving: generating)
         .animation(Spectral.settle, value: generating)
         .accessibilityElement(children: .contain)
     }
