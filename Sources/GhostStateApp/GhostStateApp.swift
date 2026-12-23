@@ -13,7 +13,7 @@ struct GhostStateApp: App {
                 .environment(app)
                 .modifier(AppearanceModifier())
                 .onOpenURL { app.open($0) }
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: 1000, minHeight: 600)
                 .onAppear { app.start() }
         }
         .defaultSize(width: 1180, height: 760)
@@ -92,6 +92,18 @@ enum SidebarItem: String, CaseIterable, Identifiable {
     static let groups: [(title: String, items: [SidebarItem])] = [
         ("", [.overview]), ("Library", [.models, .discover]), ("Playground", [.chat, .images, .transcribe, .compare]), ("System", [.connect, .engines, .activity]),
     ]
+    /// The screen's own colour, the same in light and dark: a white symbol sits on it.
+    var tint: Color {
+        switch self {
+        case .overview, .engines: Color(red: 0.208, green: 0.314, blue: 0.878)
+        case .models, .activity: Color(red: 0.490, green: 0.310, blue: 0.847)
+        case .discover: Color(red: 0.753, green: 0.188, blue: 0.416)
+        case .chat, .connect: Color(red: 0.055, green: 0.560, blue: 0.410)
+        case .images: Color(red: 0.706, green: 0.443, blue: 0.039)
+        case .transcribe: Color(red: 0.039, green: 0.518, blue: 0.659)
+        case .compare: Color(red: 0.361, green: 0.373, blue: 0.400)
+        }
+    }
     var symbol: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.67percent"
@@ -117,18 +129,8 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
-            List(selection: $section) {
-                ForEach(SidebarItem.groups, id: \.title) { group in
-                    Section(group.title) {
-                        ForEach(group.items) { s in
-                            Label(s.title, systemImage: s.symbol).badge(badge(for: s)).tag(s)
-                        }
-                    }
-                    .collapsible(false)   // a short list: no arrows to fold its groups away
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 280)
-            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(14) }
+            Sidebar(selection: Binding(get: { section ?? .overview }, set: { section = $0 }))
+            .navigationSplitViewColumnWidth(min: Sidebar.width, ideal: Sidebar.width, max: 300)
             .toolbar(removing: .sidebarToggle)   // always there: nothing to hide it with
             .background(FixedSidebar())
         } detail: {
@@ -185,54 +187,9 @@ struct MainView: View {
             Text(app.alert ?? "")
         }
     }
-
-    private func badge(for s: SidebarItem) -> Int {
-        switch s {
-        case .models: return app.models.count
-        case .activity: return app.runningJobs.count
-        case .engines: return app.updatesAvailable
-        default: return 0
-        }
-    }
 }
 
-/// Bottom of the sidebar, on every screen: what is running and how much memory is left, or what is wrong with the helper.
-struct SidebarStatus: View {
-    @Environment(AppModel.self) private var app
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch app.connection {
-            case .connected:
-                Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.bottom, 4)
-                if let e = app.engines.first(where: { $0.status == .starting }) {
-                    line(e.run.map { ModelNames.title(name: $0.modelName) } ?? e.name, "Starting on \(app.engineName(e.id))")
-                } else if let e = app.runningEngine, let run = e.run {
-                    let others = app.runningEngines.count - 1, speed = e.liveTokensPerSecond ?? 0
-                    line(ModelNames.title(name: run.modelName), app.engineName(e.id) + (speed > 0.5 ? " · " + Fmt.tps(speed) : "") + (others > 0 ? " · \(others) more" : ""))
-                } else {
-                    Text("No model running").font(.callout).foregroundStyle(Spectral.inkSecondary)
-                }
-                if let p = app.memoryParts {
-                    MemoryBar(parts: p, height: 12)
-                    Text("\(Fmt.memory(p.free)) free of \(ByteFormat.macMemory(p.total))").font(.caption).foregroundStyle(Spectral.inkSecondary).monospacedDigit()
-                }
-            case .connecting:
-                StatusPill(text: "Connecting", color: .orange, pulsing: true)
-            case .failed:
-                StatusPill(text: "Helper unreachable", color: .red, pulsing: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    private func line(_ name: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(name)
-            Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).monospacedDigit()
-        }
-    }
-}
-
-/// Keeps the sidebar from being dragged shut: SwiftUI has no switch for it, the split view underneath does.
+/// Keeps the sidebar from being dragged shut or too narrow to read: SwiftUI has no switch for it, the split view underneath does.
 struct FixedSidebar: NSViewRepresentable {
     /// Whether the split view was found, for `--check`: a new macOS may build it differently.
     static var applied = false
@@ -246,6 +203,10 @@ struct FixedSidebar: NSViewRepresentable {
             while let here = v {
                 if let split = here as? NSSplitView, let c = split.delegate as? NSSplitViewController {
                     c.splitViewItems.first?.canCollapse = false
+                    // SwiftUI's own column width is only a wish, and left the figures cut off.
+                    c.splitViewItems.first?.minimumThickness = Sidebar.width
+                    c.splitViewItems.first?.maximumThickness = 300
+                    if let side = split.arrangedSubviews.first, side.frame.width < Sidebar.width { split.setPosition(Sidebar.width, ofDividerAt: 0) }
                     FixedSidebar.applied = true
                     return
                 }

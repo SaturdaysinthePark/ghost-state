@@ -33,9 +33,14 @@ final class TranscribeStudio {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var recovered = false
 
-    func reload() {
+    /// Only reads what is kept, for the sidebar's count.
+    func loadList() {
         transcripts = store.all()
         if shownID != nil, shown == nil { shownID = nil }
+    }
+
+    func reload() {
+        loadList()
         // A recording cut short by quitting: kept as it was, to be transcribed when asked.
         if !recovered {
             recovered = true

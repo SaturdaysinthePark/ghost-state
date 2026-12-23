@@ -32,7 +32,7 @@ import SwiftUI
                 for item in only {
                     for light in [false, true] {
                         // The narrowest the window gets, too: where things run out of room.
-                        if light { await render(MainView(initial: item).environment(app), size: NSSize(width: 900, height: 1400), to: "\(dir)/\(item.rawValue)-narrow.png", light: true) }
+                        if light { await render(MainView(initial: item).environment(app), size: NSSize(width: 1000, height: 1400), to: "\(dir)/\(item.rawValue)-narrow.png", light: true) }
                         await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
                     }
                 }
@@ -55,7 +55,7 @@ import SwiftUI
                     print("problems: \(studio.problems)")
                     if let t = studio.shown { print("\(t.length) s, \(t.lines.count) lines, \(t.language), took \(t.took)"); studio.player.seek(t.length * 0.4) }
                     for light in [false, true] { await render(page, size: window, to: "\(dir)/transcribe-done\(light ? "-light" : "").png", light: light) }
-                    await render(page, size: NSSize(width: 900, height: 700), to: "\(dir)/transcribe-done-narrow.png", light: true)
+                    await render(page, size: NSSize(width: 1000, height: 700), to: "\(dir)/transcribe-done-narrow.png", light: true)
                     for i in 0..<230 { studio.recorder.heard(abs(sin(Double(i) * 0.5) * sin(Double(i) * 0.11)), at: Double(i) / 10) }
                     await render(page, size: window, to: "\(dir)/transcribe-recording.png", light: true)
                 }
