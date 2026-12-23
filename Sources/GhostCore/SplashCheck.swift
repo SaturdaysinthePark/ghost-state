@@ -38,11 +38,14 @@ public enum SplashCheck {
     private static func run(_ engine: String, _ arguments: [String]) -> Answer? {
         let p = Process(), out = Pipe(), err = Pipe()
         p.executableURL = URL(fileURLWithPath: engine); p.arguments = arguments; p.standardOutput = out; p.standardError = err
+        // Not waitUntilExit, which runs the thread's event loop as it waits: on the main thread that draws the app inside its own drawing.
+        let ended = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in ended.signal() }
         guard (try? p.run()) != nil else { return nil }
         let late = DispatchWorkItem { p.terminate() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: late)
         let said = out.fileHandleForReading.readDataToEndOfFile(), wrong = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit(); late.cancel()
+        ended.wait(); late.cancel()
         if p.terminationStatus == 0, (try? JSONDecoder().decode(JSONValue.self, from: said))?["family"]?.stringValue != nil { return .runs }
         // An older engine has no such command, and answers with how it is used.
         guard p.terminationReason == .exit, wrong.hasPrefix("error: "), !wrong.contains("unknown command") else { return nil }

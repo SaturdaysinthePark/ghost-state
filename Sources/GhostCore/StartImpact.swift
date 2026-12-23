@@ -100,8 +100,7 @@ public struct LaunchDefaults: Codable, Sendable, Hashable {
 /// ran it fastest in a benchmark here, else Splash where it can (it streams weights under a memory
 /// cap and drafts tokens ahead, so it is usually both faster and lighter), else the first that can.
 public enum EngineChoice {
-    /// `splashRuns`: whether Splash itself says it runs an MLX model.
-    public static func preferred(for model: ModelRecord, saved: [String: String]?, benchmarks: [BenchmarkResult], splashRuns: (ModelRecord) -> Bool = SplashAdapter.confirms) -> String? {
+    public static func preferred(for model: ModelRecord, saved: [String: String]?, benchmarks: [BenchmarkResult]) -> String? {
         if let s = saved?[model.id], model.engines.contains(s) { return s }
         if let best = benchmarks.filter({ $0.modelID == model.id && model.engines.contains($0.engineID) })
             .max(by: { $0.tokensPerSecond < $1.tokensPerSecond }) { return best.engineID }
@@ -111,7 +110,7 @@ public enum EngineChoice {
         if model.customTensorTypes.contains(143), model.engines.contains("prismml") { return "prismml" }
         // Splash is the default for GGUF, and for the few MLX models it says it runs: it drafts, and keeps Qwen4's
         // big table on the SSD, where MLX runs out of memory. Other MLX folders go to the MLX engine.
-        if model.format == .safetensors, model.engines.contains("splash"), splashRuns(model) { return "splash" }
+        if model.format == .safetensors, model.engines.contains("splash"), model.splashRuns == true { return "splash" }
         // Ones that also take pictures or sound go to MLX Vision, when it is here: MLX would run them as text only.
         if model.format == .safetensors, model.engines.contains("mlx-vlm") { return "mlx-vlm" }
         if model.format == .safetensors, model.engines.contains("mlx") { return "mlx" }

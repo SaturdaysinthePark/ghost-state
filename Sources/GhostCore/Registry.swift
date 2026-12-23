@@ -37,6 +37,9 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     public var sparseBytes: Int64?
     /// An MLX model's table of word pieces (Qwen4), a third of its size, which some engines leave on the SSD (EngineMemory.asHeld).
     public var tableBytes: Int64?
+    /// Whether Splash itself said it runs this MLX model. Asked once, by the helper: finding out runs a program, and
+    /// the app must never wait for one while it draws.
+    public var splashRuns: Bool?
     /// GGUF tensor types that no standard engine reads (a fork's own quantization); empty for ordinary files.
     public var customTensorTypes: [Int] = []
     /// The other files of a model split into numbered shards (the first shard is `path`).
@@ -65,7 +68,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, path, sizeBytes, format, quant, source, sourceKind, engines, notes
         case kind, architecture, contextLength, parameters, group, vocabSize, parts, companions
-        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes, tableBytes, customTensorTypes
+        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes, tableBytes, splashRuns, customTensorTypes
     }
 
     /// Fields added after 0.1 decode with defaults, so older helpers still talk to newer apps.
@@ -91,6 +94,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
         contextMemory = try c.decodeIfPresent(ContextMemory.self, forKey: .contextMemory)
         sparseBytes = try c.decodeIfPresent(Int64.self, forKey: .sparseBytes)
         tableBytes = try c.decodeIfPresent(Int64.self, forKey: .tableBytes)
+        splashRuns = try c.decodeIfPresent(Bool.self, forKey: .splashRuns)
         customTensorTypes = try c.decodeIfPresent([Int].self, forKey: .customTensorTypes) ?? []
     }
 

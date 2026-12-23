@@ -660,6 +660,7 @@ public actor GhostService {
             // so the app can offer to install one.
             m.enginesNotInstalled = m.engines.filter { !installed.contains($0) }
             m.engines = m.engines.filter { installed.contains($0) }
+            if m.format == .safetensors, m.engines.contains("splash") { m.splashRuns = SplashCheck.ask(m, splash: SplashAdapter().detect().executablePath) == .runs }
             return m
         }
     }

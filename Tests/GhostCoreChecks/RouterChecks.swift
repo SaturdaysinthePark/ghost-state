@@ -768,9 +768,12 @@ func makeRouterChecks() -> [Check] { [
         // Too old to be asked, or not here: nothing is claimed.
         script(prefix + "/libexec/engine/splash", "echo 'error: unknown command model-check' >&2; exit 2\n")
         expect(SplashCheck.ask(make(2048, "a"), splash: prefix + "/bin/splash") == nil && SplashCheck.ask(right, splash: nil) == nil, "no answer is not a yes")
-        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: [], splashRuns: { _ in true }), "splash")
-        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: [], splashRuns: { _ in false }), "mlx-vlm")
-        expectEqual(EngineChoice.preferred(for: right, saved: [right.id: "mlx"], benchmarks: [], splashRuns: { _ in true }), "mlx")
+        // The app goes by what the helper wrote down, which survives being sent to it.
+        var told = right; told.splashRuns = true
+        let said = try GhostJSON.decoder().decode(ModelRecord.self, from: GhostJSON.encoder().encode(told))
+        expectEqual(EngineChoice.preferred(for: said, saved: nil, benchmarks: []), "splash")
+        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: []), "mlx-vlm")
+        expectEqual(EngineChoice.preferred(for: said, saved: [said.id: "mlx"], benchmarks: []), "mlx")
 
         // The table is counted only where it is held in memory.
         let dir = tempDir(), t = make(2048, "model.layers.1.ple.ple_embedding.ngram_embedding.0.weight", bytes: 40)

@@ -559,11 +559,6 @@ public struct SplashAdapter: EngineAdapter {
         return .compatible
     }
 
-    /// Whether Splash has said it runs this MLX model, rather than it being a good guess.
-    public static func confirms(_ model: ModelRecord) -> Bool {
-        let splash = SplashAdapter()
-        return SplashCheck.ask(model, splash: splash.detect().executablePath) == .runs
-    }
     static let pictureSettings = ["preprocessor_config.json", "processor_config.json"]
     static func hasPictureSettings(_ folder: String) -> Bool { pictureSettings.contains { Files.isFile(atPath: folder + "/" + $0) } }
 
