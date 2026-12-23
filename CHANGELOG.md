@@ -13,7 +13,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
   overruled by downloads), headings for dates, downloads and likes ask Hugging Face too, "Most downloaded" means it, and Load More goes past the first hundred.
 - **Engines** lists what is running first, then updates, with Update All. Each engine shows the speed of every answer in the
   last week and how fast each of your models runs on it, with Start.
-- Models has room for every engine's name.
+- **Models** has two new columns that sort: how fast each model has been, on its fastest engine, and when you last used it.
 - Stopping an engine that isn't running no longer leaves a failure in Activity.
 
 **Pictures**

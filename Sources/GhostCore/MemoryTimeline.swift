@@ -94,7 +94,7 @@ public enum MemoryTimeline {
     }
 
     /// A job label's subject: what follows `prefix`, up to the last of the first ending it contains.
-    private static func between(_ label: String, _ prefix: String, _ endings: [String]) -> String {
+    static func between(_ label: String, _ prefix: String, _ endings: [String]) -> String {
         var s = label.hasPrefix(prefix) ? String(label.dropFirst(prefix.count)) : label
         for e in endings { if let r = s.range(of: e, options: .backwards) { s = String(s[..<r.lowerBound]); break } }
         return s

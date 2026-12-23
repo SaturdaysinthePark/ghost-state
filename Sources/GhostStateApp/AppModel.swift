@@ -494,9 +494,10 @@ final class AppModel {
         return try? await client.usage(hours: hours, buckets: buckets, models: models, tools: tools)
     }
 
-    /// When each model last answered a request through the router.
-    /// When a request to `model` last reached it (one the router refused, as when it would not start, does not count).
-    func lastUsed(_ model: ModelRecord) -> Date? { requests.first { $0.model == model.name && $0.error == nil }?.time }
+    /// How fast each model has been and when it was last used, by model id.
+    func modelUses(_ models: [ModelRecord]) -> [String: ModelUse] {
+        ModelUse.of(models, benchmarks: benchmarks, requests: requests, jobs: activity)
+    }
 
     func refreshHistory() async {
         guard let client else { return }

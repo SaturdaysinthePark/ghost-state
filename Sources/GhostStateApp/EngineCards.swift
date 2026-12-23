@@ -116,7 +116,7 @@ struct AnswerSpeedCard: View {
             }
             .onContinuousHover { phase in
                 guard case .active(let at) = phase else { pointed = nil; return }
-                func away(_ a: EngineScreen.Answer) -> CGFloat { let p = place(a, geo.size, top: top); return hypot(p.x + 2 - at.x, p.y + 2 - at.y) }
+                @MainActor func away(_ a: EngineScreen.Answer) -> CGFloat { let p = place(a, geo.size, top: top); return hypot(p.x + 2 - at.x, p.y + 2 - at.y) }
                 let near = answers.min { away($0) < away($1) }.flatMap { away($0) < 24 ? $0 : nil }
                 if near != pointed { pointed = near }
             }

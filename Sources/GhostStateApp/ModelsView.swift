@@ -20,13 +20,20 @@ struct ModelsView: View {
     @State private var quantFilter: String? = nil
     @State private var favoritesOnly = false
     @State private var selection: ModelRecord.ID?
-    @State private var sortOrder = [KeyPathComparator(\ModelRecord.sizeBytes, order: .reverse)]
+    @State private var sortOrder = [KeyPathComparator(\ModelRow.lastUsed, order: .reverse), KeyPathComparator(\ModelRow.model.sizeBytes, order: .reverse)]
+    @State private var uses: [String: ModelUse] = [:]
     @State private var showInspector = false
     @State private var pendingTrash: ModelRecord?
     @State private var showDuplicates = false
     @State private var showUnused = false
 
-    private var filtered: [ModelRecord] {
+    /// What Speed and Last used are worked out from: they are worked out again only when this changes.
+    private struct UseKey: Hashable { var models: Int, requests: Int, newest: Date?, jobs: Int, benchmarks: Int }
+    private var useKey: UseKey {
+        UseKey(models: app.models.count, requests: app.requests.count, newest: app.requests.first?.time, jobs: app.activity.count, benchmarks: app.benchmarks.count)
+    }
+
+    private var filtered: [ModelRow] {
         app.models
             .filter(shownByKind)
             .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
@@ -36,6 +43,7 @@ struct ModelsView: View {
             .filter { !favoritesOnly || app.isFavorite($0) }
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
                 || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
+            .map { ModelRow(model: $0, use: uses[$0.id], running: app.isRunning($0)) }
             .sorted(using: sortOrder)
     }
 
@@ -83,6 +91,8 @@ struct ModelsView: View {
         }
         .onChange(of: selection) { if selection != nil { showInspector = true } }
         .task { await app.refreshDuplicates() }
+        .task { await app.refreshActivity() }
+        .task(id: useKey) { uses = app.modelUses(app.models) }
         .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
         .sheet(isPresented: $showUnused) { UnusedSheet() }
         .alert(item: $pendingTrash) { m in
@@ -247,44 +257,56 @@ struct ModelsView: View {
         }
     }
 
+    @TableColumnBuilder<ModelRow, KeyPathComparator<ModelRow>> private var nameColumns: some TableColumnContent<ModelRow, KeyPathComparator<ModelRow>> {
+        TableColumn("Name", value: \.model.name) { r in
+            let m = r.model
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
+                // Always a second line, so every row is the same height: who made it, and what it is.
+                Text(Array(NSOrderedSet(array: [m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
+                        .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .help(m.path)
+        }
+        // The name takes whatever the other columns leave: they stop growing at their max (UI-05).
+        .width(min: 180, ideal: 224)
+        TableColumn(Text(Image(systemName: "star"))) { r in FavoriteStar(model: r.model).environment(app) }
+            .width(28)
+    }
+
+    @TableColumnBuilder<ModelRow, KeyPathComparator<ModelRow>> private var plainColumns: some TableColumnContent<ModelRow, KeyPathComparator<ModelRow>> {
+        TableColumn("Size", value: \.model.sizeBytes) { r in
+            Text(r.model.sizeLabel).monospacedDigit().foregroundStyle(r.model.sizeBytes == 0 ? .secondary : .primary)
+        }
+        .width(min: 58, ideal: 66, max: 90)
+        TableColumn("Runs on") { r in
+            let m = r.model
+            let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
+            let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
+            Text(text)
+                .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
+                .lineLimit(1)
+                .help(m.enginesNotInstalled.isEmpty ? text
+                      : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
+        }
+        .width(min: 90, ideal: 124, max: 320)
+        TableColumn("Kind", value: \.model.kind.rawValue) { r in KindBadge(kind: r.model.kind) }
+            .width(min: 84, ideal: 92, max: 120)
+        TableColumn("Params", value: \.model.parameters) { r in Text(r.model.parameters).monospacedDigit() }
+            .width(min: 52, ideal: 60, max: 90)
+    }
+
     private var table: some View {
-        Table(filtered, selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Name", value: \.name) { m in
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
-                        // Always a second line, so every row is the same height: who made it, and what it is.
-                        Text(Array(NSOrderedSet(array: [m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
-                                .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    if app.isRunning(m) { StatusPill(text: "Running", color: .green) }
-                }
-                .help(m.path)
-            }
-            // The name takes whatever the other columns leave: they stop growing at their max (UI-05).
-            .width(min: 220, ideal: 420)
+        let fastest = uses.values.compactMap { $0.speed?.tokensPerSecond }.max() ?? 1
+        return Table(filtered, selection: $selection, sortOrder: $sortOrder) {
+            nameColumns
             // A table cell is built apart from the rest of the window: hand it the model explicitly.
-            TableColumn(Text(Image(systemName: "star"))) { m in FavoriteStar(model: m).environment(app) }
-                .width(28)
-            TableColumn("Size", value: \.sizeBytes) { m in
-                Text(m.sizeLabel).monospacedDigit().foregroundStyle(m.sizeBytes == 0 ? .secondary : .primary)
-            }
-                .width(min: 60, ideal: 80, max: 100)
-            TableColumn("Runs on") { m in
-                let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
-                let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
-                Text(text)
-                    .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
-                    .lineLimit(1)
-                    .help(m.enginesNotInstalled.isEmpty ? text
-                          : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
-            }
-            .width(min: 120, ideal: 215, max: 320)
-            TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
-                .width(min: 90, ideal: 110, max: 130)
-            TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
-                .width(min: 60, ideal: 70, max: 90)
+            TableColumn("Speed", value: \.speed) { r in SpeedCell(row: r, fastest: fastest).environment(app) }
+                .width(min: 100, ideal: 132, max: 210)
+            TableColumn("Last used", value: \.lastUsed) { r in LastUsedCell(row: r) }
+                .width(min: 84, ideal: 96, max: 130)
+            plainColumns
         }
         // No striped empty rows under the last model.
         .alternatingRowBackgrounds(.disabled)
@@ -319,6 +341,66 @@ struct ModelsView: View {
                            message: search.isEmpty ? "Add a folder with models in Settings." : "Try a different search or kind.")
             }
         }
+    }
+}
+
+/// One line of the Models table: the model, how fast it has been and when it was last used.
+struct ModelRow: Identifiable {
+    let model: ModelRecord
+    let use: ModelUse?
+    let running: Bool
+    var id: String { model.id }
+    /// For sorting: running first, never used last.
+    var lastUsed: Date { running ? .distantFuture : use?.last ?? .distantPast }
+    var speed: Double { use?.speed?.tokensPerSecond ?? (model.kind == .text ? -1 : -2) }
+}
+
+/// The fastest speed measured for a model, and the engine it was measured on.
+private struct SpeedCell: View {
+    @Environment(AppModel.self) private var app
+    let row: ModelRow
+    let fastest: Double
+    var body: some View {
+        if let s = row.use?.speed, let e = row.use?.engineID {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    (Text(String(format: "%.0f", s.tokensPerSecond)).fontWeight(.semibold) + Text(" tok/s").foregroundStyle(.secondary)).monospacedDigit().fixedSize()
+                    HalftoneBar(segments: [.init(fraction: s.tokensPerSecond / fastest, color: Spectral.mint)], height: 8)
+                        .frame(minWidth: 0, maxWidth: 90).accessibilityHidden(true)
+                }
+                Text("on \(app.engineName(e))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .help(s.benchmarked ? "Its last benchmark on \(app.engineName(e)), the fastest engine it has been measured on"
+                  : "The middle of the answers it gave on \(app.engineName(e)), the fastest engine it has been measured on")
+        } else if row.model.kind == .text, !row.model.engines.isEmpty {
+            Text("Not measured").foregroundStyle(.tertiary).help("Start it and press Benchmark in Engines, or use it a few times")
+        } else {
+            Text("—").foregroundStyle(.tertiary).accessibilityLabel("No speed")
+                .help(row.model.engines.isEmpty ? "No engine here runs it" : "Speed in tokens is for models that write text")
+        }
+    }
+}
+
+private struct LastUsedCell: View {
+    let row: ModelRow
+    var body: some View {
+        if row.running {
+            Text("Running").fontWeight(.semibold).foregroundStyle(Spectral.ok)
+        } else if let d = row.use?.last {
+            Text(Self.when(d)).lineLimit(1).monospacedDigit().help(d.formatted(date: .complete, time: .shortened))
+        } else {
+            Text("Not in 30 days").lineLimit(1).foregroundStyle(.tertiary)
+                .help("Not started and not asked anything through Ghost State in the last 30 days, which is as far back as it remembers")
+        }
+    }
+
+    /// "4 min ago", "Yesterday", "Monday" within the week, else "Dec 12".
+    static func when(_ d: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current, days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: now)).day ?? 0
+        if now.timeIntervalSince(d) < 60 { return "Just now" }
+        if days == 0 { return d.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)) }
+        if days == 1 { return "Yesterday" }
+        return days < 7 ? d.formatted(.dateTime.weekday(.wide)) : d.formatted(.dateTime.month(.abbreviated).day())
     }
 }
 
@@ -396,7 +478,7 @@ struct ModelInspector: View {
                 if let c = model.contextLength { row("Longest context", "\(Fmt.tokens(c)) tokens") }
                 row("Found in", model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
                 if model.kind == .text {
-                    row("Last used", app.lastUsed(model).map { $0.formatted(.relative(presentation: .named)) } ?? "Not by a tool yet")
+                    row("Last used", app.modelUses([model])[model.id]?.last.map { $0.formatted(.relative(presentation: .named)) } ?? "Not in the last 30 days")
                 }
                 if !model.companions.isEmpty {
                     GridRow(alignment: .firstTextBaseline) {

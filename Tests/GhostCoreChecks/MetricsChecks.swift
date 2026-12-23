@@ -446,6 +446,30 @@ func makeMetricsChecks() -> [Check] { [
         expect(speeds["c"] == nil, "a speed on another engine is not this one's")
         expect(EngineScreen.speeds(models, engineID: "mlx", benchmarks: bench, requests: requests)["a"] == nil, "one answer is not enough to go by")
     }),
+    ("models table: the fastest measured speed, and the last use of each model", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func model(_ id: String, _ name: String, engines: [String]) -> ModelRecord {
+            var m = ModelRecord(id: id, name: name, path: "/m/\(name)", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: engines, notes: "")
+            m.kind = .text; return m
+        }
+        func bench(_ engine: String, _ id: String, _ speed: Double, _ at: Double) -> BenchmarkResult {
+            BenchmarkResult(engineID: engine, modelID: id, tokensPerSecond: speed, tokens: 1, seconds: 1, date: t0.addingTimeInterval(at))
+        }
+        func start(_ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {
+            JobRecord(id: label, kind: "start", label: label, group: nil, status: status, started: t0.addingTimeInterval(at - 1), finished: t0.addingTimeInterval(at), result: nil, error: nil)
+        }
+        func request(_ model: String, _ at: Double, error: String? = nil) -> RequestRecord {
+            RequestRecord(time: t0.addingTimeInterval(at), model: model, engine: "splash", tool: "t", api: "openai", promptTokens: 1, completionTokens: 2, seconds: 1, timeToFirstToken: nil, status: error == nil ? 200 : 0, error: error)
+        }
+        let models = [model("a", "A", engines: ["splash", "llamacpp"]), model("b", "B", engines: ["splash"]), model("c", "C", engines: ["splash"]), model("d", "D", engines: ["splash"])]
+        let u = ModelUse.of(models, benchmarks: [bench("splash", "a", 90, 5), bench("llamacpp", "a", 40, 10), bench("gone", "b", 500, 20)],
+                            requests: [request("A", 30), request("C", 60, error: "would not start")],
+                            jobs: [start("Start A on Splash", 25), start("Start B for an API request", 50), start("Start D on Splash", 70, .failed)])
+        expectEqual(u["a"]?.speed?.tokensPerSecond, 90); expectEqual(u["a"]?.engineID, "splash")
+        expectEqual(u["a"]?.last, t0.addingTimeInterval(30)); expectEqual(u["b"]?.last, t0.addingTimeInterval(50))
+        expect(u["b"]?.speed == nil, "a speed on an engine that no longer runs it is not shown")
+        expect(u["c"]?.last == nil && u["d"]?.last == nil, "a refused request or a failed start is not a use")
+    }),
     ("memory over time: what is marked on it", {
         let t0 = Date(timeIntervalSince1970: 100_000)
         func job(_ kind: String, _ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {
