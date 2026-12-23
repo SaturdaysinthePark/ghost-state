@@ -12,23 +12,23 @@ struct Sidebar: View {
 
     private var answering: Bool { app.runningEngines.contains { ($0.liveTokensPerSecond ?? 0) > 0.5 } }
 
+    /// Down to just under the window's close, minimize and zoom buttons.
+    private static let top: CGFloat = 44
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(SidebarItem.groups, id: \.title) { group in
-                    if !group.title.isEmpty {
-                        Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
-                            .padding(.leading, 8).padding(.top, 11).padding(.bottom, 3)
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    ForEach(group.items) { item in
-                        SidebarRow(item: item, note: note(item), selected: selection == item) { selection = item }
-                    }
-                }
+        // No scroll view, and the room at the top is ours: under the clear toolbar a scroll view here draws its
+        // rows a title bar's height below where it takes clicks. `--check` clicks every row.
+        VStack(spacing: 0) {
+            Color.clear.frame(height: Self.top)
+            // Closer together in a short window with a model running; the smallest window has room for that.
+            ViewThatFits(in: .vertical) {
+                rows(height: 32, above: 11)
+                rows(height: 27, above: 7)
             }
-            .padding(.horizontal, 10).padding(.top, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
+            SidebarStatus().padding(10)
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .ignoresSafeArea(.container, edges: .top)
         .focusable().focused($focused).focusEffectDisabled()
         .onMoveCommand { move in
             let all = SidebarItem.allCases
@@ -36,10 +36,25 @@ struct Sidebar: View {
             if move == .up, i > 0 { selection = all[i - 1] }
             if move == .down, i < all.count - 1 { selection = all[i + 1] }
         }
-        .safeAreaInset(edge: .bottom) { SidebarStatus().padding(10) }
         .onAppear { app.images.reload(); app.transcribe.loadList() }
         // An answer just ended: count its tokens.
         .onChange(of: answering) { if !answering { Task { await app.refreshActivity() } } }
+    }
+
+    private func rows(height: CGFloat, above: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(SidebarItem.groups, id: \.title) { group in
+                if !group.title.isEmpty {
+                    Text(group.title).font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
+                        .padding(.leading, 8).padding(.top, above).padding(.bottom, 3)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                ForEach(group.items) { item in
+                    SidebarRow(item: item, note: note(item), selected: selection == item, height: height) { selection = item }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
     }
 
     /// What a row says at its end. Only what is true now; nothing when there is nothing to say.
@@ -100,6 +115,7 @@ private struct SidebarRow: View {
     let item: SidebarItem
     let note: SidebarNote?
     let selected: Bool
+    let height: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
@@ -113,7 +129,7 @@ private struct SidebarRow: View {
                 Spacer(minLength: 4)
                 if let note { label(note) }
             }
-            .padding(.horizontal, 8).frame(height: 32)
+            .padding(.horizontal, 8).frame(height: height)
             .background {
                 if selected { SelectedDots().clipShape(shape) } else if hovering { shape.fill(Spectral.hairline) }
             }

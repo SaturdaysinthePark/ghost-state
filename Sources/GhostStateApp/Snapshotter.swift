@@ -170,7 +170,11 @@ import SwiftUI
         app.start()
         Task { @MainActor in
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
-            var failures: [String] = []
+            var failures = await sidebarClicks(app)
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
+                failures.forEach { print("  ✗ " + $0) }
+                exit(failures.isEmpty ? 0 : 1)
+            }
             var controlsSeen = 0
             var screens: [(String, AnyView, NSSize)] = SidebarItem.allCases.map {
                 ($0.rawValue, AnyView(MainView(initial: $0).environment(app)), NSSize(width: 1180, height: 760))
@@ -200,6 +204,64 @@ import SwiftUI
             else { print("\nProblems:"); for f in failures { print("  ✗ " + f) } }
             exit(failures.isEmpty ? 0 : 1)
         }
+    }
+
+    /// Clicks each row of the sidebar where it is drawn, and sees that row become the selected one: macOS once
+    /// drew the menu a title bar's height below where it took clicks, which no picture shows.
+    private static func sidebarClicks(_ app: AppModel) async -> [String] {
+        var failures: [String] = []
+        for size in [NSSize(width: 1180, height: 760), NSSize(width: 1000, height: 480)]   // roomy, and so short the rows close up
+        {
+            func open(_ item: SidebarItem) async -> NSWindow {
+                let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false
+                w.contentView = NSHostingView(rootView: MainView(initial: item).environment(app).frame(width: size.width, height: size.height))
+                w.orderFrontRegardless()
+                try? await Task.sleep(for: .milliseconds(500))
+                return w
+            }
+            // Where each row is drawn, from a window that opened on it.
+            var drawn: [(SidebarItem, CGFloat)] = []
+            for item in SidebarItem.allCases {
+                let w = await open(item)
+                if let y = selectedRow(w) { drawn.append((item, y)) }
+                else { failures.append("sidebar at \(Int(size.height)): \(item.title) is not drawn as selected") }
+                w.close()
+            }
+            let w = await open(.overview)
+            for (item, y) in drawn.reversed() {
+                // From the view, as the toolbar makes the window taller than it was asked to be.
+                guard let v = w.contentView else { break }
+                let at = v.convert(NSPoint(x: 80, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+                let now = selectedRow(w)
+                if now.map({ abs($0 - y) > 3 }) ?? true {
+                    let got = now.flatMap { n in drawn.first { abs($0.1 - n) <= 3 }?.0.title } ?? "nothing"
+                    failures.append("sidebar at \(Int(size.height)): clicking \(item.title) opened \(got)")
+                }
+            }
+            print("sidebar at \(Int(size.height)): clicked \(drawn.count) rows, the first drawn at \(Int(drawn.first?.1 ?? -1)); window \(Int(w.frame.height)), view \(Int(w.contentView?.bounds.height ?? 0))")
+            w.close()
+        }
+        return failures
+    }
+
+    /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.
+    private static func selectedRow(_ window: NSWindow) -> CGFloat? {
+        guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsHigh) / v.bounds.height
+        let blue = (0..<rep.pixelsHigh).filter { y in
+            guard let c = rep.colorAt(x: Int(14 * scale), y: y)?.usingColorSpace(.sRGB) else { return false }
+            return c.blueComponent > 0.6 && c.redComponent < 0.45 && c.greenComponent < 0.5
+        }
+        guard let a = blue.first, let b = blue.last else { return nil }
+        return CGFloat(a + b) / 2 / scale
     }
 
     struct RenderCheck {
