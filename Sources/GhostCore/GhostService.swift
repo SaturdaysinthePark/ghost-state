@@ -425,7 +425,8 @@ public actor GhostService {
         try? await history?.record(HistorySample(time: Date(), availableBytes: mem.availableBytes, swapUsedBytes: mem.swapUsedBytes,
                                                  compressedBytes: mem.compressedBytes, pressure: pressure,
                                                  engineBytes: engineBytes.isEmpty ? nil : engineBytes.reduce(0, +),
-                                                 tokensPerSecond: speeds.isEmpty ? nil : speeds.reduce(0, +), engineID: running.map { EngineCopy.base($0.id) }))
+                                                 tokensPerSecond: speeds.isEmpty ? nil : speeds.reduce(0, +), engineID: running.map { EngineCopy.base($0.id) },
+                                                 macOSBytes: MemoryParts(memory: mem, engines: live).macOS))
         let perMinute = max(1, Int(60 / interval))
         if tick % (perMinute * 60) == 0 { try? await history?.prune() }
         if tick % max(1, perMinute / 2) == 0 { await unloadIdle() }

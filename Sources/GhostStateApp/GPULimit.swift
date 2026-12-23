@@ -1,7 +1,7 @@
 import GhostCore
 import SwiftUI
 
-/// The GPU memory limit in one quiet line, under Where memory goes; hovering says who set it and what it leaves.
+/// The GPU memory limit in one quiet line, on the Memory card; hovering says who set it and what it leaves.
 struct GPULimitLine: View {
     let memory: MemoryInfo
     @Environment(\.openSettings) private var openSettings

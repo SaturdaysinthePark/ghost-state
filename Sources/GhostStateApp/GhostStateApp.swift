@@ -116,7 +116,7 @@ struct MainView: View {
     init(initial: SidebarItem = .overview) { _section = State(initialValue: initial) }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: $section) {
                 ForEach(SidebarItem.groups, id: \.title) { group in
                     Section(group.title) {
@@ -127,8 +127,10 @@ struct MainView: View {
                     .collapsible(false)   // a short list: no arrows to fold its groups away
                 }
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
+            .navigationSplitViewColumnWidth(min: 196, ideal: 212, max: 280)
+            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(14) }
+            .toolbar(removing: .sidebarToggle)   // always there: nothing to hide it with
+            .background(FixedSidebar())
         } detail: {
             switch section ?? .overview {
             case .overview: OverviewView()
@@ -194,24 +196,25 @@ struct MainView: View {
     }
 }
 
-/// Bottom of the sidebar: is the helper connected, and what is loaded.
+/// Bottom of the sidebar, on every screen: what is running and how much memory is left, or what is wrong with the helper.
 struct SidebarStatus: View {
     @Environment(AppModel.self) private var app
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             switch app.connection {
             case .connected:
-                if let e = app.runningEngine, let run = e.run {
-                    HStack(spacing: 8) {
-                        GhostOrb(mode: (e.liveTokensPerSecond ?? 0) > 0.5 ? .generating : .idle, size: 30)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(run.modelName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text((e.liveTokensPerSecond ?? 0) > 0.5 ? Fmt.tps(e.liveTokensPerSecond!) : e.name)
-                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
+                Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.bottom, 4)
+                if let e = app.engines.first(where: { $0.status == .starting }) {
+                    line(e.run.map { ModelNames.title(name: $0.modelName) } ?? e.name, "Starting on \(app.engineName(e.id))")
+                } else if let e = app.runningEngine, let run = e.run {
+                    let others = app.runningEngines.count - 1, speed = e.liveTokensPerSecond ?? 0
+                    line(ModelNames.title(name: run.modelName), app.engineName(e.id) + (speed > 0.5 ? " · " + Fmt.tps(speed) : "") + (others > 0 ? " · \(others) more" : ""))
                 } else {
-                    StatusPill(text: "Ready", color: .green)
+                    Text("No model running").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                }
+                if let p = app.memoryParts {
+                    MemoryBar(parts: p, height: 12)
+                    Text("\(Fmt.memory(p.free)) free of \(ByteFormat.macMemory(p.total))").font(.caption).foregroundStyle(Spectral.inkSecondary).monospacedDigit()
                 }
             case .connecting:
                 StatusPill(text: "Connecting", color: .orange, pulsing: true)
@@ -221,4 +224,35 @@ struct SidebarStatus: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+    private func line(_ name: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(name)
+            Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).monospacedDigit()
+        }
+    }
+}
+
+/// Keeps the sidebar from being dragged shut: SwiftUI has no switch for it, the split view underneath does.
+struct FixedSidebar: NSViewRepresentable {
+    /// Whether the split view was found, for `--check`: a new macOS may build it differently.
+    static var applied = false
+    final class Finder: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            DispatchQueue.main.async { [weak self] in self?.fix() }
+        }
+        private func fix() {
+            var v: NSView? = self
+            while let here = v {
+                if let split = here as? NSSplitView, let c = split.delegate as? NSSplitViewController {
+                    c.splitViewItems.first?.canCollapse = false
+                    FixedSidebar.applied = true
+                    return
+                }
+                v = here.superview
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ view: Finder, context: Context) {}
 }

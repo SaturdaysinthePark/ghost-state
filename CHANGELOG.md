@@ -4,6 +4,10 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3)
 
+- **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
+  started and stopped, and shows where a model would land before you start it. Models to start are tiles.
+- **The sidebar** stays where it is, and ends with the running model and the memory left.
+
 **Pictures**
 - A new Images screen: describe a picture, or start from one of yours, and watch it being drawn. Pictures
   are kept on your Mac with their words, settings and seed.

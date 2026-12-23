@@ -84,7 +84,6 @@ final class AppModel {
     var loadingModels = false
     /// The latest problem to show the user; cleared when they dismiss it.
     var alert: String?
-    /// Available memory over the last few minutes, for the sparkline.
     /// Stored history from the helper, for the chart.
     var history: [HistorySample] = []
     var historyHours: Double = 1 { didSet { Task { await refreshHistory() } } }
@@ -170,6 +169,7 @@ final class AppModel {
 
     private func apply(_ s: ServiceState) {
         memory = s.system
+        noteSpeeds(s.engines)
         if let f = fitMemory, f.pressure == s.system.pressure,
            abs(Int64(f.availableBytes) - Int64(s.system.availableBytes)) < 256 << 20 {
         } else {
@@ -501,6 +501,20 @@ final class AppModel {
     func refreshHistory() async {
         guard let client else { return }
         if let h = try? await client.history(hours: historyHours, points: 240) { history = h }
+    }
+
+    /// Memory samples for the last `minutes`, about one for every column the Memory card draws.
+    func memoryHistory(minutes: Double) async -> [HistorySample] {
+        guard let client else { return [] }
+        return (try? await client.history(hours: minutes / 60 * 1.02, points: 300)) ?? []
+    }
+
+    /// Each running engine's speed at the last updates (every 2 s, two minutes' worth), for the line on its card.
+    private(set) var speedTrail: [String: [Double]] = [:]
+    private func noteSpeeds(_ engines: [EngineState]) {
+        var trail: [String: [Double]] = [:]
+        for e in engines where e.run != nil && e.reportsActivity == true { trail[e.id] = ((speedTrail[e.id] ?? []) + [e.liveTokensPerSecond ?? 0]).suffix(60) }
+        if trail != speedTrail { speedTrail = trail }
     }
 
     var routerPort: Int { router.routerPort ?? ModelRouter.defaultPort }

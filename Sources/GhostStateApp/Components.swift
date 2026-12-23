@@ -170,22 +170,15 @@ struct KindBadge: View {
 
 // MARK: memory
 
-/// Unified memory as one dot bar: wired, compressed, other used; the faint floor is what is free.
+/// Memory now as one bar: macOS, apps and the running models; the empty dots are free.
 struct MemoryBar: View {
-    let memory: MemoryInfo
+    let parts: MemoryParts
     var height: CGFloat = 14
     var body: some View {
-        HalftoneBar(segments: MemoryBar.segments(memory), height: height)
+        HalftoneBar(segments: MemoryTint.segments(parts), height: height)
+            .help("macOS \(Fmt.memory(parts.macOS)) · apps \(Fmt.memory(parts.apps)) · models \(Fmt.memory(parts.models)) · free \(Fmt.memory(parts.free))")
             .accessibilityElement()
-            .accessibilityLabel("Memory: \(Fmt.memory(memory.availableBytes)) available of \(ByteFormat.macMemory(memory.totalBytes))")
-    }
-    static func segments(_ m: MemoryInfo) -> [HalftoneBar.Segment] {
-        let total = max(Double(m.totalBytes), 1)
-        let wired = Double(m.wiredBytes) / total, compressed = Double(m.compressedBytes) / total
-        let other = max(0, 1 - Double(m.availableBytes) / total - wired - compressed)
-        // Compressed memory is app memory squeezed: the apps colour, half the dots, next to the apps.
-        return [.init(fraction: wired, color: Spectral.lilac), .init(fraction: other, color: Spectral.cobalt),
-                .init(fraction: compressed, color: Spectral.cobalt, sparse: true)]
+            .accessibilityLabel("Memory: \(Fmt.memory(parts.free)) free of \(ByteFormat.macMemory(parts.total))")
     }
 }
 

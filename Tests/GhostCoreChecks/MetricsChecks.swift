@@ -63,7 +63,7 @@ func makeMetricsChecks() -> [Check] { [
         var other: OpaquePointer?
         expect(sqlite3_open(path.path, &other) == SQLITE_OK, "open")
         // Exclusive locking mode, as during WAL recovery after a helper was killed: nobody else may read.
-        expect(sqlite3_exec(other, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO samples VALUES (0,0,0,0,0,NULL,NULL,NULL)", nil, nil, nil) == SQLITE_OK, "lock")
+        expect(sqlite3_exec(other, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO samples (t, available, swap_used, compressed, pressure) VALUES (0,0,0,0,0)", nil, nil, nil) == SQLITE_OK, "lock")
         // The old helper exits a moment later (in WAL, exclusive mode lasts until the connection closes).
         nonisolated(unsafe) let held = other
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { sqlite3_exec(held, "COMMIT", nil, nil, nil); sqlite3_close(held) }
@@ -402,6 +402,44 @@ func makeMetricsChecks() -> [Check] { [
         expectEqual(ten.map(\.swapUsedBytes).max(), 9 * GiB)                 // the worst value survives averaging
         expectEqual(ten.last?.tokensPerSecond, 40)
         expectEqual(ten.first?.engineBytes, nil)
+    }),
+    ("memory over time: columns keep their place on the clock, gaps stay empty, older samples have no split", {
+        func sample(_ t: Double, free: UInt64, model: UInt64? = nil, macOS: UInt64? = 6 * GiB) -> HistorySample {
+            HistorySample(time: Date(timeIntervalSince1970: t), availableBytes: free, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, engineBytes: model, macOSBytes: macOS)
+        }
+        // Ten columns of 10 s, ending in the one that covers 990 to 1000.
+        let s = [sample(901, free: 20 * GiB, macOS: nil), sample(961, free: 16 * GiB), sample(992, free: 4 * GiB, model: 18 * GiB), sample(996, free: 6 * GiB, model: 16 * GiB)]
+        let (first, c) = MemoryTimeline.columns(s, end: Date(timeIntervalSince1970: 999), seconds: 100, count: 10, totalBytes: 36 * GiB)
+        expectEqual(first, 90)
+        expectEqual(c.count, 10)
+        let g = Double(GiB)
+        expectEqual(c[0], .init(macOS: nil, apps: 16 * g, models: 0))
+        expectEqual(c[3], c[0])                                       // carried over a short gap
+        expectEqual(c[4], nil)                                        // not over a long one
+        expectEqual(c[6], .init(macOS: 6 * g, apps: 14 * g, models: 0))
+        expectEqual(c[9], .init(macOS: 6 * g, apps: 8 * g, models: 17 * g))   // averaged
+        // Three seconds later nothing moves; ten seconds later everything moves by exactly one column.
+        expectEqual(MemoryTimeline.columns(s, end: Date(timeIntervalSince1970: 1009), seconds: 100, count: 10, totalBytes: 36 * GiB).columns[5], c[6])
+
+        let store = try HistoryStore(path: URL(fileURLWithPath: tempDir() + "/split.sqlite"))
+        let now = Date()
+        try await store.record(HistorySample(time: now, availableBytes: GiB, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, macOSBytes: 6 * GiB))
+        expectEqual(try await store.samples(since: now.addingTimeInterval(-10), until: now.addingTimeInterval(1), points: 5).first?.macOSBytes, 6 * GiB)
+    }),
+    ("memory over time: what is marked on it", {
+        let t0 = Date(timeIntervalSince1970: 100_000)
+        func job(_ kind: String, _ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {
+            JobRecord(id: label, kind: kind, label: label, group: nil, status: status, started: t0, finished: t0.addingTimeInterval(at), result: nil, error: nil)
+        }
+        func request(_ tool: String, _ at: Double) -> RequestRecord {
+            RequestRecord(time: t0.addingTimeInterval(at), model: "m", engine: "splash", tool: tool, api: "openai", promptTokens: 1, completionTokens: 1, seconds: 1, timeToFirstToken: nil, status: 200)
+        }
+        let e = MemoryTimeline.events(jobs: [job("start", "Start Phi on Qwen4 on Splash", 10), job("start", "Start Tiny for an API request", 20), job("start", "Start Broken on Splash", 25, .failed),
+                                             job("stop", "Stop Splash", 30), job("idle-stop", "Unloaded Tiny after 5 min idle", 40), job("download", "Download X", 50), job("start", "Start Old on Splash", -5),
+                                             job("crash", "Tiny stopped unexpectedly on Splash", 60, .failed)],
+                                      requests: [request("Codex", 90), request("Claude Code", 70), request("Claude Code", 75), request("Codex", -60)], since: t0)
+        expectEqual(e.map(\.name), ["Phi on Qwen4", "Tiny", "Splash", "Tiny", "Tiny", "Claude Code"])   // Codex was already busy
+        expectEqual(e.map(\.kind), [.started, .started, .stopped, .stopped, .crashed, .asked])
     }),
     ("activity: live speed from counters, and idle engines are found", {
         let counters = LockedBox<LiveCounters?>(LiveCounters(generatedTokens: 0, promptTokens: 0, activeRequests: 0))

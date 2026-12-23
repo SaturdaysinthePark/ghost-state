@@ -21,7 +21,7 @@ struct MenuBarView: View {
                         Spacer()
                         Text("\(Fmt.memory((app.memory ?? s.system).availableBytes)) free of \(ByteFormat.macMemory((app.memory ?? s.system).totalBytes))").monospacedDigit()
                     }
-                    MemoryBar(memory: app.memory ?? s.system, height: 8)
+                    if let p = app.memoryParts { MemoryBar(parts: p, height: 8) }
                     if (app.memory ?? s.system).swapUsedGB > 0.5 || (app.memory ?? s.system).pressure != .normal {
                         Text("Swap \(Fmt.memory((app.memory ?? s.system).swapUsedBytes)) · pressure \((app.memory ?? s.system).pressure.label.lowercased())")
                             .font(.caption).foregroundStyle((app.memory ?? s.system).pressure.color)

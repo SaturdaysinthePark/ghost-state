@@ -36,6 +36,13 @@ import SwiftUI
                         await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
                     }
                 }
+                // GHOSTSTATE_SNAPSHOT_TRY=names: the Memory card with each of those models tried, and with the pointer on it.
+                if let names = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_TRY"]?.split(separator: ",").map(String.init) {
+                    await render(VStack(spacing: 16) {
+                        MemoryTimelineCard(pointer: 420)
+                        ForEach(names, id: \.self) { MemoryTimelineCard(trying: $0) }
+                    }.padding(20).environment(app).background(Spectral.canvas), size: NSSize(width: 940, height: CGFloat(names.count + 1) * 460), to: "\(dir)/memory-try.png", light: true)
+                }
                 // GHOSTSTATE_SNAPSHOT_AUDIO=file: has it transcribed for real, shown on the way, done and played into; then a recording (made-up levels).
                 if let file = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_AUDIO"] {
                     let studio = app.transcribe, page = MainView(initial: .transcribe).environment(app), window = NSSize(width: 1180, height: 760)
@@ -185,6 +192,7 @@ import SwiftUI
                                  r.distinctColours, r.controls, r.unlabelled.count))
                 }
             }
+            if !FixedSidebar.applied { failures.append("the sidebar can be dragged shut: its split view was not found") }
             if controlsSeen == 0 {
                 print("Note: macOS built no accessibility tree here (nothing on this machine asked for one), so labels were not checked; only rendering was.")
             }
@@ -249,12 +257,9 @@ import SwiftUI
 
     private static func lowerCards(_ app: AppModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let s = app.state {
-                HStack(alignment: .top, spacing: 16) {
-                    MemoryCard(memory: app.memory ?? s.system)
-                    LibraryCard()
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            if app.state != nil {
+                MemoryTimelineCard()
+                LibraryCard()
                 AppsMemoryCard()
                 // A model that does not fit right now, to show the quit suggestion.
                 if let m = app.textModels.filter({ app.shortfall(app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768))!) != nil })

@@ -31,7 +31,7 @@ struct AppsMemoryCard: View {
                 FlowRow(spacing: 14) {
                     ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c), info: figures) }
                     if let models = modelsBytes, models > 0 {
-                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac, info: "The models running now: their weights, context and working memory.")
+                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: MemoryTint.models, info: "The models running now: their weights, context and working memory.")
                     }
                     if let wired = wiredBytes, wired > 0 {
                         LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor,
@@ -80,7 +80,7 @@ struct AppsMemoryCard: View {
         let wired = m.wiredBytes > models ? m.wiredBytes - models : 0
         return min(wired, m.totalBytes - min(m.totalBytes, m.availableBytes))
     }
-    static let macOSColor = Spectral.ink.opacity(0.7)
+    static let macOSColor = MemoryTint.macOS   // models and macOS look as they do on the Memory card
 
     /// Memory in use right now (what is not free).
     private var inUse: Double { app.memory.map { Double($0.totalBytes) - Double($0.availableBytes) } ?? 0 }
@@ -98,7 +98,7 @@ struct AppsMemoryCard: View {
         let models = Double(modelsBytes ?? 0)
         let sum = models + Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
         let scale = sum > 0 ? max(0, used - wired) / sum : 0
-        var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: Spectral.lilac)]
+        var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: MemoryTint.models)]
         for (c, b) in cats { out.append(.init(fraction: Double(b) * scale / total, color: Self.color(c))) }
         out.append(.init(fraction: wired / total, color: Self.macOSColor))
         return out
@@ -106,10 +106,10 @@ struct AppsMemoryCard: View {
 
     static func color(_ c: AppCategory) -> Color {
         switch c {
-        case .browsers: Spectral.cobalt
+        case .browsers: Spectral.rose
         case .office: Spectral.amber
         case .communication: Spectral.cyan
-        case .creative: Spectral.rose
+        case .creative: Spectral.dynamic(light: Spectral.hex(0x74841A), dark: Spectral.hex(0xC5D86D))
         case .developer: Spectral.mint
         case .other: Spectral.inkSecondary
         case .background: Spectral.inkTertiary

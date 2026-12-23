@@ -75,8 +75,8 @@ every tool one address.
 - Before starting, a **fit estimate** — weights, context and working memory against what is free —
   warns when a model will push the Mac into swap.
 - Real per-engine memory, including memory-mapped weights that other tools miss.
-- **Where memory goes**: a flow from installed memory through macOS, the model's weights and its
-  working memory to what is free, with a preview of any model before you start it.
+- **Memory over time**: macOS, apps and the running models, live, with a mark where each model started,
+  and a preview of where any model would land before you start it.
 - Once a model has run, fit estimates use the memory it **really used**, not a formula.
 - **History** of free memory, swap, pressure and the running model's memory, kept for 7 days.
 - **Idle unloading** stops a model after a set time without requests; with it off, an **idle

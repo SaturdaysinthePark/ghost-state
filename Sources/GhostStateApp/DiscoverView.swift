@@ -613,7 +613,6 @@ struct ModelCard: View {
     @State private var loading = true
     @State private var summary = ""
     @State private var index = 0
-    @State private var showAllChoices = false
     @State private var startWhenDone = true
     @State private var verifying = false
 
@@ -873,15 +872,11 @@ struct ModelCard: View {
         }
     }
 
-    /// The slider already picks a size; the full list is for people who know what each one is,
-    /// so it opens closed, showing only how many there are (UX D2).
+    /// Every size, listed under the slider that picks one.
     private var allChoices: some View {
-        DisclosureGroup(isExpanded: $showAllChoices) {
-            choiceRows.padding(.top, 6)
-        } label: {
+        VStack(alignment: .leading, spacing: 6) {
             Text("All sizes (\(choices.count))").font(.headline)
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation(Spectral.quick) { showAllChoices.toggle() } }
+            choiceRows
         }
     }
 

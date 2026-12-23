@@ -120,26 +120,6 @@ enum HistoryShapes {
     }
 }
 
-/// Live speed from the engine's own counters, and how long it has been idle.
-struct LiveActivity: View {
-    let engine: EngineState
-    var body: some View {
-        if engine.reportsActivity == true {
-            TimelineView(.periodic(from: .now, by: 5)) { ctx in
-                HStack(spacing: 6) {
-                    if let t = engine.liveTokensPerSecond, t > 0 {
-                        Image(systemName: "bolt.fill").foregroundStyle(.yellow)
-                        Text("Generating at \(Fmt.tps(t))").monospacedDigit()
-                    } else if let last = engine.lastActive {
-                        Image(systemName: "moon.zzz").foregroundStyle(.secondary)
-                        Text("Idle for \(Fmt.duration(ctx.date.timeIntervalSince(last)))").foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The fit estimate as one coloured line.
 struct FitLine: View {
     let fit: FitEstimate
