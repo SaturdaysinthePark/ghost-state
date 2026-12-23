@@ -11,6 +11,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - With a model loaded, Overview uses about a fifth of the processor time it did.
 - **Discover** has Family and Published columns, and every column sorts. The Sort menu now decides the order (it was
   overruled by downloads), headings for dates, downloads and likes ask Hugging Face too, "Most downloaded" means it, and Load More goes past the first hundred.
+- **Engines** lists what is running first, then updates, with Update All. Each engine shows the speed of every answer in the
+  last week and how fast each of your models runs on it, with Start.
 - Models has room for every engine's name.
 - Stopping an engine that isn't running no longer leaves a failure in Activity.
 

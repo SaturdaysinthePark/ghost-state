@@ -426,6 +426,26 @@ func makeMetricsChecks() -> [Check] { [
         try await store.record(HistorySample(time: now, availableBytes: GiB, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, macOSBytes: 6 * GiB))
         expectEqual(try await store.samples(since: now.addingTimeInterval(-10), until: now.addingTimeInterval(1), points: 5).first?.macOSBytes, 6 * GiB)
     }),
+    ("engines screen: answers, speeds per engine, and the order of the list", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func answer(_ at: Double, _ speed: Int, engine: String = "splash", tokens: Int? = nil, status: Int = 200) -> RequestRecord {
+            // Streamed from 1 s to 2 s, so its speed is its tokens less one.
+            RequestRecord(time: t0.addingTimeInterval(at), model: "A", engine: engine, tool: "t", api: "openai", promptTokens: 1, completionTokens: tokens ?? speed + 1, seconds: 2, timeToFirstToken: 1, status: status)
+        }
+        let requests = [answer(50, 90), answer(40, 100), answer(30, 500, engine: "mlx"), answer(20, 80), answer(10, 70, status: 500), answer(5, 3), answer(-5, 60)]
+        expectEqual(EngineScreen.answers(requests, engineID: "splash", since: t0).map { Int($0.speed.rounded()) }, [80, 100, 90])
+
+        func model(_ id: String, _ name: String) -> ModelRecord { ModelRecord(id: id, name: name, path: "/m/\(name)", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: [], notes: "") }
+        let models = [model("a", "A"), model("b", "B"), model("c", "C")]
+        let bench = [BenchmarkResult(engineID: "splash", modelID: "b", tokensPerSecond: 40, tokens: 1, seconds: 1, date: t0),
+                     BenchmarkResult(engineID: "splash", modelID: "b", tokensPerSecond: 50, tokens: 1, seconds: 1, date: t0.addingTimeInterval(9)),
+                     BenchmarkResult(engineID: "mlx", modelID: "c", tokensPerSecond: 99, tokens: 1, seconds: 1, date: t0)]
+        let speeds = EngineScreen.speeds(models, engineID: "splash", benchmarks: bench, requests: requests)
+        expectEqual(speeds["a"].map { Int($0.tokensPerSecond.rounded()) }, 90); expectEqual(speeds["a"]?.benchmarked, false)
+        expectEqual(speeds["b"]?.tokensPerSecond, 50); expectEqual(speeds["b"]?.benchmarked, true)
+        expect(speeds["c"] == nil, "a speed on another engine is not this one's")
+        expect(EngineScreen.speeds(models, engineID: "mlx", benchmarks: bench, requests: requests)["a"] == nil, "one answer is not enough to go by")
+    }),
     ("memory over time: what is marked on it", {
         let t0 = Date(timeIntervalSince1970: 100_000)
         func job(_ kind: String, _ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {

@@ -785,6 +785,27 @@ final class AppModel {
     func updateEngine(_ engineID: String) {
         perform { try await $0.updateEngine(engineID) }
     }
+    /// "Update all" is working through its list.
+    private(set) var updatingEngines = false
+    /// Updates engines one after another (the helper takes one install at a time). One that has started a model by its
+    /// turn is left alone, and one that fails does not stop the rest; both are named at the end.
+    func updateEngines(_ ids: [String]) {
+        guard let client, !updatingEngines else { return }
+        updatingEngines = true
+        Task {
+            defer { updatingEngines = false }
+            var problems: [String] = []
+            for id in ids {
+                guard engines.first(where: { $0.id == id })?.run == nil else { problems.append("\(engineName(id)) was not updated: it is running a model."); continue }
+                do {
+                    var job = try await client.updateEngine(id)
+                    while job.status == .running { job = try await client.job(job.id, wait: true) }
+                    if job.status == .failed { problems.append("\(engineName(id)): \(job.error ?? "the update failed").") }
+                } catch { problems.append("\(engineName(id)): \(error.localizedDescription)") }
+            }
+            if !problems.isEmpty { alert = problems.joined(separator: "\n\n") }
+        }
+    }
     func benchmark(_ engineID: String) { perform { try await $0.benchmark(engineID: engineID) } }
 
     func stopAll() async {
