@@ -527,6 +527,13 @@ func makeHubChecks() -> [Check] { [
         expectEqual(Hub.recommended([choice("Q3", "Q3_K_M", 3, .fits), choice("Q4", "Q4_K_M", 4, .tight), choice("F16", "F16", 16, .tooBig)]), "Q3")
         expectEqual(Hub.recommended([choice("Q4", "Q4_K_M", 4, .tight), choice("Q8", "Q8_0", 8, .tooBig)]), "Q4")
         expectEqual(Hub.recommended([choice("Q8", "Q8_0", 8, .tooBig)]), nil)
+        // The maker's own small format, once its engine is here, before a bigger unpacked copy.
+        for v in [FitEstimate.Verdict.fits, .tight] {
+            var own = choice("Own", "", 7, v); own.onlyEngine = "puli"
+            expectEqual(Hub.recommended([own, choice("Q4", "Q4_K_M", 16, v)]), "Own")
+            own.needsEngine = "puli"
+            expectEqual(Hub.recommended([own, choice("Q4", "Q4_K_M", 16, v)]), "Q4")
+        }
     }),
     ("hub: a quantization repeated in a subfolder is its own choice, never added to the root one (DISC-01)", {
         let v = Hub.variants(from: qwen4UncensoredFiles, repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
@@ -597,6 +604,15 @@ func makeHubChecks() -> [Check] { [
         func why(_ name: String) -> String? { choices.first { $0.variant.name.hasSuffix(name) }?.unsupported }
         expect(why("TQ1_G")?.contains("Loyal's Puli format") == true && why("TQ1_G")?.contains("what makes them bigger") == true, "\(String(describing: why("TQ1_G")))")
         expect(choices.count == 2 && why("Q4_K_M") == nil, "\(choices.map(\.variant.name))")
+        // Someone else's PULI_T1: an ordinary-looking header, or none read yet, does not make it an ordinary file.
+        let other = try FakeHub(files: ["o/Odd-30B-GGUF/Odd-30B-PULI_T1.gguf": file(0, 4096)])
+        defer { other.server.stop() }
+        let s2 = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                  roots: ScanRoots(ghostStateModels: tempDir()), healthInterval: 0.1, hubBase: other.base)
+        for check in [true, false] {
+            let why = try await s2.hubVariants(repo: "o/Odd-30B-GGUF", check: check).first?.unsupported
+            expect(why?.contains("PULI_T1") == true, "PULI_T1, checked: \(check)")
+        }
     }),
     ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {
         let v = Hub.variants(from: gemma4MTPFiles, repo: "unsloth/gemma-4-26B-A4B-it-GGUF")

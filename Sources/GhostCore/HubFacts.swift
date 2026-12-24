@@ -132,6 +132,9 @@ extension Hub {
     public static func recommended(_ choices: [HubChoice]) -> String? {
         for verdict in [FitEstimate.Verdict.fits, .tight] {
             let ok = choices.filter { $0.fit.verdict == verdict && $0.unsupported == nil }
+            // The maker's own small format, when its engine is here: the model as it was made. The ordinary
+            // files beside it are unpacked copies, bigger and no better.
+            if let own = ok.filter({ $0.onlyEngine != nil && $0.needsEngine == nil }).max(by: { $0.variant.totalBytes < $1.variant.totalBytes }) { return own.variant.name }
             if let q4 = ok.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
             // Avoid the full-precision copies when a quantized one fits.
             let quantized = ok.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }

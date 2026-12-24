@@ -779,6 +779,8 @@ struct ModelCard: View {
     @State private var loading = true
     @State private var summary = ""
     @State private var index = 0
+    /// The person picked a version themselves, so checking the files must not move it.
+    @State private var picked = false
     @State private var startWhenDone = true
     @State private var verifying = false
 
@@ -857,7 +859,7 @@ struct ModelCard: View {
         guard !checked.isEmpty else { return }
         let keep = choices.indices.contains(index) ? choices[index].variant.name : nil
         choices = checked
-        if let keep, let i = choices.firstIndex(where: { $0.variant.name == keep }) { index = i }
+        if picked, let keep, let i = choices.firstIndex(where: { $0.variant.name == keep }) { index = i }
         else { index = recommended ?? choices.firstIndex { $0.fit.verdict != .tooBig } ?? 0 }
     }
 
@@ -867,7 +869,7 @@ struct ModelCard: View {
         let known = Dictionary(uniqueKeysWithValues: choices.map { ($0.variant.name, $0) })
         choices = fresh.map { c in
             var c = c
-            if let old = known[c.variant.name] { c.unsupported = old.unsupported; c.needsEngine = old.needsEngine }
+            if let old = known[c.variant.name] { c.unsupported = old.unsupported; c.needsEngine = old.needsEngine; c.onlyEngine = old.onlyEngine }
             return c
         }
     }
@@ -986,7 +988,7 @@ struct ModelCard: View {
             }
             if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
             QualitySlider(stops: choices.map(\.variant.label),
-                          selection: $index, recommended: recommended,
+                          selection: Binding { index } set: { index = $0; picked = true }, recommended: recommended,
                           tint: { i in choices[i].unsupported != nil ? Spectral.danger : color(choices[i].fit.verdict) })
             if verifying {
                 HStack(spacing: 6) {
@@ -1079,7 +1081,7 @@ struct ModelCard: View {
     private var choiceRows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(choices.enumerated()), id: \.element.variant.name) { i, ch in
-                Button { withAnimation(Spectral.quick) { index = i } } label: {
+                Button { withAnimation(Spectral.quick) { index = i; picked = true } } label: {
                     HStack(spacing: 10) {
                         Circle().fill(ch.unsupported != nil ? Spectral.danger : color(ch.fit.verdict)).frame(width: 7, height: 7)
                         Text(ch.variant.label).lineLimit(1).truncationMode(.middle)

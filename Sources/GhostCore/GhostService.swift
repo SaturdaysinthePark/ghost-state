@@ -936,11 +936,19 @@ public actor GhostService {
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         return await sizes.variants(of: repos).compactMapValues { variants in
             HubSize(variants.map { v in
-                let puli = v.files.lazy.compactMap { GGUFHeader.puliName($0.path) }.first
-                let runsPuli = puli == .loyal && engines.adapters.contains { $0.id == PuliAdapter.engineID }
+                let named = named(v)
                 return HubChoice(variant: v, fit: HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: v.format == "mflux" ? .image : v.format == "whisper" ? .speech : .text), downloaded: false,
-                                 unsupported: v.format == Hub.wholeFormat || (puli != nil && !runsPuli) ? "" : nil, onlyEngine: runsPuli ? PuliAdapter.engineID : nil)
+                                 unsupported: v.format == Hub.wholeFormat ? "" : named.why, onlyEngine: named.only)
             })
+        }
+    }
+
+    /// What a download's file names alone say of what runs it, for when its headers have not been read.
+    private func named(_ v: HubVariant) -> (only: String?, why: String?) {
+        switch v.files.lazy.compactMap({ GGUFHeader.puliName($0.path) }).first {
+        case .loyal: engines.adapters.contains { $0.id == PuliAdapter.engineID } ? (PuliAdapter.engineID, nil) : (nil, GGUFHeader.customQuantReason([144]))
+        case .other: (nil, "This file's name says it is in the PULI_T1 format, which no engine here is known to read. Loyal AI's own TQ1_G file is the small version to look for.")
+        case nil: (nil, nil)
         }
     }
 
@@ -954,13 +962,13 @@ public actor GhostService {
         // Read each GGUF choice's header (a few MB each, all at once) to learn whether anything can run it.
         let token = Hub.storedToken()
         var typesByVariant: [String: [Int]] = [:]
-        await withTaskGroup(of: (String, [Int]).self) { group in
+        await withTaskGroup(of: (String, [Int]?).self) { group in
             for v in variants where v.format == nil && check {
                 // Every shard has its own header, and a fork's type can sit in any of them.
                 let ggufs = v.files.filter { $0.path.lowercased().hasSuffix(".gguf") && !($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
                 guard !ggufs.isEmpty else { continue }
                 group.addTask {
-                    var all = Set<Int>()
+                    var all = Set<Int>(), read = true
                     for (i, file) in ggufs.prefix(12).enumerated() {
                         // The first file carries the tokenizer (a few MB more); the rest are tensor lists only.
                         // A small read first; a longer one only when the header was longer than that.
@@ -970,10 +978,10 @@ public actor GhostService {
                             found = await Hub.probeTensorTypes(repo: repo, file: file, base: self.hubBase, token: token, bytes: bytes)
                             if found != nil { break }
                         }
-                        guard let types = found else { continue }
+                        guard let types = found else { read = false; continue }
                         all.formUnion(types)
                     }
-                    return (v.name, all.sorted())
+                    return (v.name, read || !all.isEmpty ? all.sorted() : nil)
                 }
             }
             for await (name, types) in group { typesByVariant[name] = types }
@@ -996,7 +1004,10 @@ public actor GhostService {
             // A model that is a whole repository may already be here from another tool (the Hugging Face cache).
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
                 || (v.format != nil && v.format != "whisper" && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
+            // A header that could not be read, or shows nothing unusual, does not overrule a name that does.
+            let named = named(v)
             let types = typesByVariant[v.name] ?? []
+            if types.isEmpty, let only = named.only { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: here(only) ? nil : only, onlyEngine: only) }
             let refused = GGUFHeader.stockRefuses(types)
             // In a format one engine reads: PrismML's own, Loyal 6GB's or Puli's (install it if it is not here yet).
             let only = LoyalAdapter.reads(types) ? LoyalAdapter.engineID : PuliAdapter.reads(types) ? PuliAdapter.engineID
@@ -1009,7 +1020,7 @@ public actor GhostService {
                 c.alsoNeeds = missing?.isEmpty == false ? missing : nil
                 return c
             }
-            var why = v.format == "mlx" ? mlxReason : GGUFHeader.customQuantReason(types)
+            var why = v.format == "mlx" ? mlxReason : GGUFHeader.customQuantReason(types) ?? named.why
             // The small one won't run and the ones that do are far bigger: say why, where they are side by side.
             if v.format == nil, let reason = why, variants.contains(where: { $0.name != v.name && $0.totalBytes > v.totalBytes && typesByVariant[$0.name] == [] }) {
                 why = reason + " The bigger sizes here are ordinary files: unpacking the model for ordinary engines is what makes them bigger."
