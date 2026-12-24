@@ -211,14 +211,15 @@ public actor ModelRouter {
             await self?.learnEfforts(key, levels)
             return moved
         }
-        return await send(url: url, body: body, stream: stream, engineID: target.run.engineID, meter: meter, retry: retry)
+        return await send(url: url, body: body, stream: stream, engineID: target.run.engineID, meter: meter, credit: ModelCredit.of(target.model.name), retry: retry)
     }
 
     /// Sends a request to an engine and returns its answer, streamed through when asked.
     /// `retry`, given the engine's refusal, may return a corrected body to send once more.
-    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil,
+    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil, credit: String? = nil,
               retry: (@Sendable (String) async -> JSONValue?)? = nil) async -> HTTPResponse {
         let engines = service.engines
+        let credited = credit.map { [ModelCredit.header: $0] } ?? [:]
         await engines.routedRequest(engineID: engineID, started: true)
         if !stream {
             defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
@@ -228,7 +229,7 @@ public actor ModelRouter {
                     r = try await HTTPClient.request(url, method: "POST", json: again, timeout: 3600)
                 }
                 if let meter { if let j = r.json { meter.observe(j) }; meter.finish(status: r.status) }
-                return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"], body: .data(r.body))
+                return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"].merging(credited) { $1 }, body: .data(r.body))
             } catch {
                 meter?.finish(status: 0)
                 return openAIError(502, "The engine did not answer: \(error.localizedDescription)")
@@ -237,7 +238,7 @@ public actor ModelRouter {
         let chunks = Self.rawStream(url: url, body: body, meter: meter, retry: retry) {
             Task { await engines.routedRequest(engineID: engineID, started: false) }
         }
-        return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"],
+        return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"].merging(credited) { $1 },
                             body: .stream(chunks))
     }
 

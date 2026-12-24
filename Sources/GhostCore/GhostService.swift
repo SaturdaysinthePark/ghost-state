@@ -936,8 +936,10 @@ public actor GhostService {
         let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         return await sizes.variants(of: repos).compactMapValues { variants in
             HubSize(variants.map { v in
-                HubChoice(variant: v, fit: HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: v.format == "mflux" ? .image : v.format == "whisper" ? .speech : .text), downloaded: false,
-                          unsupported: v.format == Hub.wholeFormat || v.files.contains { GGUFHeader.puliName($0.path) } ? "" : nil)
+                let puli = v.files.lazy.compactMap { GGUFHeader.puliName($0.path) }.first
+                let runsPuli = puli == .loyal && engines.adapters.contains { $0.id == PuliAdapter.engineID }
+                return HubChoice(variant: v, fit: HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: v.format == "mflux" ? .image : v.format == "whisper" ? .speech : .text), downloaded: false,
+                                 unsupported: v.format == Hub.wholeFormat || (puli != nil && !runsPuli) ? "" : nil, onlyEngine: runsPuli ? PuliAdapter.engineID : nil)
             })
         }
     }
@@ -996,8 +998,8 @@ public actor GhostService {
                 || (v.format != nil && v.format != "whisper" && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
             let types = typesByVariant[v.name] ?? []
             let refused = GGUFHeader.stockRefuses(types)
-            // In a format one engine reads: PrismML's own, or Loyal 6GB's (install it if it is not here yet).
-            let only = LoyalAdapter.reads(types) ? LoyalAdapter.engineID
+            // In a format one engine reads: PrismML's own, Loyal 6GB's or Puli's (install it if it is not here yet).
+            let only = LoyalAdapter.reads(types) ? LoyalAdapter.engineID : PuliAdapter.reads(types) ? PuliAdapter.engineID
                 : !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 } ? "prismml" : nil
             if let only, engines.adapters.contains(where: { $0.id == only }) {
                 return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: here(only) ? nil : only, onlyEngine: only)

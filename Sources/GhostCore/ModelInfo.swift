@@ -264,11 +264,13 @@ public enum GGUFHeader {
     /// The fork types PrismML's build reads (see PrismMLAdapter), by name.
     public static let prismMLTypes: [Int: String] = [142: "PQ2_0", 143: "PTQ1_0"]
 
-    /// Whether a file's name says it is in Loyal's Puli format, which no engine here reads. Only a hint for lists:
-    /// opening the model reads the file's own header.
-    public static func puliName(_ path: String) -> Bool {
+    /// What a file's name says of Loyal's Puli formats: TQ1_G is Loyal's own, PULI_T1 someone else's, which no engine
+    /// here reads. Only a hint for lists: opening the model reads the file's own header.
+    public enum PuliName { case loyal, other }
+    public static func puliName(_ path: String) -> PuliName? {
         let n = (path as NSString).lastPathComponent.uppercased()
-        return n.hasSuffix(".GGUF") && (n.contains("PULI_T1") || n.contains("TQ1_G"))
+        guard n.hasSuffix(".GGUF") else { return nil }
+        return n.contains("TQ1_G") ? .loyal : n.contains("PULI_T1") ? .other : nil
     }
 
     /// Not a tensor type: a mark kept with them for a file whose weights are rotated the way Loyal 6GB's are
@@ -314,6 +316,10 @@ public enum GGUFHeader {
         if LoyalAdapter.reads(types) {
             return "This file is stored the way Loyal 6GB is, which llama.cpp and Splash can't read. It needs the Loyal llama.cpp engine"
                 + (LoyalAdapter().offered ? "." : ", which Ghost State can't install for you yet.")
+        }
+        if PuliAdapter.reads(types) {
+            return "This file is in Loyal's Puli format, which llama.cpp and Splash can't read. It needs the Loyal Puli llama.cpp engine"
+                + (PuliAdapter().offered ? "." : ", which Ghost State can't install for you yet.")
         }
         let list = refused.filter { $0 != loyalRotation }.map(String.init).joined(separator: ", ")
         return "This file is in its maker's own format (tensor type \(list)), which no engine here can read. It needs the patched build it was made with, or a copy in a standard format such as Q4_K_M."

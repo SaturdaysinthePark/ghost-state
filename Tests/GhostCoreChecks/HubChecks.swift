@@ -309,7 +309,7 @@ func makeHubChecks() -> [Check] { [
         _ = try await client.hubSizes(repos: ["o/Tiny-GGUF"])
         expectEqual(hub.requests.get().count, before)
         // Loyal's Puli files can't run here; helper files for guessing ahead aren't a model; the whole of an unknown format is added up.
-        expect(GGUFHeader.puliName("a/Loyal-Puli-30B-PULI_T1.gguf") && GGUFHeader.puliName("X-TQ1_G.gguf") && !GGUFHeader.puliName("X-PTQ1_0.gguf"), "names")
+        expect(GGUFHeader.puliName("a/Loyal-Puli-30B-PULI_T1.gguf") == .other && GGUFHeader.puliName("X-TQ1_G.gguf") == .loyal && GGUFHeader.puliName("X-PTQ1_0.gguf") == nil, "names")
         expect(Hub.isDraft("DeepSeek-V4.1-Flash-1214-DSpark.gguf"), "a draft model listed as a download")
         expectEqual(Hub.whole([HubFile(path: "layer-00.st", size: 5), HubFile(path: "head.st", size: 7), HubFile(path: "README.md", size: 9)], repo: "o/P").first?.totalBytes, 12)
         let few = HubSizesReader(base: hub.base, budget: 1)
@@ -595,7 +595,7 @@ func makeHubChecks() -> [Check] { [
                                        roots: ScanRoots(ghostStateModels: tempDir()), healthInterval: 0.1, hubBase: hub.base)
         let choices = try await service.hubVariants(repo: "o/Odd-30B-GGUF")
         func why(_ name: String) -> String? { choices.first { $0.variant.name.hasSuffix(name) }?.unsupported }
-        expect(why("TQ1_G")?.contains("tensor type 144") == true && why("TQ1_G")?.contains("what makes them bigger") == true, "\(String(describing: why("TQ1_G")))")
+        expect(why("TQ1_G")?.contains("Loyal's Puli format") == true && why("TQ1_G")?.contains("what makes them bigger") == true, "\(String(describing: why("TQ1_G")))")
         expect(choices.count == 2 && why("Q4_K_M") == nil, "\(choices.map(\.variant.name))")
     }),
     ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {

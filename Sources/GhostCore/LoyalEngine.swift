@@ -7,7 +7,7 @@ public struct LoyalAdapter: ReleaseEngine {
     public static let engineID = "loyal"
     public let id = LoyalAdapter.engineID
     public let displayName = "Loyal llama.cpp"
-    public let defaultPort = 8100
+    public let defaultPort = 8105
     public let startupTimeout: Double = 300
     public let healthPath = "/health"
     public var runsSeveral: Bool { true }

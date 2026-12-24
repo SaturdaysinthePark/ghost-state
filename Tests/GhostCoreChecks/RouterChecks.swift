@@ -446,6 +446,23 @@ func makeRouterChecks() -> [Check] { [
         expect(out.contains(#""output_tokens":4"#), "usage")
         expect(out.contains(#""partial_json":":1}""#), "tool args streamed")
     }),
+    ("router: answers from a model whose licence asks for a credit carry it, plain and streamed", {
+        try await RouterHarness.with { r in
+            writeFile(r.h.modelsDir + "/Loyal-Puli-1.5-30B-Q4_K_M.gguf", bytes: 3000)
+            _ = try await r.h.client.models(refresh: true)
+            func credit(_ model: String, stream: Bool) async throws -> String? {
+                var req = URLRequest(url: URL(string: "http://127.0.0.1:\(r.port)/v1/chat/completions")!)
+                req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let body: JSONValue = ["model": .string(model), "stream": .bool(stream), "messages": [["role": "user", "content": "hi"]]]
+                req.httpBody = try JSONEncoder().encode(body)
+                let resp = try await URLSession.shared.data(for: req).1 as? HTTPURLResponse
+                expectEqual(resp?.statusCode, 200)
+                return resp?.value(forHTTPHeaderField: ModelCredit.header)
+            }
+            for stream in [false, true] { expectEqual(try await credit("Loyal-Puli-1.5-30B-Q4_K_M", stream: stream), "Powered by Loyal Puli 1.5 by Loyal") }
+            expectEqual(try await credit("Tiny-Q4_K_M", stream: false), nil)
+        }
+    }),
     ("router: starts the named model on demand and passes requests through", {
         try await RouterHarness.with { r in
             let models = try await HTTPClient.request(URL(string: "http://127.0.0.1:\(r.port)/v1/models")!)

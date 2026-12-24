@@ -99,6 +99,24 @@ func makeLibraryChecks() -> [Check] { [
         let spec = try loyal.launchSpec(for: model([mark]), port: 8100, options: LaunchOptions())
         expect(loyal.offered && spec.executable == home + "/llama-server" && spec.arguments.contains("--jinja"), "\(spec)")
     }),
+    ("puli: its engine takes only Loyal's TQ1_G files, answers carry the credit, and engines keep ports of their own", {
+        func model(_ types: [Int]) -> ModelRecord {
+            var m = ModelRecord(id: "m", name: "Loyal-Puli-1.5-30B-TQ1_G", path: "/x/p.gguf", sizeBytes: 1000, format: .gguf, quant: "",
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text, architecture: "muse-glimmer")
+            m.customTensorTypes = types
+            return m
+        }
+        let puli = PuliAdapter(home: tempDir() + "/puli")
+        expect(!puli.offered && puli.compatibility(with: model([144])).isCompatible, "takes TQ1_G")
+        for types in [[], [143], [144, 146], [GGUFHeader.loyalRotation]] { expect(!puli.compatibility(with: model(types)).isCompatible, "\(types)") }
+        for other in [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), LoyalAdapter()] as [any EngineAdapter] { expect(!other.compatibility(with: model([144])).isCompatible, other.id) }
+        expectEqual(ModelCredit.of("Loyal-Puli-1.5-30B-TQ1_G"), "Powered by Loyal Puli 1.5 by Loyal"); expectEqual(ModelCredit.of("loyal-6gb"), nil)
+        let ports = ([LoyalAdapter(), PuliAdapter()] as [any EngineAdapter] + EngineManager.standardAdapters().filter { !["loyal", "puli"].contains($0.id) && $0.defaultPort > 0 }).map(\.defaultPort)
+        expectEqual(ports.filter { p in ports.filter { $0 == p }.count > 1 && [8105, 8106].contains(p) }, [])
+        let choice = { (n: String, only: String?) in HubChoice(variant: HubVariant(name: n, quant: "", files: [HubFile(path: n + ".gguf", size: 5000)]), fit: FitEstimate.estimate(model: model([]), contextTokens: 4096, memory: SystemStats.memory(), freedByStopping: 0), downloaded: false, onlyEngine: only) }
+        let both = HubSize([choice("a", "puli"), choice("b", nil)])
+        expect(both?.only == ["puli"] && both?.ordinary == true, "a repository with both kinds")
+    }),
     ("discover: sizes and kinds come from Hugging Face's list, and engines that can't load a model aren't offered", {
         func model(_ json: String) throws -> HubModel { try JSONDecoder().decode(HubModel.self, from: Data(json.utf8)) }
         let one = try model(#"{"id":"LoyalAI/loyal-6gb","tags":["gguf"],"gguf":{"total":26895998464,"architecture":"qwen35","totalFileSize":6163839520},"siblings":[{"rfilename":"README.md"},{"rfilename":"loyal-6gb.gguf"}]}"#)

@@ -4,7 +4,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3)
 
-- **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`).
+- **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`),
+  and Loyal's small Puli files on a second one (`scripts/build-loyal-llamacpp.sh puli`).
 - **Discover** shows real download sizes, read from Hugging Face, lists only engines that can load the model,
   and says why a small version won't run when the bigger ones do.
 - **New app icon**: a ghost with a solid head that breaks into dots at the hem, in violet and dark.

@@ -14,6 +14,9 @@ public struct HubSize: Codable, Sendable, Hashable {
     public var fitsNow: Bool
     /// False when no version can run here, as far as the file names tell.
     public var runs: Bool
+    /// The engines that alone run some version, and whether any version is ordinary.
+    public var only: [String]
+    public var ordinary: Bool
 
     public init?(_ choices: [HubChoice]) {
         let sizes = choices.map(\.variant.totalBytes).filter { $0 > 0 }
@@ -23,6 +26,7 @@ public struct HubSize: Codable, Sendable, Hashable {
         name = pick.variant.label; bytes = pick.variant.totalBytes; smallest = low; largest = high; count = choices.count
         let usable = choices.filter { $0.unsupported == nil }
         fits = usable.contains { $0.fit.verdict != .tooBig }; fitsNow = usable.contains { $0.fit.verdict == .fits }; runs = !usable.isEmpty
+        only = Array(Set(usable.compactMap(\.onlyEngine))).sorted(); ordinary = usable.contains { $0.onlyEngine == nil }
     }
 }
 

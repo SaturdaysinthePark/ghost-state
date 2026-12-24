@@ -620,10 +620,7 @@ final class AppModel {
                 let now = choices.contains { $0.fit.verdict == .fits && $0.unsupported == nil }
                 if knownFitsNow[repo] != now { knownFitsNow[repo] = now }
                 if check {
-                    let runnable = choices.filter { $0.unsupported == nil }, only = Set(runnable.map(\.onlyEngine))
-                    let engines: [String]? = runnable.isEmpty ? [] : only.count == 1 ? only.first!.map { [$0] } : nil
-                    if knownEngines[repo] != engines { knownEngines[repo] = engines }
-                    if !runnable.isEmpty, only == [nil] { knownOrdinary.insert(repo) }
+                    if let s = HubSize(choices) { knownEngines[repo] = KnownEngines(only: s.only, ordinary: s.ordinary) }
                 }
             }
             return choices
@@ -642,7 +639,7 @@ final class AppModel {
         for start in stride(from: 0, to: wanted.count, by: 40) {
             guard !Task.isCancelled, let found = try? await client.hubSizes(repos: Array(wanted[start..<min(start + 40, wanted.count)])) else { return }
             // One opened in the meantime has the fuller answer already.
-            for (repo, s) in found where knownSizes[repo] == nil { knownSizes[repo] = s; knownFits[repo] = s.fits; knownFitsNow[repo] = s.fitsNow; if !s.runs { knownEngines[repo] = [] } }
+            for (repo, s) in found where knownSizes[repo] == nil { knownSizes[repo] = s; knownFits[repo] = s.fits; knownFitsNow[repo] = s.fitsNow; if !s.runs || !s.only.isEmpty { knownEngines[repo] = KnownEngines(only: s.only, ordinary: s.ordinary) } }
         }
         // Copies of Loyal 6GB come in two kinds that need different engines; only their headers tell which.
         for m in models where LoyalAdapter.isLoyal(m) && m.hubFormat == .gguf && !headerRead.contains(m.id) {
@@ -655,15 +652,14 @@ final class AppModel {
     /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
     /// Discover's list guesses from the parameter count in the name; this replaces the guess (DISC-02).
     private(set) var knownFits: [String: Bool] = [:]
-    /// The engines that run a repository's downloads, where opening it showed that the list's guess was wrong:
-    /// none, or the one engine that reads its format.
-    private(set) var knownEngines: [String: [String]] = [:]
-    /// Repositories whose files turned out to be ordinary ones, whatever their name suggests.
-    private var knownOrdinary: Set<String> = []
+    /// What a repository's files turned out to need, in place of the list's guess: engines that alone read some
+    /// of them, and whether any are ordinary files. Neither: nothing here runs it.
+    private struct KnownEngines: Equatable { var only: [String]; var ordinary: Bool }
+    private var knownEngines: [String: KnownEngines] = [:]
     private var headerRead: Set<String> = []
     func runs(_ a: any EngineAdapter, _ m: HubModel) -> Bool {
-        if let known = knownEngines[m.id] { return known.contains(a.id) }
-        return a.runsHubRepo(knownOrdinary.contains(m.id) && LoyalAdapter.isLoyal(m) ? LoyalAdapter.asOrdinary(m) : m)
+        guard let known = knownEngines[m.id] else { return a.runsHubRepo(m) }
+        return known.only.contains(a.id) || known.ordinary && a.runsHubRepo(LoyalAdapter.isLoyal(m) ? LoyalAdapter.asOrdinary(m) : m)
     }
     /// Whether any of its downloads fits in what is free right now (green), once known.
     private(set) var knownFitsNow: [String: Bool] = [:]
