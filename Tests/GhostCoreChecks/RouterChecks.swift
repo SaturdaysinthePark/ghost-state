@@ -186,6 +186,23 @@ func makeRouterChecks() -> [Check] { [
         let zed = ConnectGuide.snippet(for: .zed, model: "Qwen3.6", port: 47821, contextTokens: 32768)
         expect(zed.instructions.contains("inside the outer { }"), zed.instructions)
     }),
+    ("connect: the list of tools, what each last used and how much", {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        func req(_ tool: String, _ hoursAgo: Double, _ model: String = "M", tokens: Int = 10, status: Int = 200) -> RequestRecord {
+            RequestRecord(time: now.addingTimeInterval(-hoursAgo * 3600), model: model, engine: "e", tool: tool, api: "openai", promptTokens: 1, completionTokens: tokens, seconds: 1, timeToFirstToken: nil, status: status)
+        }
+        let list = ToolUse.list(installed: [.claudeCode, .codex, .xcode], chosen: .zed, requests: [
+            req("Claude Code", 0.5, "New"), req("Claude Code", 2, "Old", tokens: 5), req("Claude Code", 50), req("Claude Code", 24 * 9),
+            req("Codex", 0.2, status: 503), req("Codex", 30, "Good"), req("Python", 40), req("Ghost State Chat", 1), req("Ghost State Images", 1), req("Other", 3), req("MyApp", 3)
+        ].reversed(), now: now)
+        expectEqual(list.map(\.title), ["Claude Code", "Codex CLI", "Xcode", "Zed", "Python", ToolUse.unnamedTitle, "MyApp", ToolUse.ownTitle])
+        let claude = list[0], codex = list[1]
+        expectEqual(claude.status(now: now), .connected); expectEqual(claude.answered?.model, "New")
+        expectEqual(claude.days, [0, 0, 0, 0, 1, 0, 2]); expectEqual(claude.tokensToday, 15); expectEqual(claude.requestsToday, 2)
+        expectEqual(codex.status(now: now), .failed); expectEqual(codex.answered?.model, "Good")   // the failure shows, and the last model that did answer
+        expectEqual(list[2].status(now: now), .never); expectEqual(list[7].requestsToday, 2)
+        expectEqual(list[4].status(now: now), .used(now.addingTimeInterval(-40 * 3600)))
+    }),
     ("connect: Check it works counts only requests since setup, and says why one failed (UIC-03)", {
         // A refused request is recorded with the tool, the reason, and the model asked for.
         try await RouterHarness.with(fakeArguments: ["--fail-at-start"]) { r in

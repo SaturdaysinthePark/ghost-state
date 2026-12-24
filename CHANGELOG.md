@@ -15,6 +15,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
   last week and how fast each of your models runs on it, with Start.
 - **Activity** shows when each model was loaded, under the tokens it wrote, and joins a start and what ended it into one line: how
   long the model ran, what it answered, and why it stopped.
+- **Connect** lists your tools: which are connected, the model each last used, and its last seven days. Setup for the one you click is
+  underneath, with the steps beside the code.
 - **Models** has two new columns that sort: how fast each model has been, on its fastest engine, and when you last used it.
 - Stopping an engine that isn't running no longer leaves a failure in Activity.
 
