@@ -237,11 +237,11 @@ struct DiscoverTable: View {
 }
 
 /// A colour in a table row that turns white on the selected row's blue, where ours can't be read.
-private struct RowInk: ViewModifier {
+struct RowInk: ViewModifier {
     @Environment(\.backgroundProminence) private var prominence
     let color: Color
     func body(content: Content) -> some View { content.foregroundStyle(prominence == .increased ? Color.white : color) }
 }
-private extension View {
+extension View {
     func rowInk(_ color: Color) -> some View { modifier(RowInk(color: color)) }
 }

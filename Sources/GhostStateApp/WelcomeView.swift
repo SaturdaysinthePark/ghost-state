@@ -56,7 +56,7 @@ struct WelcomeView: View {
     @ViewBuilder private var welcome: some View {
         head("Welcome to Ghost State", app.library.map { lib in
             let n = plan?.modelCount ?? 0
-            let places = Set(app.models.map(\.sourceLabel)).subtracting(["Built into macOS"]).sorted().map { $0 == "Folder" ? "your own folders" : $0 }
+            let places = Set(app.models.map(\.sourceLabel)).subtracting(["Built into macOS"]).sorted().map { $0 == "Your folder" ? "your own folders" : $0 }
             return n == 0 ? "Run AI models on this Mac." : "It found \(n) model\(n == 1 ? "" : "s") (\(Fmt.disk(lib.totalBytes))) you already have, in \(ListFormatter.localizedString(byJoining: places))."
         } ?? "Run AI models on this Mac.")
         if let plan {

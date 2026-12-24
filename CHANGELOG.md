@@ -4,6 +4,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3.5)
 
+- **Models** names who published each model Ghost State downloaded, where it said "Folder", and the selected row is readable throughout.
 - **Discover**: a model opens on one list of its versions, the best for this Mac first and already chosen, each with its
   quality, download and whether it fits in memory. The download button says which version it gets.
 - **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`),

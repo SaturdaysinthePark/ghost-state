@@ -323,7 +323,7 @@ struct FavoriteStar: View {
         let on = app.isFavorite(model)
         Button { app.toggleFavorite(model) } label: {
             Image(systemName: on ? "star.fill" : "star")
-                .foregroundStyle(on ? Color.yellow : Spectral.inkTertiary)
+                .rowInk(on ? Color.yellow : Spectral.inkTertiary)
                 .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

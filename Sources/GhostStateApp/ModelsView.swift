@@ -263,7 +263,7 @@ struct ModelsView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
                 // Always a second line, so every row is the same height: who made it, and what it is.
-                Text(Array(NSOrderedSet(array: [m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
+                Text(Array(NSOrderedSet(array: [m.publisherLabel(), ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
                         .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -373,7 +373,7 @@ private struct SpeedCell: View {
             .help(s.benchmarked ? "Its last benchmark on \(app.engineName(e)), the fastest engine it has been measured on"
                   : "The middle of the answers it gave on \(app.engineName(e)), the fastest engine it has been measured on")
         } else if row.model.kind == .text, !row.model.engines.isEmpty {
-            Text("Not measured").foregroundStyle(.tertiary).help("Start it and press Benchmark in Engines, or use it a few times")
+            Text("Not measured").rowInk(Spectral.inkTertiary).help("Start it and press Benchmark in Engines, or use it a few times")
         } else {
             Text("—").foregroundStyle(.tertiary).accessibilityLabel("No speed")
                 .help(row.model.engines.isEmpty ? "No engine here runs it" : "Speed in tokens is for models that write text")
@@ -385,11 +385,11 @@ private struct LastUsedCell: View {
     let row: ModelRow
     var body: some View {
         if row.running {
-            Text("Running").fontWeight(.semibold).foregroundStyle(Spectral.ok)
+            Text("Running").fontWeight(.semibold).rowInk(Spectral.ok)
         } else if let d = row.use?.last {
             Text(Self.when(d)).lineLimit(1).monospacedDigit().help(d.formatted(date: .complete, time: .shortened))
         } else {
-            Text("Not in 30 days").lineLimit(1).foregroundStyle(.tertiary)
+            Text("Not in 30 days").lineLimit(1).rowInk(Spectral.inkTertiary)
                 .help("Not started and not asked anything through Ghost State in the last 30 days, which is as far back as it remembers")
         }
     }

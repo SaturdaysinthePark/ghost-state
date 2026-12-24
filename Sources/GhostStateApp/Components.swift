@@ -156,13 +156,14 @@ extension ModelKind {
 }
 
 struct KindBadge: View {
+    @Environment(\.backgroundProminence) private var prominence
     let kind: ModelKind
     var body: some View {
         Label(kind.label, systemImage: kind.symbol)
             .font(.caption.weight(.medium))
-            .foregroundStyle(kind.tint)
+            .rowInk(kind.tint)
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(kind.tint.opacity(0.12), in: Capsule())
+            .background(prominence == .increased ? Color.white.opacity(0.2) : kind.tint.opacity(0.12), in: Capsule())
             .labelStyle(.titleAndIcon)
             .fixedSize()
     }

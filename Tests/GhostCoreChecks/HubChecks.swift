@@ -103,6 +103,11 @@ func makeHubChecks() -> [Check] { [
         var m = ModelRecord(id: "a", name: "SuperMuse-Glimmer-1.5-Q4_K_M", path: "/m/a.gguf", sizeBytes: 1, format: .gguf, quant: "Q4_K_M",
                             source: "", sourceKind: .lmstudio, engines: [], notes: "", kind: .text)
         m.companions = ModelCompanions(engram: nil, visionProjector: "/m/mmproj.gguf", draftIDs: ["d"])
+        func label(_ path: String, _ kind: ModelSourceKind = .local, source: String = "") -> String {
+            ModelRecord(id: "p", name: "p", path: path, sizeBytes: 1, format: .gguf, quant: "", source: source, sourceKind: kind, engines: [], notes: "", kind: .text).publisherLabel(downloads: "/g/models")
+        }
+        expectEqual([label("/g/models/LoyalAI/Loyal-6GB/a.gguf"), label("/g/models/a.gguf"), label("/me/a.gguf"), label("/me/a.gguf", source: "https://huggingface.co/Qwen/Q"), label("/g/models/x/y.gguf", .lmstudio)],
+                    ["LoyalAI", "Your folder", "Your folder", "Qwen", "LM Studio"])
         expect(!m.isPart && m.usesSummary == "vision · draft" && m.sourceLabel == "LM Studio", "\(m.usesSummary) \(m.sourceLabel)")
         for k in [ModelKind.component, .draft] {
             let p = ModelRecord(id: "p", name: "mmproj-x", path: "/m/p.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "",
