@@ -531,7 +531,7 @@ public actor GhostService {
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
                     guard let self else { throw CancellationError() }
-                    do { return try JSONValue.from(try await self.startFetchingDraft(engineID: engineID, model: model, options: options), ok: true) }
+                    do { return try JSONValue.from(try await self.startForRequest(engineID: engineID, model: model, options: options), ok: true) }
                     catch let e as EngineError { throw StartFailure(underlying: e, engineID: engineID, modelID: model.id) }
                 }
             } catch is JobGroupBusy {
@@ -1314,6 +1314,28 @@ public actor GhostService {
         let running = RunPlan.running(states, tuning: config.modelTuning, alongside: alongside)
         return RunPlan.stops(starting: model.id, on: engineID, copies: engine.runsSeveral ? EngineCopy.most : 1, needs: need.totalBytes, available: memory.room(beside: running),
                              running: running, keepSeveral: config.keepSeveral != false)
+    }
+
+    /// Models whose picture part an engine could not read, with the engine build that couldn't: a newer one gets another try.
+    private var picturesUnread: Set<String> = []
+
+    /// Starts a model for a tool's request. When the engine can't read its picture part, it starts without:
+    /// nobody is there to press "Start without vision", and most requests are only text.
+    private func startForRequest(engineID: String, model: ModelRecord, options asked: LaunchOptions) async throws -> EngineManager.StartOutcome {
+        var options = asked
+        let build = engines.adapters.first { $0.id == engineID }?.detect().executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } ?? ""
+        let key = [model.id, engineID, build].joined(separator: "|")
+        if picturesUnread.contains(key) { options.vision = false }
+        do { return try await startFetchingDraft(engineID: engineID, model: model, options: options) }
+        catch EngineError.exitedDuringStartup(let engine, let code, let log) {
+            guard options.vision != false, EngineError.reason(log: log) == .visionPartUnsupported else {
+                throw EngineError.exitedDuringStartup(engine: engine, code: code, log: log)
+            }
+            options.vision = false
+            let outcome = try await startFetchingDraft(engineID: engineID, model: model, options: options)
+            picturesUnread.insert(key)
+            return outcome
+        }
     }
 
     /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this

@@ -467,6 +467,7 @@ final class AppModel {
         guard let client else { return }
         if let m = try? await client.models(refresh: true) { models = m }
         if let l = try? await client.library() { library = l }
+        syncOpenCode()   // a finished download, or a model moved to the Trash
     }
 
     // MARK: activity

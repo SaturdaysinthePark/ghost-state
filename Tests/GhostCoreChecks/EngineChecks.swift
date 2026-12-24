@@ -16,6 +16,8 @@ struct FakeAdapter: EngineAdapter {
     var runsSeveral: Bool { several }
     /// Stands for an engine that is not on this Mac.
     var missing = false
+    /// Can't read a model's picture part: starts only without it.
+    var picturesFail = false
 
     static var binary: String {
         URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("FakeEngine").path
@@ -29,7 +31,8 @@ struct FakeAdapter: EngineAdapter {
     }
     func servedModelName(for model: ModelRecord) -> String { "fake/" + model.name }
     func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
-        LaunchSpec(executable: Self.binary, arguments: ["--port", String(port)] + fakeArguments + options.extraArguments)
+        LaunchSpec(executable: Self.binary, arguments: ["--port", String(port)] + fakeArguments + options.extraArguments
+                   + (picturesFail && options.vision != false ? ["--fail-at-start", "--fail-message", "unknown projector type: muse-glimmer-9"] : []))
     }
 }
 

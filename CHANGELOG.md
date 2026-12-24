@@ -4,6 +4,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3.5)
 
+- **OpenCode**'s model list gets a new model as soon as its download finishes; it waited for a rescan.
+- A tool's request starts a model without its picture part when the engine can't read that part yet, rather than failing.
 - **Activity**: models used around the same time no longer share a colour.
 - **Models** names who published each model Ghost State downloaded, where it said "Folder", and the selected row is readable throughout.
 - **Discover**: a model opens on one list of its versions, the best for this Mac first and already chosen, each with its
