@@ -318,7 +318,7 @@ struct InstallPanel: View {
                         }
                     }
                 } else if recipe.method == .release {
-                    Text("From its GitHub release, \(engine.id == "sdcpp" ? "about 50" : "about 13") MB")
+                    Text("From its GitHub release, about \(engine.id == "sdcpp" ? "50" : engine.id.hasPrefix("llamacpp") ? "17" : "13") MB")
                         .help("Ghost State downloads the latest build for Apple Silicon, checks it and unpacks it into ~/.ghoststate/engines/\(engine.id). Nothing is compiled, and nothing else on your Mac changes.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {

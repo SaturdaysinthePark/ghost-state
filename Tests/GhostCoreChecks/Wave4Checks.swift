@@ -445,7 +445,7 @@ func makeRecipeChecks() -> [Check] { [
         expectEqual(EngineUpdates.formulaVersion(splashRB), "1.9.0")
         expectEqual(EngineUpdates.formulaVersion("  url \"https://x.org/a.tar.gz\"\n  version \"2.1\"\n"), "2.1")
         expectEqual(EngineUpdates.formulaVersion("  url \"https://github.com/o/r/archive/refs/tags/v0.4.12.tar.gz\"\n"), "0.4.12")
-        expectEqual(EngineUpdates.command(for: LlamaCppAdapter()), ["brew", "upgrade", "llama.cpp"])
+        expectEqual(EngineUpdates.command(for: LlamaCppAdapter(onPath: { "/b/" + $0 })), ["brew", "upgrade", "llama.cpp"])
         expectEqual(EngineUpdates.command(for: MLXAdapter()), ["uv", "tool", "upgrade", "mlx-lm"])
         expectEqual(EngineUpdates.command(for: AppleOnDeviceAdapter()), nil)   // updates with macOS
         let lms = await EngineUpdates.check(AppleOnDeviceAdapter(executable: "/nonexistent"))

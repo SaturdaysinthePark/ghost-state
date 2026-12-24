@@ -369,7 +369,7 @@ extension Compatibility {
 
 // MARK: - llama.cpp
 
-public struct LlamaCppAdapter: EngineAdapter {
+public struct LlamaCppAdapter: ReleaseEngine {
     public let id = "llamacpp"
     public let displayName = "llama.cpp"
     public var runsSeveral: Bool { true }
@@ -377,11 +377,33 @@ public struct LlamaCppAdapter: EngineAdapter {
     public let startupTimeout: Double = 300
     public let healthPath = "/health"
     public var hubFormats: Set<HubFormat> { [.gguf] }
-    public let install: InstallRecipe? = InstallRecipe(method: .homebrew, package: "llama.cpp", url: "https://github.com/ggml-org/llama.cpp")
-    public init() {}
+    /// Homebrew where it is there, so llama.cpp stays up to date with the rest; else the build the project
+    /// publishes, unpacked into Ghost State's own folder. A copy that came that way is updated that way.
+    public var install: InstallRecipe? {
+        if onPath("llama-server") == nil, ownCopy != nil || onPath("brew") == nil {
+            return InstallRecipe(method: .release, package: Self.repo, url: "https://github.com/\(Self.repo)/releases")
+        }
+        return InstallRecipe(method: .homebrew, package: "llama.cpp", url: "https://github.com/ggml-org/llama.cpp")
+    }
+    static let repo = "ggml-org/llama.cpp"
+    /// Several builds a day: a new one is offered about once a week.
+    public var release: ReleaseSource {
+        ReleaseSource(repo: Self.repo, publisher: displayName, asset: #"-bin-macos-arm64\.tar\.gz$"#, program: "llama-server", probe: ["--version"],
+                      home: home, buildsPerUpdate: 60)
+    }
+    let home: String
+    let onPath: @Sendable (String) -> String?
+    public init(home: String = GhostPaths.appsRoot + "/engines/llamacpp",
+                onPath: @escaping @Sendable (String) -> String? = { LlamaCppAdapter.lookUp($0) }) {
+        self.home = home; self.onPath = onPath
+    }
+    /// A command-line tool on this Mac, wherever installers put them.
+    public static func lookUp(_ tool: String) -> String? { Supervisor.resolve(tool, path: ProcessInfo.processInfo.environment["PATH"] ?? "") }
+    private var ownCopy: String? { release.current().map(\.executable).flatMap { Files.isFile(atPath: $0) ? $0 : nil } }
 
+    /// The person's own copy first, then the one Ghost State unpacked.
     public func detect() -> EngineInstall {
-        let path = Supervisor.resolve("llama-server", path: ProcessInfo.processInfo.environment["PATH"] ?? "")
+        let path = onPath("llama-server") ?? ownCopy
         return EngineInstall(installed: path != nil, executablePath: path)
     }
 
@@ -472,13 +494,14 @@ public struct LlamaCppAdapter: EngineAdapter {
 /// llama.cpp serving an embedding model (text into vectors, for search in documents and code). A
 /// server of its own, beside the chat model: tools that search ask both in turn, and swapping one
 /// for the other on every question would reload the chat model each time.
-public struct LlamaCppEmbeddingsAdapter: EngineAdapter {
+public struct LlamaCppEmbeddingsAdapter: ReleaseEngine {
     public let id = "llamacpp-embeddings"
     public let displayName = "llama.cpp Embeddings"
     public let defaultPort = 8098
     public let startupTimeout: Double = 120
     public let healthPath = "/health"
     public var install: InstallRecipe? { LlamaCppAdapter().install }
+    public var release: ReleaseSource { LlamaCppAdapter().release }
     public var runsAlongside: Bool { true }
     public init() {}
 

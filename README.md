@@ -169,7 +169,7 @@ every tool one address.
 | App recipes | Research models that ship their own web app (Apple's FLiTo is built in) | Installs the app from its source, downloads the checkpoint, starts and opens it |
 
 Missing an engine? Ghost State shows how to get it and, for Homebrew and `uv` packages, installs it
-for you — only after you confirm. Nothing is ever installed silently.
+for you — only after you confirm. llama.cpp needs neither: without Homebrew, Ghost State gets the build its makers publish on GitHub. Nothing is ever installed silently.
 
 ## Command line
 
@@ -262,7 +262,8 @@ Both update checks can be turned off in **Settings › Updates**; then nothing i
   to `opencode.json.ghoststate-backup`, and keeps its model list current until you remove it.
 - **Install Command Line Tool** links `/usr/local/bin/ghoststate` to the copy inside the app (macOS asks
   for your password).
-- Installing an engine runs Homebrew or `uv`, which write where they always do.
+- Installing an engine runs Homebrew or `uv`, which write where they always do. Engines that come as a GitHub release
+  (llama.cpp without Homebrew, among others) are unpacked into `~/.ghoststate/engines`.
 - Deleting a model always means moving it to the Trash, after checks.
 
 **Network access.**

@@ -624,7 +624,7 @@ public actor GhostService {
 
     // MARK: - token
 
-    static func loadOrCreateToken(in dir: URL) throws -> String {
+    public static func loadOrCreateToken(in dir: URL) throws -> String {
         let url = dir.appendingPathComponent("token")
         if let t = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), t.count >= 32 {
             return t
@@ -634,8 +634,15 @@ public actor GhostService {
             throw EngineError.requestFailed("Could not create an access token")
         }
         let t = bytes.map { String(format: "%02x", $0) }.joined()
-        try Files.writeAtomically(Data(t.utf8), to: url)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Two helpers starting at once on a new Mac: the first to put its token there wins, and the other uses that
+        // one. Replacing it would lock out whoever had read the first.
+        let own = dir.appendingPathComponent("token.\(getpid()).\(UInt32.random(in: 0 ... .max))")
+        try Files.writeAtomically(Data(t.utf8), to: own)
+        defer { try? FileManager.default.removeItem(at: own) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: own.path)
+        if link(own.path, url.path) == 0 { return t }
+        if let theirs = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), theirs.count >= 32 { return theirs }
+        guard rename(own.path, url.path) == 0 else { throw EngineError.requestFailed("Could not save the access token in \(dir.path)") }   // a damaged one
         return t
     }
 

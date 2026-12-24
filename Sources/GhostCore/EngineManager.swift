@@ -627,7 +627,7 @@ public actor EngineManager {
             try await app.runSetup(log: supervisor.logURL(Self.key("install-" + engineID)))
             return app.detect().executablePath ?? ""
         }
-        if let source = (a as? any ReleaseEngine)?.release {
+        if let source = a.releaseBuild {
             return try await source.install(try await source.latest(), log: supervisor.logURL(Self.key("install-" + engineID))).executable
         }
         guard let recipe = a.install, let command = recipe.command else {
@@ -642,6 +642,10 @@ public actor EngineManager {
                                    environment: ["HOMEBREW_NO_AUTO_UPDATE": "1", "NONINTERACTIVE": "1"])
         let log = supervisor.logURL(Self.key("install-" + engineID))
         try? Files.writeAtomically(Data(r.output.utf8), to: log)
+        // Homebrew could not: the project's own build, where it publishes one, needs nothing else.
+        if r.code != 0 || !a.detect().installed, let source = (a as? any ReleaseEngine)?.release {
+            return try await source.install(try await source.latest()).executable
+        }
         guard r.code == 0 else {
             let tail = r.output.split(separator: "\n").suffix(15).joined(separator: "\n")
             throw EngineError.requestFailed("Installing \(a.displayName) failed (exit \(r.code)):\n\(tail)")

@@ -44,6 +44,47 @@ struct Conversation: Identifiable, Codable, Hashable {
 
 /// Chat with any model through the router (so it starts the model if needed), with saved
 /// conversations, code blocks with copy, and retry.
+/// An empty chat: whether its model is ready, and three things to try.
+private struct ChatStart: View {
+    @Environment(AppModel.self) private var app
+    let model: String
+    let use: (String) -> Void
+    private static let examples = [("Explain something", "What is a local AI model? Explain it in plain words."),
+                                   ("Rewrite something", "Make this friendlier and shorter: \"Please be advised that the meeting scheduled for Tuesday has been moved to Thursday.\""),
+                                   ("Write some code", "Write a Python script that renames the photos in a folder by the date they were taken.")]
+    var body: some View {
+        let running = app.runningEngines.contains { $0.run?.modelName == model }
+        VStack(spacing: 18) {
+            GhostOrb(mode: .idle, size: 96)
+            VStack(spacing: 4) {
+                Text(model.isEmpty ? "Chat with a local model" : running ? "\(ModelNames.title(name: model)) is running on your Mac" : ModelNames.title(name: model))
+                    .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(model.isEmpty ? "Choose a model above to start." : running ? "Ask anything, or try one of these." : "It starts when you send a message. Try one of these.")
+                    .foregroundStyle(Spectral.inkSecondary)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(Self.examples, id: \.0) { title, text in
+                    Button { use(text) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(title).font(.callout.weight(.semibold))
+                            Text(text).font(.caption).foregroundStyle(Spectral.inkSecondary).multilineTextAlignment(.leading).lineLimit(4)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                        .spectralCard(padding: 13).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("Puts this in the message box")
+                }
+            }
+            HStack(spacing: 14) {
+                Button("Connect a Tool") { app.linkScreen = .connect }
+                Button("Find More Models") { app.linkScreen = .discover }
+            }
+            .buttonStyle(.link).font(.callout)
+        }
+        .frame(maxWidth: 680).frame(maxWidth: .infinity)
+    }
+}
+
 struct ChatView: View {
     @Environment(AppModel.self) private var app
     @State private var conversations: [Conversation] = []
@@ -153,9 +194,7 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if current.turns.isEmpty {
-                            EmptyState(title: "Chat with a local model", systemImage: "bubble.left.and.bubble.right",
-                                       message: "Pick a model and send a message. If it is not running, Ghost State starts it first. Chats are saved on this Mac.")
-                                .padding(.top, 60)
+                            ChatStart(model: current.model) { input = $0 }.padding(.top, 40)
                         }
                         ForEach(current.turns) { turn in
                             TurnView(turn: turn,

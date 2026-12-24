@@ -6,6 +6,12 @@ public protocol ReleaseEngine: EngineAdapter {
     var release: ReleaseSource { get }
 }
 
+public extension EngineAdapter {
+    /// The release build this engine is installed and updated from. Nil when another tool does that, as
+    /// Homebrew does for llama.cpp where it is there.
+    var releaseBuild: ReleaseSource? { install?.method == .release ? (self as? any ReleaseEngine)?.release : nil }
+}
+
 /// Finding, downloading, checking and unpacking a project's release builds. Each lands in
 /// `<home>/versions/<tag>`, and `<home>/current.json` names the one in use.
 public struct ReleaseSource: Sendable {
@@ -70,7 +76,11 @@ public struct ReleaseSource: Sendable {
         guard let stride = buildsPerUpdate, let a = Self.build(installed), let b = Self.build(latest) else { return true }
         return b - a >= stride
     }
-    static func build(_ tag: String) -> Int? { tag.split(separator: "-").dropFirst().first.flatMap { Int($0) } }
+    /// "master-1278-f5917dd" is build 1278, and llama.cpp's "b13678" build 13678.
+    static func build(_ tag: String) -> Int? {
+        if tag.hasPrefix("b"), let n = Int(tag.dropFirst()) { return n }
+        return tag.split(separator: "-").dropFirst().first.flatMap { Int($0) }
+    }
 
     public func latest(api: URL = URL(string: "https://api.github.com")!) async throws -> Release {
         let url = api.appendingPathComponent("repos/\(repo)/releases").appending(queryItems: [URLQueryItem(name: "per_page", value: "8")])
@@ -85,6 +95,8 @@ public struct ReleaseSource: Sendable {
     /// copy is removed once the new one has been started once (`probe`).
     public func install(_ release: Release, log: URL? = nil) async throws -> Installed {
         let fm = FileManager.default
+        // Two engines can share a build (llama.cpp and its embeddings server): the second has nothing to do.
+        if let have = current(), have.tag == release.tag, fm.isExecutableFile(atPath: have.executable) { return have }
         let versions = home + "/versions"
         let dest = versions + "/" + release.tag
         try fm.createDirectory(atPath: versions, withIntermediateDirectories: true)

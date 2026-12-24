@@ -22,6 +22,30 @@ import SwiftUI
                 }
                 NSApp.terminate(nil)
             }
+            // GHOSTSTATE_SNAPSHOT_FIRST_RUN: the guide as this Mac would see it, then what its button does, for real, and the Chat it opens.
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_FIRST_RUN"] != nil {
+                let size = NSSize(width: 620, height: 720)
+                let step = app.firstRunPlan().step
+                print("step: \(String(describing: step).prefix(160))")
+                for light in [true, false] { await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-1\(light ? "" : "-dark").png", light: light) }
+                app.setUp(step)
+                var stage: FirstRunSetup.Stage?
+                let began = Date()
+                while let s = app.setup, s.stage != .ready, s.problem == nil, Date().timeIntervalSince(began) < 90 {
+                    s.watched = true   // each picture closes the guide again
+                    if s.stage != stage || (s.stage == .download && Int(Date().timeIntervalSince(began)) % 4 == 0) {
+                        stage = s.stage
+                        print("\(Int(Date().timeIntervalSince(began))) s: \(s.stage)")
+                        await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-2-\(s.stage).png", light: true, settle: 0.4)
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                print("ended at \(app.setup.map { "\($0.stage)" } ?? "nothing"), problem: \(app.setup?.problem ?? app.alert ?? "none")")
+                if app.setup?.problem != nil { await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-problem.png", light: true) }
+                app.setup = nil
+                await render(MainView(initial: .chat).environment(app), size: NSSize(width: 1180, height: 760), to: "\(dir)/first-3.png", light: true)
+                NSApp.terminate(nil)
+            }
             // GHOSTSTATE_SNAPSHOT_PANEL=name: the model's panel, light and dark.
             if let name = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PANEL"], let m = app.models.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
                 for light in [true, false] { await render(ModelInspector(model: m, onTrash: {}).environment(app).background(Spectral.surface), size: NSSize(width: 340, height: 1300), to: "\(dir)/panel\(light ? "-light" : "").png", light: light) }
@@ -78,7 +102,7 @@ import SwiftUI
             await menuBarIcons(to: "\(dir)/menubar-icon.png")
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
             await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
-            await render(WelcomeView().environment(app), size: NSSize(width: 580, height: 480), to: "\(dir)/welcome.png")
+            await render(WelcomeView().environment(app), size: NSSize(width: 620, height: 700), to: "\(dir)/welcome.png")
             for item in [SidebarItem.overview, .activity, .discover] {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                              to: "\(dir)/\(item.rawValue)-light.png", light: true)
@@ -181,7 +205,7 @@ import SwiftUI
             }
             screens += [("menubar", AnyView(MenuBarView().environment(app)), NSSize(width: 320, height: 420)),
                         ("settings", AnyView(SettingsView().environment(app)), NSSize(width: 560, height: 680)),
-                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 580, height: 480))]
+                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 620, height: 700))]
             for (name, view, size) in screens {
                 for light in [false, true] {
                     let path = "\(dir)/\(name)\(light ? "-light" : "").png"

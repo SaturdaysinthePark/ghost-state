@@ -135,7 +135,7 @@ public enum EngineUpdates {
         case .recipe:
             return v(nil, nil, "git")
         case .release:
-            guard let source = (adapter as? any ReleaseEngine)?.release, adapter.detect().installed else { return v(nil, nil, "release") }
+            guard let source = adapter.releaseBuild, adapter.detect().installed else { return v(nil, nil, "release") }
             let installed = source.current()?.tag
             let latest = try? await source.latest().tag
             var r = v(installed, latest, "release", note: latest == nil ? "Could not reach GitHub." : nil)
@@ -148,7 +148,7 @@ public enum EngineUpdates {
     public static func command(for adapter: any EngineAdapter) -> [String]? {
         if let app = adapter as? AppRecipeAdapter { return ["git", "pull", "(then \(app.recipe.setup.map { $0.joined(separator: " ") }.joined(separator: "; ")))"] }
         guard let r = adapter.install else { return nil }
-        if let source = (adapter as? any ReleaseEngine)?.release { return ["download", "the latest \(source.publisher) release for Apple Silicon from github.com/\(source.repo)"] }
+        if let source = adapter.releaseBuild { return ["download", "the latest \(source.publisher) release for Apple Silicon from github.com/\(source.repo)"] }
         switch r.method {
         case .homebrew: return ["brew", "upgrade", r.package]
         case .uvTool: return ["uv", "tool", "upgrade", r.toolName] + (r.arguments ?? []).filter { $0.hasPrefix("--prerelease") }
@@ -159,7 +159,7 @@ public enum EngineUpdates {
     /// Updates the engine, writing the tool's output to `log`. The engine must not be running.
     public static func update(_ adapter: any EngineAdapter, log: URL) async throws {
         if let app = adapter as? AppRecipeAdapter { try await app.runSetup(log: log); return }
-        if let source = (adapter as? any ReleaseEngine)?.release {
+        if let source = adapter.releaseBuild {
             _ = try await source.install(try await source.latest(), log: log)
             return
         }

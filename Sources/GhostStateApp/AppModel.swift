@@ -18,6 +18,8 @@ final class AppModel {
     var linkScreen: SidebarItem?
     /// Set by Help › Welcome Guide: the main window opens the first-run guide again.
     var showWelcomeGuide = false
+    /// The first model on its way, while the guide or what it began is at work.
+    var setup: FirstRunSetup?
     /// The engine the Engines screen should show when it opens (a link from a model to its missing engine).
     var linkEngine: String?
     func showEngine(_ id: String?) { linkEngine = id; linkScreen = .engines }
@@ -92,7 +94,7 @@ final class AppModel {
     /// The model router's settings (port, context for on-demand starts, default model).
     var router = GhostSettings()
 
-    private var client: GhostClient?
+    private(set) var client: GhostClient?
     private var loop: Task<Void, Never>?
     private var previousJobs: [String: JobStatus] = [:]
     /// Set once the first job list has been seen, so crashes already in history are not announced again.
