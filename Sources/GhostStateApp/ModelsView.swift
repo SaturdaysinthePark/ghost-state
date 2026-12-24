@@ -34,17 +34,19 @@ struct ModelsView: View {
     }
 
     private var filtered: [ModelRow] {
-        app.models
-            .filter(shownByKind)
-            .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
-            .filter { sizeFilter == nil || sizeFilter!.contains($0.sizeBytes) }
-            .filter { paramFilter == nil || paramFilter!.contains(billions: Self.billions($0.parameters)) }
-            .filter { quantFilter == nil || $0.quant == quantFilter }
-            .filter { !favoritesOnly || app.isFavorite($0) }
-            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
-            .map { ModelRow(model: $0, use: uses[$0.id], running: app.isRunning($0)) }
-            .sorted(using: sortOrder)
+        let shown: [ModelRecord] = app.models.filter { shownByKind($0) && passesFilters($0) }
+        let rows: [ModelRow] = shown.map { ModelRow(model: $0, use: uses[$0.id], running: app.isRunning($0)) }
+        return rows.sorted(using: sortOrder)
+    }
+
+    private func passesFilters(_ m: ModelRecord) -> Bool {
+        if let e = engineFilter, !m.engines.contains(e) { return false }
+        if let s = sizeFilter, !s.contains(m.sizeBytes) { return false }
+        if let p = paramFilter, !p.contains(billions: Self.billions(m.parameters)) { return false }
+        if let q = quantFilter, m.quant != q { return false }
+        if favoritesOnly, !app.isFavorite(m) { return false }
+        guard !search.isEmpty else { return true }
+        return [m.name, m.architecture, m.quant].contains { $0.localizedCaseInsensitiveContains(search) }
     }
 
     private func shownByKind(_ m: ModelRecord) -> Bool {

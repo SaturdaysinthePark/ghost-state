@@ -23,12 +23,22 @@ public struct HubFacts: Codable, Sendable, Hashable {
         let (total, active) = Self.parameters(in: name)
         // The file Hugging Face describes may be a small helper beside the model (a picture reader, a steering file):
         // its count is used only when it agrees with the name, or, where the name gives none, when it is 1B or more.
-        let counted = model.parameterCount.map { Double($0) / 1e9 }.flatMap { n in
-            (total.map { n > $0 * 0.6 && n < $0 * 1.6 } ?? (n >= 1)) ? n : nil
+        // (In steps, with their types said: Xcode 16 gives up on it as one expression.)
+        var counted: Double?
+        if let n = model.parameterCount {
+            let b = Double(n) / 1e9
+            let agrees: Bool
+            if let total { agrees = b > total * 0.6 && b < total * 1.6 } else { agrees = b >= 1 }
+            if agrees { counted = b }
         }
-        billions = total ?? counted.map { $0 >= 10 ? $0.rounded() : ($0 * 10).rounded() / 10 }.flatMap { $0 > 0 ? $0 : nil }
+        var rounded: Double?
+        if let c = counted {
+            let r: Double = c >= 10 ? c.rounded() : (c * 10).rounded() / 10
+            if r > 0 { rounded = r }
+        }
+        billions = total ?? rounded
         activeBillions = active
-        typicalBytes = model.listedBytes ?? (counted ?? total).map { Int64($0 * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
+        typicalBytes = model.listedBytes ?? (counted ?? total).map { (b: Double) -> Int64 in Int64(b * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
         let lower = (name + " " + (model.tags ?? []).joined(separator: " ") + " " + (model.pipelineTag ?? "")).lowercased()
         var caps: [Capability] = []
         if ["coder", "code", "devstral", "codestral", "starcoder", "swe"].contains(where: lower.contains) { caps.append(.coding) }

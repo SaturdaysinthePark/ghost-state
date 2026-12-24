@@ -260,7 +260,7 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
     /// Where this choice's files go: the model's folder, or the copy's own folder inside it.
     public func directory(in modelFolder: String) -> String {
         guard let folder else { return modelFolder }
-        let parts = folder.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let parts = folder.split(separator: "/").map(String.init).filter { (p: String) -> Bool in !["", ".", ".."].contains(p) }
         return parts.isEmpty ? modelFolder : modelFolder + "/" + parts.joined(separator: "/")
     }
     public init(name: String, quant: String, files: [HubFile], format: String? = nil, folder: String? = nil) {
@@ -526,7 +526,7 @@ public enum Hub {
     /// folder means nothing once downloaded); other models keep their folders (Kokoro's voices/).
     /// Never outside the folder.
     public static func localPath(_ repoPath: String) -> String {
-        let parts = repoPath.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let parts = repoPath.split(separator: "/").map(String.init).filter { (p: String) -> Bool in !["", ".", ".."].contains(p) }
         guard let last = parts.last else { return "file" }
         return repoPath.lowercased().hasSuffix(".gguf") ? last : parts.joined(separator: "/")
     }

@@ -367,8 +367,8 @@ public struct LMStudioAdapter: ServiceEngineAdapter {
     /// Drops terminal colour codes and spinner lines from `lms` output.
     public static func clean(_ s: String) -> String {
         let noAnsi = s.replacingOccurrences(of: #"\u{1B}\[[0-9;?]*[A-Za-z]"#, with: "", options: .regularExpression)
-        return noAnsi.split(separator: "\n").map { $0.split(separator: "\r").last.map(String.init) ?? "" }
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(15).joined(separator: "\n")
+        let lines: [String] = noAnsi.split(separator: "\n").map { (l: Substring) -> String in l.split(separator: "\r").last.map(String.init) ?? "" }
+        return lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(15).joined(separator: "\n")
     }
 }
 

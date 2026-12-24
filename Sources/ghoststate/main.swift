@@ -477,8 +477,12 @@ case "connect":
     let port = settings?.routerPort ?? ModelRouter.defaultPort
     let models: [ModelRecord] = ((try? await c.models()) ?? []).filter { $0.kind == .text && !$0.engines.isEmpty }
     let running = (try? await c.state())?.engines.compactMap(\.run).first?.modelName
-    let model = option("--model", in: args).map { name in models.first { $0.name.localizedCaseInsensitiveContains(name) }?.name ?? name }
-        ?? running ?? settings?.routerDefaultModelID.flatMap { id in models.first { $0.id == id }?.name } ?? models.first?.name ?? "MODEL"
+    // One step at a time: as a single expression it takes the compiler seconds, and Xcode 16 may give up.
+    var chosen: String?
+    if let name = option("--model", in: args) { chosen = models.first { $0.name.localizedCaseInsensitiveContains(name) }?.name ?? name }
+    if chosen == nil { chosen = running }
+    if chosen == nil, let id = settings?.routerDefaultModelID { chosen = models.first { $0.id == id }?.name }
+    let model: String = chosen ?? models.first?.name ?? "MODEL"
     let toolName = args.count >= 2 && !args[1].hasPrefix("--") ? args[1].lowercased() : nil
     let tools = ConnectGuide.Tool.allCases.filter { t in toolName == nil || t.rawValue.lowercased() == toolName || t.title.lowercased().replacingOccurrences(of: " ", with: "") == toolName }
     guard !tools.isEmpty else { die("unknown tool; choose one of: " + ConnectGuide.Tool.allCases.map { $0.title.lowercased().replacingOccurrences(of: " ", with: "") }.joined(separator: ", "), code: 2) }
