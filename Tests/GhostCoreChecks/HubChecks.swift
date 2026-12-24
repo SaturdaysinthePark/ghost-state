@@ -710,6 +710,8 @@ func makeHubChecks() -> [Check] { [
         expect(!UpdateCheck.isNewer("0.1.0-dev", than: "0.1.0"), "dev < release")
         expect(!UpdateCheck.isNewer("v0.1.0", than: "0.1.0"), "same")
         expect(UpdateCheck.isNewer("1.0", than: "0.99.99"), "major")
+        expect(UpdateCheck.isNewer("v0.3.0-beta.10", than: "0.3.0-beta.9") && !UpdateCheck.isNewer("0.3.0-beta.1", than: "0.3.0-beta.1"), "a later beta")
+        expect(UpdateCheck.isNewer("0.4.0", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.3.0", than: "0.3.0-beta.2"), "a release after a beta")
     }),
 ] }
 

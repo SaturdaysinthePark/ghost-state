@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public let ghostStateVersion = "0.1.0-dev"
+public let ghostStateVersion = "0.3.0-beta.1"
 
 /// User settings, stored as config.json in the state directory.
 public struct GhostConfig: Codable, Sendable, Hashable {

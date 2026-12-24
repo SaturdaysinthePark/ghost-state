@@ -209,6 +209,7 @@ private struct NewTranscript: View {
                 Text(name).font(.callout.weight(.semibold))
                 Text(about).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             }
+            .frame(minWidth: 180, alignment: .leading)   // any narrower and the line under the name wraps taller than the window
             Spacer(minLength: 12)
             trailing()
         }

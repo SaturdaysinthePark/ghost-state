@@ -134,18 +134,23 @@ struct MainView: View {
             .toolbar(removing: .sidebarToggle)   // always there: nothing to hide it with
             .background(FixedSidebar())
         } detail: {
-            switch section ?? .overview {
-            case .overview: OverviewView()
-            case .models: ModelsView()
-            case .discover: DiscoverView()
-            case .chat: ChatView()
-            case .images: ImagesView()
-            case .transcribe: TranscribeView()
-            case .compare: CompareView()
-            case .connect: ConnectView()
-            case .engines: EnginesView()
-            case .activity: ActivityView()
+            Group {
+                switch section ?? .overview {
+                case .overview: OverviewView()
+                case .models: ModelsView()
+                case .discover: DiscoverView()
+                case .chat: ChatView()
+                case .images: ImagesView()
+                case .transcribe: TranscribeView()
+                case .compare: CompareView()
+                case .connect: ConnectView()
+                case .engines: EnginesView()
+                case .activity: ActivityView()
+                }
             }
+            // A page that asks for more height than the window has is cut off at its foot; otherwise it would
+            // push everything up, the sidebar too.
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { HeaderQuickStart() }

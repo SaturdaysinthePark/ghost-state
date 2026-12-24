@@ -23,6 +23,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GhostStateApp" "$APP/Contents/MacOS/Ghost State"
 cp "$BIN/ghoststated" "$BIN/ghoststate" "$BIN/ghoststate-apple" "$APP/Contents/MacOS/"
+# Debug symbols name the folders of the Mac that built them; people who download the app don't need either.
+[ "$CONFIG" = debug ] || strip -S "$APP/Contents/MacOS/"*
 
 # Icons: drawn by a script, so there is no binary art to keep in sync. Violet is the app's own icon;
 # dark is the other choice in Settings (AppIconChoice loads it by this name).

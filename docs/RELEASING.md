@@ -3,10 +3,12 @@
 1. Set the version in `Sources/GhostCore/GhostService.swift` (`ghostStateVersion`, for example `0.2.0`) and commit.
 2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The **Release** workflow builds `GhostState-0.2.0.dmg`, its `.sha256`, and creates a **draft** release.
-4. Review the draft on GitHub (notes, files), then publish it. The app's update check picks it up
+4. Review the draft on GitHub (notes, files), then publish it, betas too, with **Set as a pre-release** unticked: GitHub
+   leaves pre-releases out of what the update check asks for. The app's update check picks it up
    from there.
 5. Update the README: replace the **Download** block's status note with a link to the release's DMG and
-   one line on first launch (if the DMG isn't notarized, macOS needs Right-click › Open the first time).
+   one line on first launch (if the DMG isn't notarized, macOS needs System Settings › Privacy & Security ›
+   Open Anyway the first time; Right-click › Open does it only on macOS 14).
 6. Move the changes under **Unreleased** in `CHANGELOG.md` to a section for the new version, with its date.
 7. If screens changed, refresh the README screenshots: `"dist/Ghost State.app/Contents/MacOS/Ghost State"
    --snapshot DIR` renders every screen with live data. Shoot them while a model is answering, with

@@ -266,6 +266,7 @@ import SwiftUI
                 else { failures.append("sidebar at \(Int(size.height)): \(item.title) is not drawn as selected") }
                 w.close()
             }
+            for (a, b) in zip(drawn, drawn.dropFirst()) where b.1 <= a.1 { failures.append("sidebar at \(Int(size.height)): opening \(b.0.title) moves the menu out of place") }
             let w = await open(.overview)
             for (item, y) in drawn.reversed() {
                 // From the view, as the toolbar makes the window taller than it was asked to be.

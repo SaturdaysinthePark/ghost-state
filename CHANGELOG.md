@@ -4,6 +4,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3)
 
+- **Transcribe** no longer pushes the window's contents, the sidebar included, out of place before a speech model is downloaded.
+- **Updates**: a later beta counts as newer than an earlier one.
 - **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
   started and stopped, and shows where a model would land before you start it. Models to start are tiles.
 - **The sidebar** is redrawn: each screen has its colour and says what is happening there (memory free, engine updates,
