@@ -275,6 +275,7 @@ public actor GhostService {
                 hubBase: URL = Hub.defaultBase) throws {
         self.hubBase = hubBase
         self.likes = HubLikesReader(base: hubBase)
+        sizes = HubSizesReader(base: hubBase)
         self.stateDirectory = stateDirectory
         self.trashMover = trash
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
@@ -347,6 +348,7 @@ public actor GhostService {
     /// Hugging Face (or a stand-in, in checks).
     public let hubBase: URL
     private let likes: HubLikesReader
+    private let sizes: HubSizesReader
 
     public func configuredPort() -> Int { config.port }
     public func setBoundPort(_ p: Int) { port = p }
@@ -805,6 +807,10 @@ public actor GhostService {
             }
             catch HubError.http(404, _) { return .error(404, "Hugging Face has no user named \(user).") }
             catch { return .error(502, "Could not read \(user)'s likes: \(error.localizedDescription)") }
+        case ("GET", ["hub", "sizes"]):
+            let repos = (req.query["repos"] ?? "").split(separator: ",").map(String.init)
+            guard !repos.isEmpty, repos.count <= 50, repos.allSatisfy(Self.validRepo) else { return .error(400, "Give up to 50 repositories with ?repos=OWNER/NAME,OWNER/NAME") }
+            return .json(["sizes": await hubSizes(repos: repos)])
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(["variants": try await hubVariants(repo: repo, check: req.query["check"] != "0")]) }
@@ -922,6 +928,18 @@ public actor GhostService {
         let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && parts.allSatisfy { p in !p.isEmpty && p != "." && p != ".." &&
             p.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) } }
+    }
+
+    /// What each repository's download takes, for Discover's list (see HubSizesReader).
+    func hubSizes(repos: [String]) async -> [String: HubSize] {
+        let mem = SystemStats.memory()
+        let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+        return await sizes.variants(of: repos).compactMapValues { variants in
+            HubSize(variants.map { v in
+                HubChoice(variant: v, fit: HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: v.format == "mflux" ? .image : v.format == "whisper" ? .speech : .text), downloaded: false,
+                          unsupported: v.format == Hub.wholeFormat || v.files.contains { GGUFHeader.puliName($0.path) } ? "" : nil)
+            })
+        }
     }
 
     /// A repository's download choices, each with a fit estimate for this Mac right now.

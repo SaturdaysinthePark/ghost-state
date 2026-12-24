@@ -136,6 +136,11 @@ public struct GhostClient: Sendable {
     public func hubFiles(repo: String) async throws -> [HubFile] {
         try await call("/hub/files?repo=\(repo)", timeout: 30, as: HubFiles.self).files
     }
+    private struct HubSizes: Decodable { var sizes: [String: HubSize] }
+    /// What the downloads of up to 50 repositories take; any that could not be read are left out.
+    public func hubSizes(repos: [String]) async throws -> [String: HubSize] {
+        try await call("/hub/sizes?repos=\(repos.joined(separator: ","))", timeout: 60, as: HubSizes.self).sizes
+    }
     /// Copies of a repository that Ghost State can run.
     public func hubCopies(repo: String) async throws -> [HubModel] {
         try await call("/hub/copies?repo=\(repo)", timeout: 40, as: HubModels.self).models

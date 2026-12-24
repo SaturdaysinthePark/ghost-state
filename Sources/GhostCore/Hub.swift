@@ -466,9 +466,9 @@ public enum Hub {
                                                  .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed]
 
     /// A draft model for speculative decoding, by its file name.
-    static func isDraft(_ path: String) -> Bool {
+    public static func isDraft(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
-        return name.contains("dflash") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
+        return name.contains("dflash") || name.contains("dspark") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
     }
 
     /// Parts of a model that are not a model: multi-token prediction heads (`mtp-*.gguf`, an `MTP/`

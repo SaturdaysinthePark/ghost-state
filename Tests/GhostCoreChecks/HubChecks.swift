@@ -302,6 +302,18 @@ func makeHubChecks() -> [Check] { [
         expectEqual(try await client.hubSearch("tiny").first?.id, "o/Tiny-GGUF")
         let choices = try await client.hubVariants(repo: "o/Tiny-GGUF")
         expectEqual(choices.first?.variant.name, "Tiny-Q4_K_M")
+        // Discover's list: the same version and size as the card, read once and then remembered.
+        let sizes = try await client.hubSizes(repos: ["o/Tiny-GGUF", "o/None-GGUF"])
+        expect(sizes.count == 1 && sizes["o/Tiny-GGUF"]?.bytes == choices.first?.variant.totalBytes && sizes["o/Tiny-GGUF"]?.count == choices.count, "\(sizes)")
+        let before = hub.requests.get().count
+        _ = try await client.hubSizes(repos: ["o/Tiny-GGUF"])
+        expectEqual(hub.requests.get().count, before)
+        // Loyal's Puli files can't run here; helper files for guessing ahead aren't a model; the whole of an unknown format is added up.
+        expect(GGUFHeader.puliName("a/Loyal-Puli-30B-PULI_T1.gguf") && GGUFHeader.puliName("X-TQ1_G.gguf") && !GGUFHeader.puliName("X-PTQ1_0.gguf"), "names")
+        expect(Hub.isDraft("DeepSeek-V4.1-Flash-1214-DSpark.gguf"), "a draft model listed as a download")
+        expectEqual(Hub.whole([HubFile(path: "layer-00.st", size: 5), HubFile(path: "head.st", size: 7), HubFile(path: "README.md", size: 9)], repo: "o/P").first?.totalBytes, 12)
+        let few = HubSizesReader(base: hub.base, budget: 1)
+        expectEqual(await few.variants(of: ["o/Tiny-GGUF", "o/Tiny2-GGUF", "o/Tiny3-GGUF"]).count, 1)
         // The verdict depends on this machine's free memory (CI machines have little), so check
         // the estimate is attached and sized from the download; verdicts have their own check.
         expectEqual(choices.first?.fit.weightsBytes, choices.first?.variant.totalBytes)

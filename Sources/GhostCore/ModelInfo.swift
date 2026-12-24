@@ -264,6 +264,13 @@ public enum GGUFHeader {
     /// The fork types PrismML's build reads (see PrismMLAdapter), by name.
     public static let prismMLTypes: [Int: String] = [142: "PQ2_0", 143: "PTQ1_0"]
 
+    /// Whether a file's name says it is in Loyal's Puli format, which no engine here reads. Only a hint for lists:
+    /// opening the model reads the file's own header.
+    public static func puliName(_ path: String) -> Bool {
+        let n = (path as NSString).lastPathComponent.uppercased()
+        return n.hasSuffix(".GGUF") && (n.contains("PULI_T1") || n.contains("TQ1_G"))
+    }
+
     /// Not a tensor type: a mark kept with them for a file whose weights are rotated the way Loyal 6GB's are
     /// ("explicit-post" signs), which only the Loyal build of llama.cpp reads (LoyalAdapter).
     public static let loyalRotation = 10_001

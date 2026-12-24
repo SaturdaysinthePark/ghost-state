@@ -57,7 +57,7 @@ import SwiftUI
                     for light in [false, true] {
                         // The narrowest the window gets, too: where things run out of room.
                         if light { await render(MainView(initial: item).environment(app), size: NSSize(width: 1000, height: 1400), to: "\(dir)/\(item.rawValue)-narrow.png", light: true) }
-                        await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light)
+                        await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light, settle: item == .discover ? 8 : 2.5)
                     }
                 }
                 // GHOSTSTATE_SNAPSHOT_TRY=names: the Memory card with each of those models tried, and with the pointer on it.

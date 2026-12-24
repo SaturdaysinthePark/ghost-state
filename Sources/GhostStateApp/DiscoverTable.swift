@@ -6,6 +6,10 @@ struct DiscoverRow: Identifiable {
     struct EngineBadge: Hashable { var id: String; var name: String; var installed: Bool }
 
     let model: HubModel
+    /// What the download takes: its real size once looked up, else a guess; 0 when not known.
+    let bytes: Int64
+    /// The real sizes, once looked up.
+    let size: HubSize?
     let engines: [EngineBadge]
     let fits: Bool?
     /// Fits in the memory free now (green), as opposed to once apps are closed (amber).
@@ -22,8 +26,6 @@ struct DiscoverRow: Identifiable {
     var format: HubFormat? { model.hubFormat }
     var formatRank: Int { format.flatMap { HubFormat.allCases.firstIndex(of: $0) } ?? HubFormat.allCases.count }
     var billions: Double { model.facts.billions ?? 0 }
-    /// What the download takes, or about what the usual one does (HubFacts.typicalBytes); 0 when not known.
-    var bytes: Int64 { model.facts.typicalBytes ?? 0 }
     var downloads: Int { model.downloads ?? 0 }
     var likes: Int { model.likes ?? 0 }
     var published: Date { model.createdAt ?? .distantPast }
@@ -31,6 +33,12 @@ struct DiscoverRow: Identifiable {
     /// What the date column shows: when it was updated, or liked.
     let when: Date
     var updated: Date { model.lastModified ?? .distantPast }
+    var sizeHelp: String {
+        if let s = size, s.count > 1 {
+            return "\(s.name), the version \(s.fits ? "suggested for this Mac" : "that is smallest"). Its \(s.count) versions run from \(ByteFormat.disk(s.smallest)) to \(ByteFormat.disk(s.largest))."
+        }
+        return size != nil || model.listedBytes != nil ? "The size of its download" : "About what the usual download takes, worked out from the parameter count. Its real size hasn't been read yet."
+    }
     /// Fits first, unknown next, too big last.
     var fitRank: Int { fits == true ? (fitsNow ? 0 : 1) : fits == nil ? 2 : 3 }
     /// Engines that run it, the ones installed first when sorting.
@@ -61,8 +69,9 @@ struct DiscoverTable: View {
             let engines = app.adapters.filter { app.runs($0, m) }.map { a in
                 DiscoverRow.EngineBadge(id: a.id, name: a.displayName, installed: app.engines.first { $0.id == a.id }?.installed == true)
             }
-            let fits = app.likelyFits(m, memoryBytes: memoryBytes)
-            return DiscoverRow(model: m, engines: engines, fits: fits, fitsNow: fits == true && app.fitsNow(m),
+            // Whether it fits means nothing where nothing here runs it.
+            let fits = engines.isEmpty && !m.isOriginal ? nil : app.likelyFits(m, memoryBytes: memoryBytes)
+            return DiscoverRow(model: m, bytes: app.downloadBytes(m) ?? 0, size: app.knownSizes[m.id], engines: engines, fits: fits, fitsNow: fits == true && app.fitsNow(m),
                                inLibrary: have.contains(m.id.lowercased()), liked: app.liked.dates[m.id], original: m.isOriginal, family: ModelFamily.of(m),
                                when: (showsLikes ? app.liked.dates[m.id] : m.lastModified) ?? .distantPast)
         }
@@ -103,17 +112,17 @@ struct DiscoverTable: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(r.name).lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(r.format == nil && !showsLikes ? Spectral.inkTertiary : Spectral.ink)
+                        .rowInk(r.format == nil && !showsLikes ? Spectral.inkTertiary : Spectral.ink)
                     if r.inLibrary {
-                        Image(systemName: "checkmark.seal.fill").foregroundStyle(Spectral.ok).imageScale(.small)
+                        Image(systemName: "checkmark.seal.fill").rowInk(Spectral.ok).imageScale(.small)
                             .help("You already have a version of this")
                     }
                     if let d = r.liked {
-                        Image(systemName: "heart.fill").foregroundStyle(Spectral.rose).imageScale(.small)
+                        Image(systemName: "heart.fill").rowInk(Spectral.rose).imageScale(.small)
                             .help("You liked it on Hugging Face on " + d.formatted(date: .long, time: .omitted)).accessibilityLabel("Liked")
                     }
                 }
-                Text(r.publisher).font(.caption2).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                Text(r.publisher).font(.caption2).rowInk(Spectral.inkTertiary).lineLimit(1)
             }
         }
         .width(min: 150, ideal: 166)
@@ -123,21 +132,21 @@ struct DiscoverTable: View {
             .width(min: 58, ideal: 74)
         TableColumn("Download", value: \.bytes) { r in
             if r.bytes > 0 {
-                Text((r.model.listedBytes == nil ? "≈ " : "") + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
-                    .help(r.model.listedBytes != nil ? "The size of its download" : "About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
+                Text((r.size == nil && r.model.listedBytes == nil ? "≈ " : "") + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
+                    .help(r.sizeHelp)
             } else {
-                Text("–").foregroundStyle(Spectral.inkTertiary)
+                Text("–").rowInk(Spectral.inkTertiary)
             }
         }
         .width(min: 62, ideal: 80)
         TableColumn("Fits", value: \.fitRank) { r in
             switch r.fits {
             case .some(true) where r.fitsNow:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok).help("Fits in the memory free now")
+                Image(systemName: "checkmark.circle.fill").rowInk(Spectral.ok).help("Fits in the memory free now")
             case .some(true):
-                Image(systemName: "checkmark.circle").foregroundStyle(Spectral.amber).help("Fits this Mac if you close apps")
-            case .some(false): Text("Too big").font(.caption).foregroundStyle(Spectral.danger).help("More than this Mac can hold")
-            case .none: Text("–").foregroundStyle(Spectral.inkTertiary).help("Size unknown")
+                Image(systemName: "checkmark.circle").rowInk(Spectral.amber).help("Fits this Mac if you close apps")
+            case .some(false): Text("Too big").font(.caption).rowInk(Spectral.danger).help("More than this Mac can hold")
+            case .none: Text("–").rowInk(Spectral.inkTertiary).help(r.bytes > 0 ? "Nothing here runs it" : "Size unknown")
             }
         }
         .width(min: 38, ideal: 52, max: 64)
@@ -145,7 +154,7 @@ struct DiscoverTable: View {
             if let b = r.model.facts.billions {
                 Text(ResultRow.params(b, active: r.model.facts.activeBillions)).monospacedDigit().lineLimit(1)
             } else {
-                Text("–").foregroundStyle(Spectral.inkTertiary)
+                Text("–").rowInk(Spectral.inkTertiary)
             }
         }
         .width(min: 56, ideal: 96)
@@ -168,11 +177,11 @@ struct DiscoverTable: View {
             .width(min: 110, ideal: 170)
         TableColumn("Format", value: \.formatRank) { r in
             if let f = r.format {
-                Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
+                Text(f.title).font(.caption.weight(.semibold)).rowInk(f == .gguf ? Spectral.mint : Spectral.cobalt)
             } else if r.original {
-                Text("Original").font(.caption).foregroundStyle(Spectral.inkSecondary).help("As its makers published it. Open it for copies that run on a Mac.")
+                Text("Original").font(.caption).rowInk(Spectral.inkSecondary).help("As its makers published it. Open it for copies that run on a Mac.")
             } else {
-                Text("–").foregroundStyle(Spectral.inkTertiary)
+                Text("–").rowInk(Spectral.inkTertiary)
             }
         }
         .width(min: 48, ideal: 54, max: 64)
@@ -182,7 +191,7 @@ struct DiscoverTable: View {
                     Image(systemName: c.symbol).help(c.title)
                 }
             }
-            .foregroundStyle(Spectral.inkSecondary)
+            .rowInk(Spectral.inkSecondary)
         }
         .width(min: 44, ideal: 56, max: 90)
     }
@@ -206,23 +215,33 @@ struct DiscoverTable: View {
             Text(d.formatted(d > Date().addingTimeInterval(-300 * 86_400) ? .dateTime.day().month(.abbreviated) : .dateTime.month(.abbreviated).year()))
                 .monospacedDigit().lineLimit(1).help(d.formatted(date: .long, time: .shortened))
         } else {
-            Text("–").foregroundStyle(Spectral.inkTertiary)
+            Text("–").rowInk(Spectral.inkTertiary)
         }
     }
 
     /// The engines that run it: installed ones in full, others dimmed (they install from the Engines screen).
     @ViewBuilder private func enginesCell(_ r: DiscoverRow) -> some View {
         if r.engines.isEmpty {
-            Text(r.original ? "Copies of it may run" : "Nothing here runs it").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            Text(r.original ? "Copies of it may run" : "Nothing here runs it").font(.caption).rowInk(Spectral.inkTertiary)
         } else {
             HStack(spacing: 6) {
                 ForEach(r.engines.prefix(3), id: \.id) { e in
                     Text(e.name).font(.caption).lineLimit(1)
-                        .foregroundStyle(e.installed ? Spectral.ink : Spectral.inkTertiary)
+                        .rowInk(e.installed ? Spectral.ink : Spectral.inkTertiary)
                         .help(e.installed ? "\(e.name) is installed" : "\(e.name) is not installed yet: install it from Engines")
                 }
-                if r.engines.count > 3 { Text("+\(r.engines.count - 3)").font(.caption).foregroundStyle(Spectral.inkTertiary) }
+                if r.engines.count > 3 { Text("+\(r.engines.count - 3)").font(.caption).rowInk(Spectral.inkTertiary) }
             }
         }
     }
+}
+
+/// A colour in a table row that turns white on the selected row's blue, where ours can't be read.
+private struct RowInk: ViewModifier {
+    @Environment(\.backgroundProminence) private var prominence
+    let color: Color
+    func body(content: Content) -> some View { content.foregroundStyle(prominence == .increased ? Color.white : color) }
+}
+private extension View {
+    func rowInk(_ color: Color) -> some View { modifier(RowInk(color: color)) }
 }

@@ -51,6 +51,14 @@ public struct LoyalAdapter: ReleaseEngine {
         ([m.id] + (m.tags ?? []).filter { $0.hasPrefix("base_model:") }).contains { $0.lowercased().contains("loyal-6gb") }
     }
 
+    /// The same repository without the marks above, to ask what ordinary engines make of it: some copies are ordinary files.
+    public static func asOrdinary(_ m: HubModel) -> HubModel {
+        var o = m
+        o.id = "copy/" + m.id.lowercased().replacingOccurrences(of: "loyal-6gb", with: "model").replacingOccurrences(of: "/", with: "-")
+        o.tags = m.tags?.filter { !$0.hasPrefix("base_model:") }
+        return o
+    }
+
     public func servedModelName(for model: ModelRecord) -> String { model.name }
 
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {

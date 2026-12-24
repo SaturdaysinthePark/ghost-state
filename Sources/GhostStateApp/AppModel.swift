@@ -614,6 +614,7 @@ final class AppModel {
         do {
             let choices = try await client.hubVariants(repo: repo, check: check)
             if !choices.isEmpty {
+                if let s = HubSize(choices), knownSizes[repo] != s { knownSizes[repo] = s }
                 let fits = choices.contains { $0.fit.verdict != .tooBig && $0.unsupported == nil }
                 if knownFits[repo] != fits { knownFits[repo] = fits }
                 let now = choices.contains { $0.fit.verdict == .fits && $0.unsupported == nil }
@@ -622,10 +623,33 @@ final class AppModel {
                     let runnable = choices.filter { $0.unsupported == nil }, only = Set(runnable.map(\.onlyEngine))
                     let engines: [String]? = runnable.isEmpty ? [] : only.count == 1 ? only.first!.map { [$0] } : nil
                     if knownEngines[repo] != engines { knownEngines[repo] = engines }
+                    if !runnable.isEmpty, only == [nil] { knownOrdinary.insert(repo) }
                 }
             }
             return choices
         } catch { if !check { report(error) }; return [] }
+    }
+
+    /// What repositories' downloads take, from their real file sizes.
+    private(set) var knownSizes: [String: HubSize] = [:]
+    /// A model's download: the real size once looked up, else the best guess (HubFacts.typicalBytes).
+    func downloadBytes(_ m: HubModel) -> Int64? { knownSizes[m.id]?.bytes ?? m.facts.typicalBytes }
+    /// Looks up the real sizes of the models Discover lists, a screenful at a time from the top.
+    func readSizes(of models: [HubModel]) async {
+        guard let client else { return }
+        // An original's own size says little about the copies a Mac would run, so those keep the estimate.
+        let wanted = models.filter { !$0.isOriginal && knownSizes[$0.id] == nil }.map(\.id)
+        for start in stride(from: 0, to: wanted.count, by: 40) {
+            guard !Task.isCancelled, let found = try? await client.hubSizes(repos: Array(wanted[start..<min(start + 40, wanted.count)])) else { return }
+            // One opened in the meantime has the fuller answer already.
+            for (repo, s) in found where knownSizes[repo] == nil { knownSizes[repo] = s; knownFits[repo] = s.fits; knownFitsNow[repo] = s.fitsNow; if !s.runs { knownEngines[repo] = [] } }
+        }
+        // Copies of Loyal 6GB come in two kinds that need different engines; only their headers tell which.
+        for m in models where LoyalAdapter.isLoyal(m) && m.hubFormat == .gguf && !headerRead.contains(m.id) {
+            guard !Task.isCancelled else { return }
+            headerRead.insert(m.id)
+            _ = await hubChoices(m.id, check: true)
+        }
     }
 
     /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
@@ -634,7 +658,13 @@ final class AppModel {
     /// The engines that run a repository's downloads, where opening it showed that the list's guess was wrong:
     /// none, or the one engine that reads its format.
     private(set) var knownEngines: [String: [String]] = [:]
-    func runs(_ a: any EngineAdapter, _ m: HubModel) -> Bool { knownEngines[m.id].map { $0.contains(a.id) } ?? a.runsHubRepo(m) }
+    /// Repositories whose files turned out to be ordinary ones, whatever their name suggests.
+    private var knownOrdinary: Set<String> = []
+    private var headerRead: Set<String> = []
+    func runs(_ a: any EngineAdapter, _ m: HubModel) -> Bool {
+        if let known = knownEngines[m.id] { return known.contains(a.id) }
+        return a.runsHubRepo(knownOrdinary.contains(m.id) && LoyalAdapter.isLoyal(m) ? LoyalAdapter.asOrdinary(m) : m)
+    }
     /// Whether any of its downloads fits in what is free right now (green), once known.
     private(set) var knownFitsNow: [String: Bool] = [:]
     /// Green (true) or amber (false) for a model the Mac can hold: the same answer its card gives.

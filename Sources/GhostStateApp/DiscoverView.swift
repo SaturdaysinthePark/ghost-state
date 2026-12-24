@@ -61,7 +61,7 @@ struct DiscoverView: View {
         }
     }
 
-    /// How much the usual download takes, worked out from the parameter count (unknown sizes only pass "any").
+    /// How much the download takes (unknown sizes only pass "any").
     enum DownloadFilter: String, CaseIterable, Identifiable {
         case any = "Any download size", small = "Under 5 GB", medium = "5–15 GB", large = "15–30 GB", huge = "Over 30 GB"
         var id: String { rawValue }
@@ -87,7 +87,7 @@ struct DiscoverView: View {
         if likedOn, format != "both", m.hubFormat?.rawValue != format { return false }
         if fits, m.id != selected, app.likelyFits(m, memoryBytes: memoryBytes) == false { return false }
         if !size.contains(f.billions) { return false }
-        if !download.contains(f.typicalBytes) { return false }
+        if !download.contains(app.downloadBytes(m)) { return false }
         if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
         if !publisher.isEmpty, f.publisher != publisher { return false }
         if !engine.isEmpty {
@@ -181,6 +181,7 @@ struct DiscoverView: View {
             if likedOn { await readLiked() } else { await app.liked.load(limit: 0, client: app.client) }   // which rows get a heart
         }
         .onChange(of: selected) { opened = nil }
+        .task(id: (listed + others).map(\.id)) { await app.readSizes(of: listed + others) }
         .task(id: app.discoverRequest?.repo ?? app.discoverRequest?.query) { await followLink() }
         // Search as you type: after a short pause, so each keystroke doesn't send a request.
         // A new keystroke cancels the wait; Enter searches at once.

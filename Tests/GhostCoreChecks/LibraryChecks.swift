@@ -121,6 +121,7 @@ func makeLibraryChecks() -> [Check] { [
         func runs(_ m: HubModel) -> Set<String> { Set(EngineManager.standardAdapters().filter { $0.runsHubRepo(m) }.map(\.id)) }
         expectEqual(runs(several), ["llamacpp", "magnitude"])
         expectEqual(runs(one).subtracting(["loyal"]), [])
+        expect(runs(LoyalAdapter.asOrdinary(one)).isSuperset(of: ["llamacpp", "splash"]), "a copy in an ordinary format")
         expect(!runs(mlx).contains("splash"), "\(runs(mlx))")
         let root = tempDir(), home = root + "/lib/python3.13/site-packages/mlx_lm"
         try FileManager.default.createDirectory(atPath: home + "/models", withIntermediateDirectories: true)
