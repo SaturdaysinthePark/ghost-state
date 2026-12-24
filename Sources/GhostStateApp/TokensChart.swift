@@ -5,6 +5,10 @@ import SwiftUI
 /// outline, filtered by time range, tool and model, with a hover breakdown.
 struct TokensChart: View {
     @Environment(AppModel.self) private var app
+    /// When each model was loaded, for the strip under the chart.
+    let runs: [ModelRun]
+    /// Each model's place in the colours, the same as in the list below.
+    let colors: [String: Int]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var range: Range = .day
     @State private var tool: String = ""          // "" = all tools
@@ -22,7 +26,20 @@ struct TokensChart: View {
 
     /// Every model in range, in a stable order, so colours do not jump when filtering.
     private var allModels: [String] { report?.models ?? [] }
-    private func color(_ model: String) -> Color { Spectral.series(allModels.firstIndex(of: model) ?? 0) }
+    private func color(_ model: String) -> Color { Spectral.series(colors[model] ?? 0) }
+    private var since: Date { report?.buckets.first?.start ?? Date().addingTimeInterval(-range.hours * 3600) }
+    private var until: Date { since.addingTimeInterval(range.hours * 3600) }
+    /// The runs that reach into the range, of the models shown.
+    private var shownRuns: [ModelRun] { runs.filter { $0.end > since && $0.start < until && !hiddenModels.contains($0.model) } }
+    /// Every model that answered or was loaded in the range, busiest first.
+    private var legend: [String] {
+        let names = Set(allModels).union(runs.filter { $0.end > since && $0.start < until }.map(\.model))
+        return names.sorted { (colors[$0] ?? .max, $0) < (colors[$1] ?? .max, $1) }
+    }
+    private func title(_ model: String) -> String {
+        let t = ModelNames.title(name: model)
+        return legend.contains { $0 != model && ModelNames.title(name: $0) == t } ? model : t
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spectral.Space.l) {
@@ -35,10 +52,14 @@ struct TokensChart: View {
                 ChoiceChips(options: [("", "All tools")] + tools.map { ($0, $0) }, selection: $tool)
             }
             stats
-            chart
-                .frame(height: 220)
-            if allModels.count > 1 {
-                FilterChips(items: allModels, hidden: $hiddenModels, colorFor: color)
+            let lanes = ModelRun.lanes(shownRuns, most: 4)
+            chart(lanes)
+                .frame(height: 214 + strip(lanes))
+            let names = legend
+            if !names.isEmpty {
+                FilterChips(items: names, hidden: $hiddenModels, colorFor: color, name: title) { m in
+                    (report?.tokensByModel[m]).flatMap { $0 > 0 ? compact($0) : nil } ?? ""
+                }
             }
         }
         .spectralCard(padding: 20)
@@ -59,7 +80,7 @@ struct TokensChart: View {
 
     private var stats: some View {
         let r = report
-        let busiest = r?.tokensByModel.filter { $0.value > 0 }.max { $0.value < $1.value }?.key
+        let loaded = ModelRun.loaded(shownRuns, from: since, to: until)
         return HStack(spacing: 0) {
             StatColumn(label: "Tokens", value: compact(r?.totalTokens ?? 0))
             divider
@@ -67,12 +88,8 @@ struct TokensChart: View {
             divider
             StatColumn(label: "Average speed", value: r?.averageTokensPerSecond.map { String(format: "%.0f", $0) } ?? "—", unit: "tok/s")
             divider
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Most used").font(.callout).foregroundStyle(Spectral.inkSecondary)
-                Text(busiest ?? "—").font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    .foregroundStyle(busiest.map(color) ?? Spectral.ink)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            StatColumn(label: "Models loaded for", value: loaded < 5400 ? "\(Int((loaded / 60).rounded()))" : String(format: "%.1f", loaded / 3600), unit: loaded < 5400 ? "min" : "hours")
+                .help("How long at least one model was in memory in this range")
         }
     }
 
@@ -82,15 +99,26 @@ struct TokensChart: View {
 
     // MARK: chart
 
-    private var chart: some View {
+    private static let left: CGFloat = 50, axis: CGFloat = 18, laneHeight: CGFloat = 10
+    /// How much of the chart's height the strip of loaded models takes.
+    private func strip(_ lanes: [[ModelRun]]) -> CGFloat { lanes.isEmpty ? 0 : 12 + CGFloat(lanes.count) * Self.laneHeight }
+
+    /// The top of the scale and the gap between its lines: round numbers, four gaps at most.
+    static func scale(_ highest: Int) -> (top: Int, gap: Int) {
+        var gap = 10
+        while highest > gap * 4 { gap = String(gap).hasPrefix("2") ? gap / 2 * 5 : gap * 2 }   // 10, 20, 50, 100, …
+        return (max(gap, (highest + gap - 1) / gap * gap), gap)
+    }
+
+    private func chart(_ lanes: [[ModelRun]]) -> some View {
         GeometryReader { geo in
-            let buckets = report?.buckets ?? []
-            let peak = max(1, buckets.map { $0.tokens.values.reduce(0, +) }.max() ?? 1)
+            let buckets = report?.buckets ?? [], plot = max(1, geo.size.width - Self.left)
+            let (peak, gap) = Self.scale(buckets.map { $0.tokens.values.reduce(0, +) }.max() ?? 0)
             ZStack(alignment: .topLeading) {
                 // The grow-in runs through an Animatable view: a Canvas does not animate by itself, so
                 // a plain `grow` animated from 0 left it drawn at 0, with no bars at all (ACT-01).
-                GrowingCanvas(grow: grow) { ctx, size, g in draw(ctx, size: size, buckets: buckets, peak: peak, grow: g) }
-                if buckets.allSatisfy({ $0.tokens.isEmpty }) {
+                GrowingCanvas(grow: grow) { ctx, size, g in draw(ctx, size: size, buckets: buckets, lanes: lanes, peak: peak, gap: gap, grow: g) }
+                if buckets.allSatisfy({ $0.tokens.isEmpty }), lanes.isEmpty {
                     VStack(spacing: 6) {
                         Text("No tokens yet in this range").font(.callout.weight(.medium))
                         Text("Point a tool at http://127.0.0.1:\(String(app.routerPort))/v1 (see Connect) and each answer is counted here.")
@@ -98,41 +126,47 @@ struct TokensChart: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                if let h = hover, h < buckets.count, !buckets[h].tokens.isEmpty {
-                    tooltip(buckets[h], at: h, count: buckets.count, width: geo.size.width)
+                if let h = hover, h < buckets.count {
+                    let end = buckets[h].start.addingTimeInterval(report?.bucketSeconds ?? 0)
+                    let loaded = Set(lanes.joined().filter { $0.start < end && $0.end > buckets[h].start }.map(\.model))
+                    if !buckets[h].tokens.isEmpty || !loaded.isEmpty { tooltip(buckets[h], loaded: loaded, at: h, count: buckets.count, width: geo.size.width) }
                 }
             }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
-                case .active(let p): hover = buckets.isEmpty ? nil : min(buckets.count - 1, max(0, Int(p.x / geo.size.width * CGFloat(buckets.count))))
+                case .active(let p): hover = buckets.isEmpty ? nil : min(buckets.count - 1, max(0, Int((p.x - Self.left) / plot * CGFloat(buckets.count))))
                 case .ended: hover = nil
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel("Tokens generated, \(range.rawValue)")
+            .accessibilityLabel("Tokens generated and models loaded, \(range.rawValue)")
             .accessibilityValue(accessibilitySummary(buckets))
         }
     }
 
     /// Halftone columns: a grid of dots in each model's colour, stacked; a coloured top edge per model;
     /// a soft haze behind each column; and one glowing stepped outline over the totals.
-    private func draw(_ ctx: GraphicsContext, size: CGSize, buckets: [UsageReport.Bucket], peak: Int, grow: CGFloat) {
-        let n = max(1, buckets.count), axis: CGFloat = 18
-        let plotH = size.height - axis, colW = size.width / CGFloat(n), step: CGFloat = 4, dot: CGFloat = 2.4
-        // Baseline dots: the empty floor, so the chart reads as a field even with no data.
-        var floor = Path()
-        var x: CGFloat = 1
-        while x < size.width { floor.addRect(CGRect(x: x, y: plotH - 2, width: 1.6, height: 1.6)); x += step }
-        ctx.fill(floor, with: .color(Spectral.inkTertiary.opacity(0.35)))
+    private func draw(_ ctx: GraphicsContext, size: CGSize, buckets: [UsageReport.Bucket], lanes: [[ModelRun]], peak: Int, gap: Int, grow: CGFloat) {
+        let n = max(1, buckets.count), left = Self.left, width = size.width - left
+        let plotH = size.height - Self.axis - strip(lanes), room = plotH - 8, colW = width / CGFloat(n), step: CGFloat = 4, dot: CGFloat = 2.4
+        // The scale: dotted lines at round numbers, down to the floor.
+        var lines = Path()
+        for v in stride(from: 0, through: peak, by: gap) {
+            let y = plotH - CGFloat(v) / CGFloat(peak) * room
+            for x in stride(from: left, to: size.width, by: step) { lines.addRect(CGRect(x: x, y: y - 1.6, width: 1.6, height: 1.6)) }
+            ctx.draw(Text(compact(v)).font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: left - 8, y: max(6, y - 1)), anchor: .trailing)
+        }
+        ctx.fill(lines, with: .color(Spectral.inkTertiary.opacity(0.35)))
+        drawLoaded(ctx, lanes, x: left, top: plotH + 10, width: width)
 
         var outline = Path()
         for (i, b) in buckets.enumerated() {
-            let x0 = CGFloat(i) * colW, inner = max(step, colW - 3)
+            let x0 = left + CGFloat(i) * colW, inner = max(step, colW - 3)
             var y = plotH
             let ordered = allModels.filter { b.tokens[$0] != nil }
             for m in ordered {
-                let h = CGFloat(b.tokens[m] ?? 0) / CGFloat(peak) * (plotH - 14) * grow
+                let h = CGFloat(b.tokens[m] ?? 0) / CGFloat(peak) * room * grow
                 guard h > 0.5 else { continue }
                 let top = y - h
                 var dots = Path()
@@ -148,7 +182,7 @@ struct TokensChart: View {
                 ctx.fill(Path(CGRect(x: x0 + 1.5, y: top - 1, width: inner - 2, height: 1.5)), with: .color(c))
                 y = top
             }
-            let total = CGFloat(b.tokens.values.reduce(0, +)) / CGFloat(peak) * (plotH - 14) * grow
+            let total = CGFloat(b.tokens.values.reduce(0, +)) / CGFloat(peak) * room * grow
             let top = plotH - total
             if i == 0 { outline.move(to: CGPoint(x: x0, y: top)) } else { outline.addLine(to: CGPoint(x: x0, y: top)) }
             outline.addLine(to: CGPoint(x: x0 + colW, y: top))
@@ -157,39 +191,66 @@ struct TokensChart: View {
         glow.addFilter(.shadow(color: Spectral.ink.opacity(0.55), radius: 6))
         glow.stroke(outline, with: .color(Spectral.ink.opacity(0.9)), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
 
-        // Time labels: start, middle, now.
-        if let first = buckets.first, let last = buckets.last {
-            let fmt: Date.FormatStyle = range == .day ? .dateTime.hour().minute() : .dateTime.month(.abbreviated).day()
-            let end = last.start.addingTimeInterval(report?.bucketSeconds ?? 0)
-            let mid = first.start.addingTimeInterval(end.timeIntervalSince(first.start) / 2)
-            for (t, anchor, px) in [(first.start, UnitPoint.leading, CGFloat(0)), (mid, .center, size.width / 2), (end, .trailing, size.width)] {
-                ctx.draw(Text(t.formatted(fmt)).font(.caption2).foregroundStyle(Spectral.inkTertiary),
-                         at: CGPoint(x: px, y: size.height - 6), anchor: anchor)
+        for t in ticks {
+            let x = left + CGFloat(t.timeIntervalSince(since) / until.timeIntervalSince(since)) * width
+            guard x > left + 12, x < size.width - 50 else { continue }
+            ctx.draw(Text(t.formatted(range == .day ? .dateTime.hour() : range == .week ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day()))
+                        .font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: x, y: size.height - 6))
+        }
+        ctx.draw(Text("Now").font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: size.width, y: size.height - 6), anchor: .trailing)
+    }
+
+    /// Where the time axis is marked: every four hours, every midnight, or every fifth one.
+    private var ticks: [Date] {
+        let cal = Calendar.current, day = cal.startOfDay(for: since)
+        switch range {
+        case .day: return (0...12).compactMap { cal.date(byAdding: .hour, value: $0 * 4, to: day) }
+        case .week: return (1...7).compactMap { cal.date(byAdding: .day, value: $0, to: day) }
+        case .month: return stride(from: 1, through: 30, by: 5).compactMap { cal.date(byAdding: .day, value: $0, to: day) }
+        }
+    }
+
+    /// The strip under the chart: when each model was in memory, in its colour. Two loaded at once take a row each.
+    private func drawLoaded(_ ctx: GraphicsContext, _ lanes: [[ModelRun]], x left: CGFloat, top: CGFloat, width: CGFloat) {
+        guard !lanes.isEmpty else { return }
+        ctx.draw(Text("Loaded").font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: left - 6, y: top + 3), anchor: .trailing)
+        let seconds = until.timeIntervalSince(since), step: CGFloat = 4
+        for (i, lane) in lanes.enumerated() {
+            for r in lane {
+                // Whole dots, one at least, so a short run still shows.
+                let a = (CGFloat(max(0, r.start.timeIntervalSince(since)) / seconds) * width / step).rounded(.down)
+                let b = max(a + 1, (CGFloat(min(seconds, r.end.timeIntervalSince(since)) / seconds) * width / step).rounded())
+                var dots = Path()
+                for c in stride(from: a, to: b, by: 1) { for k in 0..<2 {
+                    dots.addRect(CGRect(x: left + c * step, y: top + CGFloat(i) * Self.laneHeight + CGFloat(k) * step, width: 2.6, height: 2.6))
+                } }
+                ctx.fill(dots, with: .color(color(r.model)))
             }
         }
     }
 
-    private func tooltip(_ b: UsageReport.Bucket, at i: Int, count: Int, width: CGFloat) -> some View {
-        let x = (CGFloat(i) + 0.5) / CGFloat(count) * width
-        let rows = b.tokens.sorted { $0.value > $1.value }
+    private func tooltip(_ b: UsageReport.Bucket, loaded: Set<String>, at i: Int, count: Int, width: CGFloat) -> some View {
+        let x = Self.left + (CGFloat(i) + 0.5) / CGFloat(count) * (width - Self.left)
+        let idle = loaded.subtracting(b.tokens.keys)
+        let rows = b.tokens.sorted { $0.value > $1.value } + idle.sorted().map { ($0, -1) }
         return VStack(alignment: .leading, spacing: 5) {
             Text(b.start.formatted(range == .day ? .dateTime.hour().minute() : .dateTime.weekday().month().day().hour()))
                 .font(.caption).foregroundStyle(Spectral.inkSecondary)
             ForEach(rows, id: \.key) { m, v in
                 HStack(spacing: 6) {
                     HalftoneSwatch(color: color(m))
-                    Text(m).lineLimit(1)
+                    Text(title(m)).lineLimit(1)
                     Spacer(minLength: 12)
-                    Text(compact(v)).monospacedDigit()
+                    Text(v < 0 ? "loaded, no tokens" : compact(v)).monospacedDigit().foregroundStyle(v < 0 ? Spectral.inkTertiary : Spectral.ink).fixedSize()
                 }
                 .font(.caption)
             }
         }
         .padding(10)
-        .frame(width: 220)
+        .frame(width: 250)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Spectral.hairline))
-        .offset(x: min(max(0, x - 110), width - 220), y: 4)
+        .offset(x: min(max(0, x - 125), width - 250), y: 4)
         .allowsHitTesting(false)
     }
 
@@ -201,9 +262,11 @@ struct TokensChart: View {
     }
 
     private func accessibilitySummary(_ buckets: [UsageReport.Bucket]) -> String {
-        guard let r = report, r.totalTokens > 0 else { return "No tokens in this range" }
+        let loaded = ModelRun.loaded(shownRuns, from: since, to: until)
+        let held = loaded < 60 ? "" : " Models were loaded for \(Fmt.duration(loaded))."
+        guard let r = report, r.totalTokens > 0 else { return "No tokens in this range." + held }
         let top = r.tokensByModel.sorted { $0.value > $1.value }.prefix(3).map { "\($0.key) \(compact($0.value))" }
-        return "\(compact(r.totalTokens)) tokens in \(r.requests) requests. " + top.joined(separator: ", ")
+        return "\(compact(r.totalTokens)) tokens in \(r.requests) requests. " + top.joined(separator: ", ") + "." + held
     }
 }
 

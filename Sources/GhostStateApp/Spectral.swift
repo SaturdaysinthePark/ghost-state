@@ -102,6 +102,9 @@ struct FilterChips: View {
     let items: [String]
     @Binding var hidden: Set<String>
     var colorFor: (String) -> Color
+    /// What a chip says in place of its item, and a figure after it.
+    var name: (String) -> String = { $0 }
+    var figure: (String) -> String = { _ in "" }
 
     var body: some View {
         FlowRow(spacing: 6) {
@@ -112,7 +115,8 @@ struct FilterChips: View {
                 } label: {
                     HStack(spacing: 6) {
                         HalftoneSwatch(color: colorFor(item)).opacity(on ? 1 : 0.3)
-                        Text(item).lineLimit(1)
+                        Text(name(item)).lineLimit(1)
+                        if !figure(item).isEmpty { Text(figure(item)).fontWeight(.semibold).monospacedDigit() }
                     }
                     .font(.callout)
                     .padding(.horizontal, 10).padding(.vertical, 5)

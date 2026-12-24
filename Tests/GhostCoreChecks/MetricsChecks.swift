@@ -470,6 +470,43 @@ func makeMetricsChecks() -> [Check] { [
         expect(u["b"]?.speed == nil, "a speed on an engine that no longer runs it is not shown")
         expect(u["c"]?.last == nil && u["d"]?.last == nil, "a refused request or a failed start is not a use")
     }),
+    ("activity: a start and what ended it become one run, with its answers", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        func job(_ kind: String, _ label: String, _ time: Double, _ status: JobStatus = .done, result: JSONValue? = nil) -> JobRecord {
+            JobRecord(id: "\(label)@\(Int(time))", kind: kind, label: label, group: nil, status: status, started: at(time - 1), finished: at(time), result: result, error: status == .failed ? "why" : nil)
+        }
+        func start(_ model: String, _ engine: String, _ time: Double, stopped: [String] = [], replaced: String? = nil) -> JobRecord {
+            var r: [String: JSONValue] = ["run": .object(["model_name": .string(model), "engine_id": .string(engine)]), "stopped": .array(stopped.map { .string($0) })]
+            if let replaced { r["replaced"] = .string(replaced) }
+            return job("start", "Start \(model) for an API request", time, result: .object(r))
+        }
+        func request(_ model: String, _ engine: String, _ time: Double, tokens: Int = 10, status: Int = 200) -> RequestRecord {
+            RequestRecord(time: at(time), model: model, engine: engine, tool: "t", api: "openai", promptTokens: 1, completionTokens: tokens, seconds: 5, timeToFirstToken: nil, status: status)
+        }
+        let run = EngineRun(engineID: "llamacpp-2", modelID: "e", modelName: "E", modelPath: "", port: 1, servedModelName: "", options: LaunchOptions(), pid: 1, startedAt: at(700))
+        let runs = ModelRun.all(jobs: [
+            start("A", "splash", 100), job("stop", "Stop Splash", 200),
+            start("B", "llamacpp", 210), job("idle-stop", "Unloaded B after 10 min idle", 300),
+            start("C", "splash", 310), start("D", "mlx", 400, stopped: ["C"]), start("A", "mlx", 450, replaced: "D"),
+            job("crash", "A stopped unexpectedly on MLX", 500, .failed),
+            start("F", "splash", 520), start("A", "splash", 600),      // F vanished: a restart, not a stop
+            job("stop", "Stop Splash", 650, .failed), job("start", "Start G on Splash", 660, .failed),
+            start("E", "llamacpp-2", 700)
+        ].reversed(), requests: [request("A", "splash", 96), request("A", "splash", 150), request("A", "splash", 160, status: 500), request("F", "splash", 540), request("E", "llamacpp", 710)],
+           names: ["splash": "Splash", "llamacpp": "llama.cpp", "mlx": "MLX"], running: [run], now: at(1000))
+        expectEqual(runs.map(\.model), ["A", "B", "C", "D", "A", "F", "A", "E"])
+        expectEqual(runs.map(\.ending), [.stopped, .because("unloaded after 10 min idle"), .because("stopped to make room"), .because("replaced by A"), .crashed, .unknown, .unknown, .running])
+        expectEqual(runs.map { Int($0.end.timeIntervalSince(t0)) }, [200, 300, 399, 449, 500, 545, 600, 1000])
+        expectEqual(runs[0].answers, 2); expectEqual(runs[0].tokens, 20)   // the one that started it, and the one after; not the failure
+        expectEqual(runs[7].answers, 1); expectEqual(runs[0].jobs.count, 2); expect(runs[4].crash != nil, "a crash keeps its reason")
+
+        // Loaded at once: two rows, and the time counts once.
+        func span(_ m: String, _ a: Double, _ b: Double) -> ModelRun { ModelRun(id: m, model: m, engineID: "x", start: at(a), end: at(b)) }
+        let some = [span("a", 0, 100), span("b", 50, 150), span("c", 150, 160), span("d", 200, 300)]
+        expectEqual(ModelRun.loaded(some, from: at(20), to: at(250)), 190)
+        expectEqual(ModelRun.lanes(some, most: 3).map { $0.map(\.id) }, [["a", "c", "d"], ["b"]])
+    }),
     ("memory over time: what is marked on it", {
         let t0 = Date(timeIntervalSince1970: 100_000)
         func job(_ kind: String, _ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {

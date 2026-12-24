@@ -312,6 +312,8 @@ public actor EngineManager {
         public var run: EngineRun
         /// Names of models stopped to free memory.
         public var stopped: [String]
+        /// The model this engine was running until now, when it had to let go of it for this start.
+        public var replaced: String? = nil
         /// The page to open, for web app engines (ComfyUI).
         public var webURL: String?
     }
@@ -334,17 +336,17 @@ public actor EngineManager {
 
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
         // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
-        var stopped: [String] = []
+        var stopped: [String] = [], replaced: String?
         for otherID in taken where otherID == engineID || (stopping?.contains(otherID) ?? (!a.runsAlongside && adapter(otherID)?.runsAlongside != true)) {
             let name = runs[otherID]?.modelName ?? adapter(otherID)?.displayName ?? otherID
             _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
-            if otherID != engineID { stopped.append(name) }
+            if otherID != engineID { stopped.append(name) } else { replaced = name }
         }
 
         let port = options.port ?? a.defaultPort
         if let svc = a as? any ServiceEngineAdapter {
             let run = try await startService(svc, model: model, port: port, options: options)
-            return StartOutcome(run: run, stopped: stopped)
+            return StartOutcome(run: run, stopped: stopped, replaced: replaced)
         }
         if a.id == "apple", Ports.isOpen(port) { await PortOwner.endLeftover(port, program: "ghoststate-apple") }
         if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
@@ -371,7 +373,7 @@ public actor EngineManager {
             .union(spec.arguments.filter { $0.hasPrefix("/") && Files.isFile(atPath: $0) }.map { Files.realPath($0) })
         runs[engineID] = run
         save()
-        return StartOutcome(run: run, stopped: stopped, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
+        return StartOutcome(run: run, stopped: stopped, replaced: replaced, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
     }
 
     /// The engine's browser guard, when this version of it has the flag and the person hasn't set it.
