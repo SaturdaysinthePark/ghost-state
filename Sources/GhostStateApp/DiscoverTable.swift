@@ -22,7 +22,7 @@ struct DiscoverRow: Identifiable {
     var format: HubFormat? { model.hubFormat }
     var formatRank: Int { format.flatMap { HubFormat.allCases.firstIndex(of: $0) } ?? HubFormat.allCases.count }
     var billions: Double { model.facts.billions ?? 0 }
-    /// About what the usual download takes (Q4_K_M, from the parameter count); 0 when the size is not known.
+    /// What the download takes, or about what the usual one does (HubFacts.typicalBytes); 0 when not known.
     var bytes: Int64 { model.facts.typicalBytes ?? 0 }
     var downloads: Int { model.downloads ?? 0 }
     var likes: Int { model.likes ?? 0 }
@@ -58,7 +58,7 @@ struct DiscoverTable: View {
 
     private var rows: [DiscoverRow] {
         models.map { m in
-            let engines = app.adapters.filter { $0.runsHubRepo(m) }.map { a in
+            let engines = app.adapters.filter { app.runs($0, m) }.map { a in
                 DiscoverRow.EngineBadge(id: a.id, name: a.displayName, installed: app.engines.first { $0.id == a.id }?.installed == true)
             }
             let fits = app.likelyFits(m, memoryBytes: memoryBytes)
@@ -123,8 +123,8 @@ struct DiscoverTable: View {
             .width(min: 58, ideal: 74)
         TableColumn("Download", value: \.bytes) { r in
             if r.bytes > 0 {
-                Text("≈ " + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
-                    .help("About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
+                Text((r.model.listedBytes == nil ? "≈ " : "") + ByteFormat.disk(r.bytes)).monospacedDigit().lineLimit(1)
+                    .help(r.model.listedBytes != nil ? "The size of its download" : "About what the usual download takes (Q4_K_M, worked out from the parameter count). Open the model to see each version's exact size.")
             } else {
                 Text("–").foregroundStyle(Spectral.inkTertiary)
             }

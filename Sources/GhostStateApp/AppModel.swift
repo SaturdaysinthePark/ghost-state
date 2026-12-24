@@ -618,6 +618,11 @@ final class AppModel {
                 if knownFits[repo] != fits { knownFits[repo] = fits }
                 let now = choices.contains { $0.fit.verdict == .fits && $0.unsupported == nil }
                 if knownFitsNow[repo] != now { knownFitsNow[repo] = now }
+                if check {
+                    let runnable = choices.filter { $0.unsupported == nil }, only = Set(runnable.map(\.onlyEngine))
+                    let engines: [String]? = runnable.isEmpty ? [] : only.count == 1 ? only.first!.map { [$0] } : nil
+                    if knownEngines[repo] != engines { knownEngines[repo] = engines }
+                }
             }
             return choices
         } catch { if !check { report(error) }; return [] }
@@ -626,6 +631,10 @@ final class AppModel {
     /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
     /// Discover's list guesses from the parameter count in the name; this replaces the guess (DISC-02).
     private(set) var knownFits: [String: Bool] = [:]
+    /// The engines that run a repository's downloads, where opening it showed that the list's guess was wrong:
+    /// none, or the one engine that reads its format.
+    private(set) var knownEngines: [String: [String]] = [:]
+    func runs(_ a: any EngineAdapter, _ m: HubModel) -> Bool { knownEngines[m.id].map { $0.contains(a.id) } ?? a.runsHubRepo(m) }
     /// Whether any of its downloads fits in what is free right now (green), once known.
     private(set) var knownFitsNow: [String: Bool] = [:]
     /// Green (true) or amber (false) for a model the Mac can hold: the same answer its card gives.

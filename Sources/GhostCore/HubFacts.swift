@@ -11,7 +11,8 @@ public struct HubFacts: Codable, Sendable, Hashable {
     public var activeBillions: Double?
     public var capabilities: [Capability]
     public var publisher: String
-    /// Approximate size of the usual Q4_K_M download, in bytes, from the parameter count.
+    /// The download's size where Hugging Face's list says it (HubModel.listedBytes); else about what the usual
+    /// Q4_K_M download takes, from the parameter count.
     public var typicalBytes: Int64?
 
     public init(model: HubModel) {
@@ -20,8 +21,14 @@ public struct HubFacts: Codable, Sendable, Hashable {
         publisher = parts.count > 1 ? String(parts[0]) : ""
         let name = String(parts.last ?? Substring(id))
         let (total, active) = Self.parameters(in: name)
-        billions = total; activeBillions = active
-        typicalBytes = total.map { Int64($0 * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
+        // The file Hugging Face describes may be a small helper beside the model (a picture reader, a steering file):
+        // its count is used only when it agrees with the name, or, where the name gives none, when it is 1B or more.
+        let counted = model.parameterCount.map { Double($0) / 1e9 }.flatMap { n in
+            (total.map { n > $0 * 0.6 && n < $0 * 1.6 } ?? (n >= 1)) ? n : nil
+        }
+        billions = total ?? counted.map { $0 >= 10 ? $0.rounded() : ($0 * 10).rounded() / 10 }.flatMap { $0 > 0 ? $0 : nil }
+        activeBillions = active
+        typicalBytes = model.listedBytes ?? (counted ?? total).map { Int64($0 * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
         let lower = (name + " " + (model.tags ?? []).joined(separator: " ") + " " + (model.pipelineTag ?? "")).lowercased()
         var caps: [Capability] = []
         if ["coder", "code", "devstral", "codestral", "starcoder", "swe"].contains(where: lower.contains) { caps.append(.coding) }

@@ -163,11 +163,13 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var unsupported: String?
     /// An engine that is not installed yet but runs this download (its id), when the file is in its own format.
     public var needsEngine: String?
+    /// The one engine that runs this download, installed or not, when it is in that engine's own format.
+    public var onlyEngine: String?
     /// For an image model in separate files: the others it needs, which download with it.
     public var alsoNeeds: [Extra]?
     public struct Extra: Codable, Sendable, Hashable { public var role: String; public var repo: String; public var path: String; public var bytes: Int64 }
-    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil) {
-        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine
+    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil, onlyEngine: String? = nil) {
+        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine; self.onlyEngine = onlyEngine
     }
 
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
@@ -956,7 +958,11 @@ public actor GhostService {
             }
             for await (name, types) in group { typesByVariant[name] = types }
         }
-        let prismReady = engines.adapters.first { $0.id == "prismml" }?.detect().installed ?? false
+        func here(_ id: String) -> Bool { engines.adapters.first { $0.id == id }?.detect().installed ?? false }
+        // An MLX model of a kind no MLX engine here loads is for its maker's own app.
+        var mlxReason: String?
+        if check, variants.contains(where: { $0.format == "mlx" }), let m = try? await Hub.model(repo: repo, base: hubBase), !m.isAudio,
+           let type = m.modelType, !MLXModelTypes.loads(type) { mlxReason = MLXModelTypes.reason(type) }
         // An image model in separate files: the others it needs, where they aren't here yet.
         let imageRoots = scanRoots()
         let folders = [imageRoots.ghostStateModels ?? GhostPaths.modelsDirectory] + imageRoots.localDirectories + imageRoots.comfyUIModels
@@ -972,15 +978,23 @@ public actor GhostService {
                 || (v.format != nil && v.format != "whisper" && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
             let types = typesByVariant[v.name] ?? []
             let refused = GGUFHeader.stockRefuses(types)
-            // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).
-            let prismOnly = !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 }
-            if prismOnly { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: prismReady ? nil : "prismml") }
+            // In a format one engine reads: PrismML's own, or Loyal 6GB's (install it if it is not here yet).
+            let only = LoyalAdapter.reads(types) ? LoyalAdapter.engineID
+                : !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 } ? "prismml" : nil
+            if let only, engines.adapters.contains(where: { $0.id == only }) {
+                return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: here(only) ? nil : only, onlyEngine: only)
+            }
             if isImage {
                 var c = HubChoice(variant: v, fit: fit, downloaded: have)
                 c.alsoNeeds = missing?.isEmpty == false ? missing : nil
                 return c
             }
-            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: GGUFHeader.customQuantReason(types))
+            var why = v.format == "mlx" ? mlxReason : GGUFHeader.customQuantReason(types)
+            // The small one won't run and the ones that do are far bigger: say why, where they are side by side.
+            if v.format == nil, let reason = why, variants.contains(where: { $0.name != v.name && $0.totalBytes > v.totalBytes && typesByVariant[$0.name] == [] }) {
+                why = reason + " The bigger sizes here are ordinary files: unpacking the model for ordinary engines is what makes them bigger."
+            }
+            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: why)
         }
     }
 

@@ -569,6 +569,23 @@ func makeHubChecks() -> [Check] { [
         expectEqual(FileManager.default.contents(atPath: dir + "/redo/gguf/mmproj-Dup-F16.gguf"), proj)
         expectEqual(try await client.hubVariants(repo: "o/Dup-GGUF").map(\.downloaded), [true, true])
     }),
+    ("hub: a small version nothing here reads says why, and why the ones that run are bigger", {
+        func file(_ type: UInt8, _ bytes: Int) -> Data {
+            let path = tempDir() + "/m.gguf"
+            writeTensorGGUF(path, tensors: [("zz", randomBytes(bytes, seed: 31))])
+            var d = FileManager.default.contents(atPath: path)!
+            d[d.range(of: Data("zz".utf8))!.upperBound + 12] = type   // after the name: dimensions (4), size (8), type
+            return d
+        }
+        let hub = try FakeHub(files: ["o/Odd-30B-GGUF/Odd-30B-TQ1_G.gguf": file(144, 4096), "o/Odd-30B-GGUF/Odd-30B-Q4_K_M.gguf": file(0, 9000)])
+        defer { hub.server.stop() }
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                       roots: ScanRoots(ghostStateModels: tempDir()), healthInterval: 0.1, hubBase: hub.base)
+        let choices = try await service.hubVariants(repo: "o/Odd-30B-GGUF")
+        func why(_ name: String) -> String? { choices.first { $0.variant.name.hasSuffix(name) }?.unsupported }
+        expect(why("TQ1_G")?.contains("tensor type 144") == true && why("TQ1_G")?.contains("what makes them bigger") == true, "\(String(describing: why("TQ1_G")))")
+        expect(choices.count == 2 && why("Q4_K_M") == nil, "\(choices.map(\.variant.name))")
+    }),
     ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {
         let v = Hub.variants(from: gemma4MTPFiles, repo: "unsloth/gemma-4-26B-A4B-it-GGUF")
         expect(!v.contains { $0.name.lowercased().contains("mtp") }, "no MTP choice")

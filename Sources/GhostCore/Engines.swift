@@ -198,7 +198,10 @@ public extension EngineAdapter {
     var runsSeveral: Bool { false }
     var servesAnyModel: Bool { false }
     var hubFormats: Set<HubFormat> { [] }
-    func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat.map { hubFormats.contains($0) && !m.isAudio && !m.isImage } ?? false }
+    func runsHubRepo(_ m: HubModel) -> Bool {
+        guard let f = m.hubFormat, hubFormats.contains(f), !m.isAudio, !m.isImage else { return false }
+        return f == .mlx ? MLXModelTypes.loads(m.modelType) : !LoyalAdapter.isLoyal(m)
+    }
 }
 
 /// Engines that run as a long-lived server and load models on request (Ollama, LM Studio),
@@ -614,6 +617,22 @@ public struct SplashAdapter: EngineAdapter {
         let result = found.isEmpty ? knownArchitectures : found
         architectureCache.update { $0[real] = result }
         return result
+    }
+
+    /// Only the families Splash lists. MLX names them with underscores ("qwen3_5_moe" is GGUF's "qwen35moe").
+    public func runsHubRepo(_ m: HubModel) -> Bool {
+        guard let f = m.hubFormat, hubFormats.contains(f), !m.isAudio, !m.isImage, !LoyalAdapter.isLoyal(m) else { return false }
+        guard let type = m.modelType else { return true }
+        let name = type.replacingOccurrences(of: "_", with: "")
+        return Self.hubArchitectures().contains(name == "qwen4moe" ? "qwen4exp" : name)
+    }
+    private static let hubCache = LockedBox<(at: Date, names: Set<String>)?>(nil)
+    /// Looked up at most once a minute: Discover asks for every row it draws.
+    private static func hubArchitectures() -> Set<String> {
+        if let c = hubCache.get(), Date().timeIntervalSince(c.at) < 60 { return c.names }
+        let names = Set(architectures(splash: SplashAdapter().detect().executablePath).map { $0.replacingOccurrences(of: "_", with: "") })
+        hubCache.set((Date(), names))
+        return names
     }
 
     /// Splash takes DFlash2 drafts as a local folder of BF16 weights.

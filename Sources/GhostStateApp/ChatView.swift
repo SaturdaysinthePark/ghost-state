@@ -45,6 +45,14 @@ struct Conversation: Identifiable, Codable, Hashable {
 /// Chat with any model through the router (so it starts the model if needed), with saved
 /// conversations, code blocks with copy, and retry.
 /// An empty chat: whether its model is ready, and three things to try.
+/// The credit a model's licence asks for while it is in use. Loyal's Puli models ask for one.
+private enum ModelCredit {
+    static func of(_ model: String) -> String? {
+        guard model.lowercased().contains("puli") else { return nil }
+        return "Powered by Loyal Puli\(model.contains("1.5") ? " 1.5" : "") by Loyal"
+    }
+}
+
 private struct ChatStart: View {
     @Environment(AppModel.self) private var app
     let model: String
@@ -189,6 +197,9 @@ struct ChatView: View {
                 TextField("System prompt (optional)", text: $current.system).textFieldStyle(.roundedBorder)
             }
             .padding(12)
+            if let credit = ModelCredit.of(current.model) {
+                Link(credit, destination: URL(string: "https://loyal.ai")!).font(.caption).padding(.bottom, 8)
+            }
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {

@@ -362,7 +362,7 @@ import SwiftUI
                 LibraryCard()
                 AppsMemoryCard()
                 // A model that does not fit right now, to show the quit suggestion.
-                if let m = app.textModels.filter({ app.shortfall(app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768))!) != nil })
+                if let m = app.textModels.filter({ app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768)).flatMap { app.shortfall($0) } != nil })
                     .max(by: { $0.sizeBytes < $1.sizeBytes }), let fit = app.fit(m, context: 32768, options: LaunchOptions(contextTokens: 32768)) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Example: starting \(m.name)").font(.headline)

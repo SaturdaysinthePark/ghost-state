@@ -23,10 +23,44 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var trendingScore: Double?
     /// The library the repository is for ("transformers", "mlx", "ml-flito"…).
     public var libraryName: String?
+    /// The size of its one download, when Hugging Face's list says it; nil when it has several sizes, or none is given.
+    public var listedBytes: Int64?
+    /// Parameters counted from a GGUF file, not read from the name.
+    public var parameterCount: Int64?
+    /// The kind of model inside, as the files name it ("qwen35", "llama", "puli").
+    public var modelType: String?
 
-    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt }
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt, listedBytes, parameterCount, modelType }
 
     private enum OwnKeys: String, CodingKey { case pipelineTag, libraryName }
+
+    /// The parts of Hugging Face's answer those last three come from.
+    private struct Listed: Decodable {
+        struct Weights: Decodable { var total: Int64?; var totalFileSize: Int64?; var architecture: String? }
+        struct Config: Decodable { var model_type: String? }
+        struct Sibling: Decodable { var rfilename: String }
+        var gguf: Weights?, safetensors: Weights?, config: Config?, siblings: [Sibling]?
+        enum CodingKeys: String, CodingKey { case gguf, safetensors, config, siblings }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            gguf = try? c.decodeIfPresent(Weights.self, forKey: .gguf); safetensors = try? c.decodeIfPresent(Weights.self, forKey: .safetensors)
+            config = try? c.decodeIfPresent(Config.self, forKey: .config); siblings = try? c.decodeIfPresent([Sibling].self, forKey: .siblings)
+        }
+    }
+
+    private mutating func read(_ l: Listed) {
+        switch hubFormat {
+        case .gguf:
+            // Of a repository's GGUF files the list describes one, sometimes the draft model beside the real one.
+            guard let g = l.gguf, g.architecture != "dflash" else { return }
+            modelType = g.architecture; parameterCount = g.total
+            let ggufs = (l.siblings ?? []).map(\.rfilename).filter { $0.lowercased().hasSuffix(".gguf") }
+            if ggufs.count == 1 { listedBytes = g.totalFileSize }
+        case .mlx:
+            modelType = l.config?.model_type; listedBytes = l.safetensors?.totalFileSize
+        default: break
+        }
+    }
 
     /// What Ghost State can do with this repository.
     public enum Runnable: Equatable, Sendable {
@@ -178,6 +212,10 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         createdAt = date(.createdAt)
         trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
         libraryName = (try? c.decodeIfPresent(String.self, forKey: .libraryName)) ?? (try? own.decodeIfPresent(String.self, forKey: .libraryName))
+        listedBytes = try? c.decodeIfPresent(Int64.self, forKey: .listedBytes)
+        parameterCount = try? c.decodeIfPresent(Int64.self, forKey: .parameterCount)
+        modelType = try? c.decodeIfPresent(String.self, forKey: .modelType)
+        if listedBytes == nil, parameterCount == nil, modelType == nil, let listed = try? Listed(from: decoder) { read(listed) }
         // "gated" is false, or a string such as "auto" / "manual".
         if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
         else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }
@@ -309,11 +347,14 @@ public enum Hub {
         // `task` picks another kind (text-to-speech, automatic-speech-recognition).
         if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
-        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name", "createdAt"] {
+        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name", "createdAt"] + sizeFields {
             c.queryItems!.append(.init(name: "expand[]", value: field))
         }
         return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))
     }
+
+    /// What the sizes and the kind of model are read from (HubModel.Listed).
+    static let sizeFields = ["gguf", "safetensors", "config", "siblings"]
 
     /// One repository's facts, whatever its format (for a pasted link).
     public static func model(repo: String, base: URL = defaultBase) async throws -> HubModel {

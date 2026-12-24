@@ -4,6 +4,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3)
 
+- **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`).
+- **Discover** shows a download's real size where Hugging Face gives it, lists only engines that can load the model,
+  and says why a small version won't run when the bigger ones do.
 - **New app icon**: a ghost with a solid head that breaks into dots at the hem, in violet and dark.
 - **Transcribe** no longer pushes the window's contents, the sidebar included, out of place before a speech model is downloaded.
 - **Updates**: a later beta counts as newer than an earlier one.

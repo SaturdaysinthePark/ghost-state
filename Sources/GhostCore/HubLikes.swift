@@ -110,7 +110,7 @@ public actor HubLikesReader {
 }
 
 extension Hub {
-    static let factFields = ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "library_name", "createdAt"]
+    static let factFields = ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "library_name", "createdAt"] + Hub.sizeFields
 
     /// One repository's facts without its list of files.
     static func facts(repo: String, base: URL = defaultBase) async throws -> HubModel {

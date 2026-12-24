@@ -264,6 +264,10 @@ public enum GGUFHeader {
     /// The fork types PrismML's build reads (see PrismMLAdapter), by name.
     public static let prismMLTypes: [Int: String] = [142: "PQ2_0", 143: "PTQ1_0"]
 
+    /// Not a tensor type: a mark kept with them for a file whose weights are rotated the way Loyal 6GB's are
+    /// ("explicit-post" signs), which only the Loyal build of llama.cpp reads (LoyalAdapter).
+    public static let loyalRotation = 10_001
+
     /// Of a file's fork types, the ones stock llama.cpp and Splash refuse. PTQ1_0 (143) is left out:
     /// current llama.cpp builds know it, so it is tried rather than turned away.
     public static func stockRefuses(_ types: [Int]) -> [Int] { types.filter { $0 == 142 || $0 >= 144 } }
@@ -277,10 +281,11 @@ public enum GGUFHeader {
         guard let magic = r.bytes(4), magic == Array("GGUF".utf8),
               let version = r.u32(), (2...3).contains(version),
               let tensorCount = r.u64(), let kvCount = r.u64(), kvCount < 100_000, tensorCount < 1_000_000 else { return nil }
-        for _ in 0..<kvCount {
-            guard r.string() != nil, let type = r.u32(), r.value(type: type) != nil else { return nil }
-        }
         var found = Set<Int>()
+        for _ in 0..<kvCount {
+            guard let key = r.string(), let type = r.u32(), let value = r.value(type: type) else { return nil }
+            if key == "prism.hadamard.sign_mode", value.stringValue == "explicit-post" { found.insert(loyalRotation) }
+        }
         for _ in 0..<tensorCount {
             guard r.string() != nil, let dims = r.u32(), dims <= 8 else { return nil }
             for _ in 0..<dims { guard r.u64() != nil else { return nil } }
@@ -299,8 +304,12 @@ public enum GGUFHeader {
             let names = refused.compactMap { prismMLTypes[$0] }.joined(separator: ", ")
             return "This file is in PrismML's \(names) format. llama.cpp and Splash can't read it; the PrismML engine can."
         }
-        let list = refused.map(String.init).joined(separator: ", ")
-        return "Custom quantization (tensor type \(list)): no engine here can read it. It needs the patched build it was made with, or a copy re-quantized to a standard type such as Q4_K_M."
+        if LoyalAdapter.reads(types) {
+            return "This file is stored the way Loyal 6GB is, which llama.cpp and Splash can't read. It needs the Loyal llama.cpp engine"
+                + (LoyalAdapter().offered ? "." : ", which Ghost State can't install for you yet.")
+        }
+        let list = refused.filter { $0 != loyalRotation }.map(String.init).joined(separator: ", ")
+        return "This file is in its maker's own format (tensor type \(list)), which no engine here can read. It needs the patched build it was made with, or a copy in a standard format such as Q4_K_M."
     }
 
     struct Reader {

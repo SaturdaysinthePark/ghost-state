@@ -92,7 +92,7 @@ struct DiscoverView: View {
         if !publisher.isEmpty, f.publisher != publisher { return false }
         if !engine.isEmpty {
             let runs = app.adapters.contains { a in
-                a.runsHubRepo(m) && (engine == "installed" ? app.engines.first { $0.id == a.id }?.installed == true : a.id == engine)
+                app.runs(a, m) && (engine == "installed" ? app.engines.first { $0.id == a.id }?.installed == true : a.id == engine)
             }
             if !runs { return false }
         }
@@ -995,7 +995,7 @@ struct ModelCard: View {
             }
             if let engine = ch.needsEngine, !ch.downloaded {
                 HStack(spacing: 8) {
-                    Label("In PrismML's own format. It runs on the \(app.engineName(engine)) engine, which isn't installed yet.", systemImage: "info.circle.fill")
+                    Label("This file runs only on the \(app.engineName(engine)) engine, which isn't installed yet.", systemImage: "info.circle.fill")
                         .font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if app.runningJobs.contains(where: { $0.kind == "install" && $0.label.hasSuffix(app.engineName(engine)) }) {

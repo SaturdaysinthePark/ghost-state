@@ -33,7 +33,7 @@ public struct MLXVLMAdapter: EngineAdapter {
         }
     }
 
-    public func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat == .mlx && !m.isAudio && !m.isImage && HubFacts(model: m).capabilities.contains(.vision) }
+    public func runsHubRepo(_ m: HubModel) -> Bool { m.hubFormat == .mlx && !m.isAudio && !m.isImage && HubFacts(model: m).capabilities.contains(.vision) && MLXModelTypes.loads(m.modelType) }
 
     public func servedModelName(for model: ModelRecord) -> String { model.path }
 
