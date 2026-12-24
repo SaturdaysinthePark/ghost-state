@@ -222,13 +222,15 @@ public struct GhostClient: Sendable {
         try await call("/requests?after=\(after.timeIntervalSince1970)", as: RequestsBody.self).requests
     }
     /// Tokens generated, bucketed, filtered to some models and tools (nil: all).
-    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil) async throws -> UsageReport {
+    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil, since: Date? = nil, until: Date? = nil) async throws -> UsageReport {
         func list(_ s: Set<String>) -> String {
             s.sorted().map { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0 }.joined(separator: ",")
         }
         var path = "/usage?hours=\(hours)&buckets=\(buckets)"
         if let models { path += "&models=" + list(models) }
         if let tools { path += "&tools=" + list(tools) }
+        if let since { path += "&since=\(since.timeIntervalSince1970)" }
+        if let until { path += "&until=\(until.timeIntervalSince1970)" }
         return try await call(path, as: UsageReport.self)
     }
     public func update(_ settings: GhostSettings) async throws -> GhostSettings {

@@ -288,15 +288,16 @@ final class AppModel {
                              available: (fitMemory ?? s.system).room(beside: running), running: running, keepSeveral: keepSeveral)
             .filter { $0.modelID != model.id }
     }
-    /// What starting a model does to the ones running, in a few words; nil when none is.
-    func startEffect(_ model: ModelRecord) -> (text: String, stops: Bool)? {
+    /// What starting a model does to the ones running; nil when none is. `short` is for small cards, where a
+    /// model's name would be cut to nothing; `text` names them.
+    func startEffect(_ model: ModelRecord) -> (short: String, text: String, stops: Bool)? {
         let others = runningEngines.filter { $0.run?.modelID != model.id && !runsAlongside($0.id) }
         guard !others.isEmpty, let engine = preferredEngine(model) else { return nil }
         let ctx = router.routerModelContext?[model.id] ?? router.routerContextTokens ?? 32768
         guard let fit = fit(model, context: ctx, options: LaunchOptions(contextTokens: ctx)) else { return nil }
         let stops = modelsToStop(for: model, on: engine, needs: fit.totalBytes)
-        if stops.isEmpty { return (others.count == 1 ? "Fits beside \(ModelNames.title(name: others[0].run?.modelName ?? ""))" : "Fits beside the \(others.count) running", false) }
-        return ("Would stop " + ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), true)
+        if stops.isEmpty { return ("Fits", others.count == 1 ? "\(ModelNames.title(name: others[0].run?.modelName ?? "")) keeps running" : "The \(others.count) running models keep running", false) }
+        return (stops.count == 1 ? "Stops 1 model" : "Stops \(stops.count) models", "Stops " + ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), true)
     }
     var runningJobs: [JobRecord] { state?.jobs.filter { $0.status == .running } ?? [] }
     var isBusy: Bool { !runningJobs.isEmpty }
@@ -493,9 +494,9 @@ final class AppModel {
         }
     }
 
-    func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
+    func usage(since: Date, until: Date, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
         guard let client else { return nil }
-        return try? await client.usage(hours: hours, buckets: buckets, models: models, tools: tools)
+        return try? await client.usage(hours: 24, buckets: buckets, models: models, tools: tools, since: since, until: until)
     }
 
     /// How fast each model has been and when it was last used, by model id.

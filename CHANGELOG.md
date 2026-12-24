@@ -6,6 +6,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 - **OpenCode**'s model list gets a new model as soon as its download finishes; it waited for a rescan.
 - A tool's request starts a model without its picture part when the engine can't read that part yet, rather than failing.
+- **Activity** shows the last 15 minutes, 1 hour or 6 hours too, or any start and end you pick; drag across the chart to zoom in.
+- The title bar always has **Start a Model**. What is running is in the sidebar's card only.
+- **Overview**: the model cards say "Fits" or "Stops 1 model", where a long name was cut off.
 - **Activity**: models used around the same time no longer share a colour.
 - **Models** names who published each model Ghost State downloaded, where it said "Folder", and the selected row is readable throughout.
 - **Discover**: a model opens on one list of its versions, the best for this Mac first and already chosen, each with its

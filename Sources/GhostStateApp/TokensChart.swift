@@ -12,7 +12,12 @@ struct TokensChart: View {
     /// Models by tokens written, the most first.
     let busiest: [String]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var range: Range = .day
+    /// The window chosen last is the one it opens on.
+    @AppStorage("activityWindow") private var range: Range = .day
+    /// The start and end picked by hand, for Custom.
+    @State private var custom = TimeWindow.between(Date().addingTimeInterval(-3600), nil)
+    /// The stretch being dragged across the chart.
+    @State private var drag: ClosedRange<CGFloat>?
     @State private var tool: String = ""          // "" = all tools
     @State private var hiddenModels: Set<String> = []
     @State private var report: UsageReport?
@@ -20,17 +25,20 @@ struct TokensChart: View {
     @State private var grow: CGFloat = 0
 
     enum Range: String, CaseIterable, Identifiable {
-        case day = "24 hours", week = "7 days", month = "30 days"
+        case quarter = "15 min", hour = "1 hour", sixHours = "6 hours", day = "24 hours", week = "7 days", month = "30 days", custom = "Custom"
         var id: String { rawValue }
-        var hours: Double { switch self { case .day: 24; case .week: 168; case .month: 720 } }
-        var buckets: Int { switch self { case .day: 48; case .week: 56; case .month: 60 } }
+        var hours: Double? { switch self { case .quarter: 0.25; case .hour: 1; case .sixHours: 6; case .day: 24; case .week: 168; case .month: 720; case .custom: nil } }
+        /// Columns of 15 s, 1 min, 5 min, 30 min, 3 h and 12 h; a sixtieth of a window picked by hand.
+        var buckets: Int { switch self { case .sixHours: 72; case .day: 48; case .week: 56; default: 60 } }
     }
 
     /// Every model in range, in a stable order, so colours do not jump when filtering.
     private var allModels: [String] { report?.models ?? [] }
     private func color(_ model: String) -> Color { Spectral.series(colors[model] ?? 0) }
-    private var since: Date { report?.buckets.first?.start ?? Date().addingTimeInterval(-range.hours * 3600) }
-    private var until: Date { since.addingTimeInterval(range.hours * 3600) }
+    private var window: TimeWindow { range.hours.map(TimeWindow.last) ?? custom }
+    private var since: Date { report?.buckets.first?.start ?? window.bounds(now: Date()).since }
+    private var until: Date { report.map { since.addingTimeInterval($0.bucketSeconds * Double($0.buckets.count)) } ?? window.bounds(now: Date()).until }
+    private var span: Double { until.timeIntervalSince(since) }
     /// The runs that reach into the range, of the models shown.
     private var shownRuns: [ModelRun] { runs.filter { $0.end > since && $0.start < until && !hiddenModels.contains($0.model) } }
     /// Every model that answered or was loaded in the range, busiest first.
@@ -49,8 +57,9 @@ struct TokensChart: View {
             HStack(alignment: .center) {
                 CardTitle(title: "Tokens generated", systemImage: "chart.bar.xaxis")
                 Spacer()
-                SegmentChips(options: Range.allCases.map { ($0, $0.rawValue) }, selection: $range)
+                SegmentChips(options: Range.allCases.map { ($0, $0.rawValue) }, selection: Binding { range } set: { choose($0) })
             }
+            if range == .custom { customRow }
             if let tools = report?.tools, tools.count > 1 {
                 ChoiceChips(options: [("", "All tools")] + tools.map { ($0, $0) }, selection: $tool)
             }
@@ -66,12 +75,44 @@ struct TokensChart: View {
             }
         }
         .spectralCard(padding: 20)
-        .task(id: "\(range.rawValue)|\(tool)|\(hiddenModels.sorted())|\(app.requests.count)") { await load() }
+        .task(id: LoadKey(window: window, tool: tool, hidden: hiddenModels, requests: app.requests.count)) {
+            await load()
+            // A window that ends now moves along a column at a time.
+            while window.live, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(max(15, report?.bucketSeconds ?? 60)))
+                if !Task.isCancelled { await load() }
+            }
+        }
+    }
+
+    private struct LoadKey: Hashable { var window: TimeWindow, tool: String, hidden: Set<String>, requests: Int }
+
+    /// Custom starts from what is on screen, so there is something to adjust.
+    private func choose(_ r: Range) {
+        if r == .custom, range != .custom { custom = .between(since, window.live ? nil : until) }
+        range = r
+    }
+
+    private var customRow: some View {
+        let now = Date(), oldest = now.addingTimeInterval(-30 * 86_400), b = custom.bounds(now: now)
+        return HStack(spacing: 8) {
+            Text("From").foregroundStyle(Spectral.inkSecondary)
+            DatePicker("From", selection: Binding { b.since } set: { custom = .between($0, custom.to) }, in: min(oldest, b.since)...now).labelsHidden().fixedSize()
+            Text("to").foregroundStyle(Spectral.inkSecondary)
+            DatePicker("To", selection: Binding { b.until } set: { custom = .between(b.since, $0) }, in: min(oldest, b.until)...max(now, b.until)).labelsHidden().fixedSize()
+            Button("Up to now") { custom = .between(b.since, nil) }.controlSize(.small).disabled(custom.live)
+                .help(custom.live ? "It ends now, and moves along with the clock" : "End now, and move along with the clock")
+            Spacer(minLength: 8)
+            Text("or drag across the chart").font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+        }
+        .font(.callout)
     }
 
     private func load() async {
         let shown = allModels.isEmpty || hiddenModels.isEmpty ? nil : Set(allModels).subtracting(hiddenModels)
-        let r = await app.usage(hours: range.hours, buckets: range.buckets, models: shown, tools: tool.isEmpty ? nil : [tool])
+        let b = window.bounds(now: Date())
+        let r = await app.usage(since: b.since, until: b.until, buckets: range.buckets, models: shown, tools: tool.isEmpty ? nil : [tool])
+        guard !Task.isCancelled else { return }   // another window was chosen meanwhile
         let firstLoad = report == nil
         report = r
         if firstLoad || grow == 0 {
@@ -123,9 +164,9 @@ struct TokensChart: View {
                 GrowingCanvas(grow: grow) { ctx, size, g in draw(ctx, size: size, buckets: buckets, lanes: lanes, peak: peak, gap: gap, grow: g) }
                 if buckets.allSatisfy({ $0.tokens.isEmpty }), lanes.isEmpty {
                     VStack(spacing: 6) {
-                        Text("No tokens yet in this range").font(.callout.weight(.medium))
-                        Text("Point a tool at http://127.0.0.1:\(String(app.routerPort))/v1 (see Connect) and each answer is counted here.")
-                            .font(.caption).foregroundStyle(Spectral.inkSecondary).multilineTextAlignment(.center)
+                        Text(app.requests.isEmpty ? "No tokens yet" : "No tokens in this stretch of time").font(.callout.weight(.medium))
+                        if app.requests.isEmpty { Text("Point a tool at http://127.0.0.1:\(String(app.routerPort))/v1 (see Connect) and each answer is counted here.")
+                            .font(.caption).foregroundStyle(Spectral.inkSecondary).multilineTextAlignment(.center) }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -135,7 +176,21 @@ struct TokensChart: View {
                     if !buckets[h].tokens.isEmpty || !loaded.isEmpty { tooltip(buckets[h], loaded: loaded, at: h, count: buckets.count, width: geo.size.width) }
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if let d = drag {
+                    Rectangle().fill(Spectral.cobalt.opacity(0.12)).overlay { Rectangle().strokeBorder(Spectral.cobalt.opacity(0.8)) }
+                        .frame(width: max(1, d.upperBound - d.lowerBound), height: geo.size.height - Self.axis).offset(x: d.lowerBound).allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 6).onChanged { g in
+                let a = min(max(g.startLocation.x, Self.left), geo.size.width), z = min(max(g.location.x, Self.left), geo.size.width)
+                drag = min(a, z)...max(a, z); hover = nil
+            }.onEnded { _ in
+                if let d = drag { zoom(d, plot: plot) }
+                drag = nil
+            })
+            .help("Drag across it to zoom in")
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let p): hover = buckets.isEmpty ? nil : min(buckets.count - 1, max(0, Int((p.x - Self.left) / plot * CGFloat(buckets.count))))
@@ -146,6 +201,15 @@ struct TokensChart: View {
             .accessibilityLabel("Tokens generated and models loaded, \(range.rawValue)")
             .accessibilityValue(accessibilitySummary(buckets))
         }
+    }
+
+    /// Shows the stretch dragged over, as a start and end of its own.
+    private func zoom(_ d: ClosedRange<CGFloat>, plot: CGFloat) {
+        let from = since, seconds = span
+        func at(_ x: CGFloat) -> Date { from.addingTimeInterval(Double((x - Self.left) / plot) * seconds) }
+        guard d.upperBound - d.lowerBound >= 6 else { return }
+        custom = .between(at(d.lowerBound), at(d.upperBound))
+        range = .custom
     }
 
     /// Halftone columns: a grid of dots in each model's colour, stacked; a coloured top edge per model;
@@ -194,25 +258,22 @@ struct TokensChart: View {
         glow.addFilter(.shadow(color: Spectral.ink.opacity(0.55), radius: 6))
         glow.stroke(outline, with: .color(Spectral.ink.opacity(0.9)), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
 
-        for t in ticks {
+        let ticks = TimeWindow.ticks(since: since, until: until)
+        for t in ticks.at {
             let x = left + CGFloat(t.timeIntervalSince(since) / until.timeIntervalSince(since)) * width
             guard x > left + 12, x < size.width - 50 else { continue }
-            ctx.draw(Text(t.formatted(range == .day ? .dateTime.hour() : range == .week ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day()))
+            ctx.draw(Text(t.formatted(tickFormat(ticks.step)))
                         .font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: x, y: size.height - 6))
         }
-        ctx.draw(Text("Now").font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: size.width, y: size.height - 6), anchor: .trailing)
+        if window.live { ctx.draw(Text("Now").font(.caption2).foregroundStyle(Spectral.inkTertiary), at: CGPoint(x: size.width, y: size.height - 6), anchor: .trailing) }
     }
 
-    /// Where the time axis is marked: every four hours, every midnight, or every fifth one.
-    private var ticks: [Date] {
-        let cal = Calendar.current, day = cal.startOfDay(for: since)
-        switch range {
-        case .day: return (0...12).compactMap { cal.date(byAdding: .hour, value: $0 * 4, to: day) }
-        case .week: return (1...7).compactMap { cal.date(byAdding: .day, value: $0, to: day) }
-        case .month: return stride(from: 1, through: 30, by: 5).compactMap { cal.date(byAdding: .day, value: $0, to: day) }
-        }
+    private func tickFormat(_ step: Double) -> Date.FormatStyle {
+        if step < 60 { return .dateTime.hour().minute().second() }
+        if step < 3600 { return .dateTime.hour().minute() }
+        if step < 86_400 { return span > 90_000 ? .dateTime.weekday(.abbreviated).hour() : .dateTime.hour() }
+        return step == 86_400 ? .dateTime.weekday(.abbreviated) : .dateTime.month(.abbreviated).day()
     }
-
     /// The strip under the chart: when each model was in memory, in its colour. Two loaded at once take a row each.
     private func drawLoaded(_ ctx: GraphicsContext, _ lanes: [[ModelRun]], x left: CGFloat, top: CGFloat, width: CGFloat) {
         guard !lanes.isEmpty else { return }
@@ -237,7 +298,7 @@ struct TokensChart: View {
         let idle = loaded.subtracting(b.tokens.keys)
         let rows = b.tokens.sorted { $0.value > $1.value } + idle.sorted().map { ($0, -1) }
         return VStack(alignment: .leading, spacing: 5) {
-            Text(b.start.formatted(range == .day ? .dateTime.hour().minute() : .dateTime.weekday().month().day().hour()))
+            Text(b.start.formatted((report?.bucketSeconds ?? 60) < 60 ? .dateTime.hour().minute().second() : span <= 90_000 ? .dateTime.hour().minute() : .dateTime.weekday().month().day().hour()))
                 .font(.caption).foregroundStyle(Spectral.inkSecondary)
             ForEach(rows, id: \.key) { m, v in
                 HStack(spacing: 6) {

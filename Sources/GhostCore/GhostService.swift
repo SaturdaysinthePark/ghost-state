@@ -398,9 +398,9 @@ public actor GhostService {
         (try? await history?.requests(since: Date().addingTimeInterval(-hours * 3600))) ?? []
     }
 
-    public func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport {
-        let until = Date(), since = until.addingTimeInterval(-hours * 3600)
-        return UsageReport.make(await requests(hours: hours), since: since, until: until, count: buckets, models: models, tools: tools)
+    public func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?, since from: Date? = nil, until to: Date? = nil) async -> UsageReport {
+        let until = to ?? Date(), since = min(from ?? until.addingTimeInterval(-hours * 3600), until.addingTimeInterval(-1))
+        return UsageReport.make(await requests(hours: max(0.05, Date().timeIntervalSince(since) / 3600)), since: since, until: until, count: buckets, models: models, tools: tools)
     }
 
     /// Starts the helper's background work: sampling activity and memory every `interval`
@@ -848,7 +848,10 @@ public actor GhostService {
             func set(_ k: String) -> Set<String>? {
                 req.query[k].map { Set($0.split(separator: ",").map { String($0).removingPercentEncoding ?? String($0) }) }
             }
-            return .json(await usage(hours: hours, buckets: buckets, models: set("models"), tools: set("tools")))
+            // Seconds since 1970; "hours" back from now without them.
+            func moment(_ k: String) -> Date? { req.query[k].flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 && $0 < 1e11 ? Date(timeIntervalSince1970: $0) : nil } }
+            return .json(await usage(hours: hours, buckets: buckets, models: set("models"), tools: set("tools"),
+                                     since: moment("since"), until: moment("until")))
         case ("GET", ["settings"]):
             return .json(settings())
         case ("PUT", ["settings"]):

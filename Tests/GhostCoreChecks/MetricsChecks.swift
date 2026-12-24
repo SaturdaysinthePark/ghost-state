@@ -426,6 +426,29 @@ func makeMetricsChecks() -> [Check] { [
         try await store.record(HistorySample(time: now, availableBytes: GiB, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, macOSBytes: 6 * GiB))
         expectEqual(try await store.samples(since: now.addingTimeInterval(-10), until: now.addingTimeInterval(1), points: 5).first?.macOSBytes, 6 * GiB)
     }),
+    ("activity: any stretch of time, with round times on its axis", {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = Date(timeIntervalSince1970: 1_798_140_000)
+        for (hours, step) in [(0.25, 300.0), (1, 600), (6, 3600), (24, 14_400), (168, 86_400), (720, 432_000)] {
+            let b = TimeWindow.last(hours).bounds(now: now), t = TimeWindow.ticks(since: b.since, until: b.until, calendar: cal)
+            expectEqual(t.step, step); expect((3...8).contains(t.at.count) && t.at.allSatisfy { $0 >= b.since && $0 <= b.until }, "\(hours) h: \(t.at.count) marks")
+            expect(t.at.allSatisfy { step >= 86_400 ? cal.startOfDay(for: $0) == $0 : $0.timeIntervalSince(cal.startOfDay(for: $0)).truncatingRemainder(dividingBy: step) == 0 }, "\(hours) h: round times")
+        }
+        // Midnights stay midnights across a clock change (1 November 2026).
+        let nov = cal.date(from: DateComponents(year: 2026, month: 10, day: 29, hour: 9))!
+        expect(TimeWindow.ticks(since: nov, until: nov.addingTimeInterval(6 * 86_400), calendar: cal).at.allSatisfy { cal.startOfDay(for: $0) == $0 }, "clock change")
+        // Dragged from right to left, and too short to show.
+        let w = TimeWindow.between(now, now.addingTimeInterval(-600)).bounds(now: now)
+        expectEqual(w.until.timeIntervalSince(w.since), 600)
+        expectEqual(TimeWindow.between(now, now).bounds(now: now).until.timeIntervalSince(now), 60)
+        expect(TimeWindow.between(now, nil).live && !TimeWindow.between(now, now).live, "up to now")
+
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let to = Date().addingTimeInterval(-600), r = try await h.client.usage(hours: 24, buckets: 60, since: to.addingTimeInterval(-300), until: to)
+        expectEqual(r.buckets.count, 60); expect(abs(r.bucketSeconds - 5) < 0.01, "\(r.bucketSeconds)")
+        expect(abs((r.buckets.first?.start ?? .distantPast).timeIntervalSince(to) + 300) < 1, "starts where asked")
+    }),
     ("activity: models used around the same time never share a colour", {
         let names = (0..<14).map { "m\($0)" }
         // Each used for three days running, a day after the one before: up to nine meet.

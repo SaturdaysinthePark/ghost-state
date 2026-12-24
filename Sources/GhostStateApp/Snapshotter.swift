@@ -209,6 +209,7 @@ import SwiftUI
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
             var failures = await sidebarClicks(app)
             failures += await versionClicks()
+            failures += await chartClicks()
             if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
                 failures.forEach { print("  ✗ " + $0) }
                 exit(failures.isEmpty ? 0 : 1)
@@ -326,6 +327,36 @@ import SwiftUI
             if Array(hit.prefix(4)) != [2, 0, 1, 3] { failures.append("versions (\(count)): clicks from the top chose \(hit)") }
             print("versions (\(count)): clicks from the top chose \(hit)")
         }
+        return failures
+    }
+
+    /// Clicks along the Activity chart's windows: each must choose its own. (SwiftUI takes no made-up drags, so zooming is tried by hand.)
+    private static func chartClicks() async -> [String] {
+        let key = "activityWindow", d = UserDefaults.standard, before = d.string(forKey: key)
+        defer { before.map { d.set($0, forKey: key) } ?? d.removeObject(forKey: key) }
+        let size = NSSize(width: 800, height: 420)
+        let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: VStack(spacing: 0) { TokensChart(runs: [], colors: [:], busiest: []); Spacer(minLength: 0) }
+            .frame(width: size.width, height: size.height).environment(AppModel()))
+        w.orderFrontRegardless()
+        defer { w.close() }
+        try? await Task.sleep(for: .milliseconds(400))
+        func send(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+            guard let v = w.contentView else { return }
+            let at = v.convert(NSPoint(x: x, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+            if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+        }
+        var hit: [String] = []
+        for x in stride(from: 340.0, to: 790, by: 14) {
+            send(.leftMouseDown, x, 30); send(.leftMouseUp, x, 30)
+            try? await Task.sleep(for: .milliseconds(30))
+            if let now = d.string(forKey: key), hit.last != now { hit.append(now) }
+        }
+        print("activity windows: clicks chose \(hit)")
+        var failures: [String] = []
+        if Array(hit.suffix(7)) != ["15 min", "1 hour", "6 hours", "24 hours", "7 days", "30 days", "Custom"] { failures.append("activity windows: clicks chose \(hit)") }
         return failures
     }
 

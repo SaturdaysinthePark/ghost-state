@@ -305,7 +305,7 @@ private struct StartTile: View {
     }
 
     private var fit: (text: String, tint: Color, info: String) {
-        if let e = app.startEffect(model) { return (e.text, e.stops ? Spectral.amber : Spectral.ok, e.text) }
+        if let e = app.startEffect(model) { return (e.short, e.stops ? Spectral.amber : Spectral.ok, e.stops ? "\(e.text) to make room" : "Fits in memory now. \(e.text).") }
         return switch app.fitVerdict(model) {
         case .fits?: ("Fits", Spectral.ok, "Fits in memory now")
         case .tight?: ("Tight", Spectral.amber, "Fits if you close apps")
