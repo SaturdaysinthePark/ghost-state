@@ -99,8 +99,8 @@ public struct BenchmarkResult: Codable, Sendable, Hashable {
     }
 }
 
-/// Starts, stops and switches engines. One engine runs at a time by default, so starting a model
-/// first stops whatever Ghost State is already running (memory is the scarce resource on a Mac).
+/// Starts, stops and switches engines. Which running models make room for a new one is decided by
+/// the caller (RunPlan); an engine that runs one model per process is started again for a second one.
 public actor EngineManager {
     public let adapters: [any EngineAdapter]
     private let supervisor: Supervisor
@@ -151,7 +151,7 @@ public actor EngineManager {
     }
 
     public static func standardAdapters() -> [any EngineAdapter] {
-        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), MLXAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), MuseInferenceAdapter()]
+        [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter()] + (LoyalAdapter().offered ? [LoyalAdapter()] : []) + (PuliAdapter().offered ? [PuliAdapter()] : []) + [MLXAdapter(), OMLXAdapter(), RapidMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), WhisperCppAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
     }
 
@@ -164,6 +164,7 @@ public actor EngineManager {
            let saved = try? GhostJSON.decoder().decode([String: EngineRun].self, from: data) {
             // Process engines must still be running; server engines are checked against the server in `states`.
             runs = saved.filter { $0.value.ready != false && (adopted.contains(Self.key($0.key)) || adapter($0.key) is any ServiceEngineAdapter) }
+            for (id, run) in runs { EngineKeys.set(adapter(id)?.requestKey, port: run.port) }
             // Still loading when the last helper went away: wait for it here, as the start would have.
             for (id, run) in saved where run.ready == false && adopted.contains(Self.key(id)) && adapter(id) != nil {
                 pending[id] = run
@@ -179,7 +180,13 @@ public actor EngineManager {
         save()
     }
 
-    public func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
+    /// An engine by id, or another copy of one ("llamacpp-2").
+    public func adapter(_ id: String) -> (any EngineAdapter)? {
+        if let a = adapters.first(where: { $0.id == id }) { return a }
+        let base = EngineCopy.base(id)
+        guard base != id, let engine = adapters.first(where: { $0.id == base }), engine.runsSeveral, let n = Int(id.dropFirst(base.count + 1)) else { return nil }
+        return EngineCopy(engine, number: n)
+    }
 
     /// Engines that stopped on their own since the helper last asked (see `takeCrashes`).
     private var crashes: [EngineCrash] = []
@@ -190,7 +197,7 @@ public actor EngineManager {
     /// Waits for a launched engine to answer: ends it on cancellation, when it exits, or at `deadline`.
     private func waitUntilReady(_ a: any EngineAdapter, port: Int, deadline: Date) async throws {
         let key = Self.key(a.id)
-        let health = URL(string: "http://127.0.0.1:\(port)\(a.healthPath)")!
+        EngineKeys.set(a.requestKey, port: port)
         while true {
             // Stopped or cancelled while loading (a big model started by mistake): end the engine now.
             if Task.isCancelled {
@@ -202,7 +209,11 @@ public actor EngineManager {
                 _ = await supervisor.stop(key: key, grace: 1)
                 throw EngineError.exitedDuringStartup(engine: a.displayName, code: code, log: log)
             }
-            if await HTTPClient.isHealthy(health, timeout: 2) { return }
+            do { if try await a.isReady(port: port) { return } } catch {
+                let log = await supervisor.logTail(key, lines: 25)
+                _ = await supervisor.stop(key: key, grace: 5)
+                throw EngineError.loadFailed(engine: a.displayName, why: error.localizedDescription, log: log)
+            }
             if Date() > deadline {
                 let log = await supervisor.logTail(key, lines: 25)
                 _ = await supervisor.stop(key: key, grace: 5)
@@ -238,7 +249,10 @@ public actor EngineManager {
 
     public func states() async -> [EngineState] {
         var out: [EngineState] = []
-        for a in adapters {
+        // Other copies of an engine are listed after it, while they run.
+        let copies = Set(runs.keys).union(pending.keys).union(transitions.keys)
+        let listed = adapters.flatMap { a in [a] + (a.runsSeveral ? (2...EngineCopy.most).map { EngineCopy.id(a.id, $0) }.filter(copies.contains).compactMap(adapter) : []) }
+        for a in listed {
             let install = a.detect()
             let key = Self.key(a.id)
             var run = runs[a.id]
@@ -266,7 +280,8 @@ public actor EngineManager {
                     runs[a.id] = nil; run = nil; save()
                 }
             }
-            if status == .stopped, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
+            // Apple's small server is only ever Ghost State's own: one left behind is replaced at the next start.
+            if status == .stopped, a.id != "apple", Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
             if let t = transitions[a.id] { status = t }
             let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
             // The model's files as they sit in memory: a folder model's files, else the files on the
@@ -295,13 +310,21 @@ public actor EngineManager {
 
     public struct StartOutcome: Codable, Sendable, Hashable {
         public var run: EngineRun
-        /// Names of engines stopped to free memory.
+        /// Names of models stopped to free memory.
         public var stopped: [String]
+        /// The model this engine was running until now, when it had to let go of it for this start.
+        public var replaced: String? = nil
         /// The page to open, for web app engines (ComfyUI).
         public var webURL: String?
     }
 
-    public func start(engineID: String, model: ModelRecord, options: LaunchOptions = LaunchOptions()) async throws -> StartOutcome {
+    /// Starts a model. `stopping`: the engines to stop first (see RunPlan); nil stops every other one.
+    public func start(engineID wanted: String, model: ModelRecord, options: LaunchOptions = LaunchOptions(), stopping: [String]? = nil) async throws -> StartOutcome {
+        guard let base = adapter(wanted) else { throw EngineError.unknownEngine(wanted) }
+        // The copy of the engine to use: the one this model already has, else the first that is free or being freed.
+        let taken = Set(runs.keys).union(pending.keys)
+        let copies = base.runsSeveral && stopping != nil ? (1...EngineCopy.most).map { EngineCopy.id(wanted, $0) } : [wanted]
+        let engineID = copies.first { runs[$0]?.modelID == model.id } ?? copies.first { !taken.contains($0) || stopping?.contains($0) == true } ?? wanted
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
         guard a.detect().installed else { throw EngineError.notInstalled(a.displayName) }
         if case .incompatible(let why) = a.compatibility(with: model) { throw EngineError.incompatible(why) }
@@ -313,17 +336,19 @@ public actor EngineManager {
 
         // Free memory first: stop every engine Ghost State is running, including this one (model switch).
         // Engines that use none of that memory (Apple's model) neither stop others nor are stopped.
-        var stopped: [String] = []
-        for otherID in Set(runs.keys).union(pending.keys) where otherID == engineID || (!a.runsAlongside && adapter(otherID)?.runsAlongside != true) {
+        var stopped: [String] = [], replaced: String?
+        for otherID in taken where otherID == engineID || (stopping?.contains(otherID) ?? (!a.runsAlongside && adapter(otherID)?.runsAlongside != true)) {
+            let name = runs[otherID]?.modelName ?? adapter(otherID)?.displayName ?? otherID
             _ = try await stop(engineID: otherID, keepTransition: otherID == engineID)
-            if otherID != engineID { stopped.append(adapter(otherID)?.displayName ?? otherID) }
+            if otherID != engineID { stopped.append(name) } else { replaced = name }
         }
 
         let port = options.port ?? a.defaultPort
         if let svc = a as? any ServiceEngineAdapter {
             let run = try await startService(svc, model: model, port: port, options: options)
-            return StartOutcome(run: run, stopped: stopped)
+            return StartOutcome(run: run, stopped: stopped, replaced: replaced)
         }
+        if a.id == "apple", Ports.isOpen(port) { await PortOwner.endLeftover(port, program: "ghoststate-apple") }
         if Ports.isOpen(port) { throw EngineError.portInUse(port: port, by: PortOwner.describe(port)) }
 
         var spec = try a.launchSpec(for: model, port: port, options: options)
@@ -333,7 +358,8 @@ public actor EngineManager {
         var run = EngineRun(engineID: engineID, modelID: model.id, modelName: model.name, modelPath: model.path,
                             port: port, servedModelName: a.servedModelName(for: model), options: options,
                             pid: proc.pid, startedAt: Date())
-        run.weightsBytes = EngineMemory.weights(of: model, arguments: spec.arguments)
+        run.weightsBytes = EngineMemory.weights(of: EngineMemory.asHeld(model, on: engineID), arguments: spec.arguments)
+        if a.apiPath != "/v1" { run.apiPath = a.apiPath }
         run.ready = false
         pending[engineID] = run
         save()
@@ -347,7 +373,7 @@ public actor EngineManager {
             .union(spec.arguments.filter { $0.hasPrefix("/") && Files.isFile(atPath: $0) }.map { Files.realPath($0) })
         runs[engineID] = run
         save()
-        return StartOutcome(run: run, stopped: stopped, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
+        return StartOutcome(run: run, stopped: stopped, replaced: replaced, webURL: a.api == .webApp ? "http://127.0.0.1:\(port)/" : nil)
     }
 
     /// The engine's browser guard, when this version of it has the flag and the person hasn't set it.
@@ -467,6 +493,7 @@ public actor EngineManager {
         if adapter(engineID)?.api == .webApp {
             throw EngineError.requestFailed("\(adapter(engineID)?.displayName ?? engineID) is a web app; speed is measured for language models only.")
         }
+        if adapter(engineID)?.api == .images { throw EngineError.requestFailed("Speed is measured for language models only.") }
         let url = URL(string: run.baseURL + "/chat/completions")!
         // A realistic coding request: some code to read (prompt speed), then an answer (generation speed).
         let body: JSONValue = [
@@ -510,7 +537,7 @@ public actor EngineManager {
             guard let tokens = json["usage"]?["completion_tokens"]?.numberValue else {
                 throw EngineError.requestFailed("The engine's answer had no token count: \(plain.prefix(300))")
             }
-            return BenchmarkResult(engineID: engineID, modelID: run.modelID, tokensPerSecond: round1(tokens / secs),
+            return BenchmarkResult(engineID: EngineCopy.base(engineID), modelID: run.modelID, tokensPerSecond: round1(tokens / secs),
                                    tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
                                    promptTokens: json["usage"]?["prompt_tokens"]?.numberValue.map { Int($0) })
         }
@@ -518,7 +545,7 @@ public actor EngineManager {
         let tokens = completion ?? Double(chunks)
         let ttft = first.timeIntervalSince(t0)
         let decode = end.timeIntervalSince(first)
-        return BenchmarkResult(engineID: engineID, modelID: run.modelID,
+        return BenchmarkResult(engineID: EngineCopy.base(engineID), modelID: run.modelID,
                                tokensPerSecond: round1(decode > 0 ? max(0, tokens - 1) / decode : 0),
                                tokens: Int(tokens), seconds: (secs * 100).rounded() / 100, date: Date(),
                                timeToFirstToken: (ttft * 1000).rounded() / 1000,
@@ -547,7 +574,10 @@ public actor EngineManager {
         await supervisor.logTail(Self.key(engineID), lines: lines)
     }
 
-    public func currentRuns() -> [EngineRun] { Array(runs.values) }
+    /// The models running, the one used last first.
+    public func currentRuns() -> [EngineRun] {
+        runs.map { (run: $0.value, used: lastActive($0.key) ?? $0.value.startedAt) }.sorted { $0.used > $1.used }.map(\.run)
+    }
 
     /// Reads each running engine's counters and updates live speed and last activity.
     /// Called every few seconds by the helper.
@@ -587,7 +617,7 @@ public actor EngineManager {
     /// Updates an engine that is not running, with the tool that installed it.
     public func update(engineID: String) async throws {
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
-        if runs[engineID] != nil { throw EngineError.requestFailed("Stop \(a.displayName) first: it is running.") }
+        if runs.keys.contains(where: { EngineCopy.base($0) == engineID }) { throw EngineError.requestFailed("Stop \(a.displayName) first: it is running.") }
         try await EngineUpdates.update(a, log: supervisor.logURL(Self.key("update-" + engineID)))
     }
 
@@ -597,10 +627,8 @@ public actor EngineManager {
             try await app.runSetup(log: supervisor.logURL(Self.key("install-" + engineID)))
             return app.detect().executablePath ?? ""
         }
-        if let prism = a as? PrismMLAdapter {
-            let installed = try await PrismMLRelease.install(try await PrismMLRelease.latest(), home: prism.home,
-                                                             log: supervisor.logURL(Self.key("install-" + engineID)))
-            return installed.executable
+        if let source = a.releaseBuild {
+            return try await source.install(try await source.latest(), log: supervisor.logURL(Self.key("install-" + engineID))).executable
         }
         guard let recipe = a.install, let command = recipe.command else {
             throw EngineError.requestFailed("\(a.displayName) is installed from its website: \(a.install?.url ?? "")")
@@ -614,6 +642,10 @@ public actor EngineManager {
                                    environment: ["HOMEBREW_NO_AUTO_UPDATE": "1", "NONINTERACTIVE": "1"])
         let log = supervisor.logURL(Self.key("install-" + engineID))
         try? Files.writeAtomically(Data(r.output.utf8), to: log)
+        // Homebrew could not: the project's own build, where it publishes one, needs nothing else.
+        if r.code != 0 || !a.detect().installed, let source = (a as? any ReleaseEngine)?.release {
+            return try await source.install(try await source.latest()).executable
+        }
         guard r.code == 0 else {
             let tail = r.output.split(separator: "\n").suffix(15).joined(separator: "\n")
             throw EngineError.requestFailed("Installing \(a.displayName) failed (exit \(r.code)):\n\(tail)")
@@ -646,6 +678,23 @@ public enum EngineMemory {
         return held + max(0, draftBytes)
     }
 
+    /// The model as `engineID` keeps it. Some MLX engines read a Qwen4 model's big table from the SSD as they
+    /// need it: Splash always, Rapid-MLX when Ghost State tells it to, oMLX when the rest leaves no room for prompts.
+    public static func asHeld(_ model: ModelRecord, on engineID: String?, memoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> ModelRecord {
+        guard let table = model.tableBytes, table > 0, let engineID else { return model }
+        let onDisk: Bool
+        switch EngineCopy.base(engineID) {
+        case "splash": onDisk = true
+        case "rapidmlx": onDisk = RapidMLXAdapter.tableOnDisk(model, memoryBytes: memoryBytes)
+        case "omlx": onDisk = Double(model.sizeBytes) > Double(memoryBytes) * 0.8
+        default: onDisk = false
+        }
+        guard onDisk else { return model }
+        var m = model
+        m.sparseBytes = table
+        return m
+    }
+
     /// A model's files as the kernel names them: a folder's files, or the file, symlinks resolved.
     public static func files(of modelPath: String) -> Set<String> {
         // A split model's other numbered files are mapped too.
@@ -660,7 +709,7 @@ public enum EngineMemory {
             draft = Files.size(atPath: arguments[i + 1])
         }
         return heldWeights(model, engram: model.companions.engram.flatMap { args.contains($0) ? $0 : nil },
-                           projector: model.companions.visionProjector.flatMap { args.contains($0) ? $0 : nil }, draftBytes: draft)
+                           projector: model.companions.visionProjector.flatMap { args.contains($0) ? $0 : nil }, draftBytes: draft + model.companions.imagePartBytes)
     }
 
     /// Weights plus working memory, unless the footprint already holds the weights (an engine
@@ -687,6 +736,16 @@ public enum EngineMemory {
 
 /// Who is listening on a port, for error messages.
 public enum PortOwner {
+    /// Ends `program` listening on `port` when the helper that started it is gone (its parent is launchd):
+    /// nothing uses it any more, and it would keep the port from being used again.
+    static func endLeftover(_ port: Int, program: String) async {
+        guard let pid = Int32(describe(port).components(separatedBy: "pid ").last ?? ""), AppMemory.parent(pid) == 1 else { return }
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0, (String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) as NSString).lastPathComponent == program else { return }
+        kill(pid, SIGTERM)
+        for _ in 0..<30 where Ports.isOpen(port) { try? await Task.sleep(nanoseconds: 100_000_000) }
+    }
+
     public static func describe(_ port: Int) -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")

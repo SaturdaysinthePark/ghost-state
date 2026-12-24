@@ -24,7 +24,9 @@ if let data = try? Data(contentsOf: infoURL), let info = try? GhostJSON.decoder(
 }
 
 let service: GhostService
-do { service = try GhostService(stateDirectory: stateDir) } catch { fail("cannot open \(stateDir.path): \(error.localizedDescription)") }
+// Only with a state folder of its own, for tests: another address in place of huggingface.co.
+let testHub = ProcessInfo.processInfo.environment["GHOSTSTATE_HOME"] == nil ? nil : ProcessInfo.processInfo.environment["GHOSTSTATE_TEST_HUB"].flatMap(URL.init(string:))
+do { service = try GhostService(stateDirectory: stateDir, hubBase: testHub ?? Hub.defaultBase) } catch { fail("cannot open \(stateDir.path): \(error.localizedDescription)") }
 await service.restore()
 await service.startBackgroundWork()
 
@@ -61,7 +63,7 @@ let selfModified = Files.modificationTime(atPath: selfPath)
         return why
     }
     let server = HTTPServer(host: share ? "0.0.0.0" : "127.0.0.1", port: listenPort, bodyLimit: 64 << 20,
-                            admit: { await router.refusal($0) }) { req in await router.handle(req) }
+                            admit: { await router.refusal($0) }, hangUpCancels: ModelRouter.hangUpCancels) { req in await router.handle(req) }
     do {
         let b = Int(try server.start())
         routerServer.set(server)

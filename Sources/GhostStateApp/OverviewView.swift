@@ -8,32 +8,18 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let u = app.update, let url = URL(string: u.downloadURL ?? u.pageURL) {
-                    HStack {
-                        Label("Ghost State \(u.version) is available.", systemImage: "arrow.down.app")
-                        Spacer()
-                        Link("Download", destination: url).buttonStyle(.borderedProminent)
-                    }
-                    .glassCard(cornerRadius: 14, padding: 12)
-                }
+                if let u = app.update { UpdateRow(release: u).glassCard(cornerRadius: 14, padding: 12) }
                 if let s = app.state {
                     CrashBanner()
                     if let n = app.idleNotice { IdleBanner(notice: n) }
                     if let w = app.state?.waiting, !w.isEmpty { WaitingBanner(waiting: w) }
                     if let p = app.pressureNotice { PressureBanner(notice: p) }
                     OverviewHero()
-                    ForEach(app.engines.filter { ($0.run != nil || $0.status != .stopped) && $0.status != .starting }) { e in
-                        RunningEngineCard(engine: e)
-                    }
-                    if app.runningEngine == nil { QuickStartCard() }
-                    // Side by side at the same height: the headline numbers first.
-                    HStack(alignment: .top, spacing: 16) {
-                        MemoryCard(memory: app.memory ?? s.system, modelRunning: app.runningEngine != nil)
-                        LibraryCard()
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    MemoryFlow()
+                    MemoryTimelineCard()
+                    QuickStartCard()
+                    ForEach(app.engines.filter { ($0.run != nil || $0.status == .stopping) && $0.status != .starting }) { e in RunningEngineCard(engine: e) }
                     AppsMemoryCard()
+                    LibraryCard()
                     HistoryChart()
                     RecentActivityCard(jobs: Array(s.jobs.prefix(6)))
                 } else {
@@ -86,80 +72,57 @@ struct ConnectionCard: View {
     }
 }
 
-struct MemoryCard: View {
-    let memory: MemoryInfo
-    var modelRunning = false
+/// The top line of an Overview card: its name, and its headline figure on the right.
+struct StatHeader<Badge: View>: View {
+    let title: String
+    let systemImage: String
+    let value: String
+    let unit: String
+    var info = ""
+    @ViewBuilder let badge: Badge
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                CardTitle(title: "Memory", systemImage: "memorychip")
-                TermHelp(.wired, .compressed, .swap, .pressure)
-                Spacer()
-                StatusPill(text: memory.pressure.label, color: memory.pressure.color)
-                    .help("Memory pressure, as macOS reports it")
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            CardTitle(title: title, systemImage: systemImage).fixedSize()
+            badge
+            Spacer(minLength: 8)
+            // On a narrow window the words go under the figure rather than being cut off.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) { figure; words }
+                VStack(alignment: .trailing, spacing: 0) { figure; words }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(String(format: "%.1f", memory.availableGB)).font(Spectral.number(36)).contentTransition(.numericText())
-                    Text("GB free of \(Int(memory.totalGB.rounded())) GB").foregroundStyle(Spectral.inkSecondary)
-                }
-                Text("Free is what Activity Monitor leaves: room for a model or more apps. It includes file cache, which macOS gives back as soon as something needs it.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
-            }
-            // One bar for all of it, in the legend's order; the empty dots are the free part.
-            MemoryBar(memory: memory)
-            FlowRow(spacing: 14) {
-                // A running model's weights are held by the GPU, which macOS counts as wired.
-                LegendItem(name: modelRunning ? "macOS and the model" : "macOS (wired)", value: Fmt.memory(memory.wiredBytes), color: Spectral.lilac)
-                LegendItem(name: "Apps (in memory now)", value: Fmt.memory(Int64(appsGB * 1_073_741_824)), color: Spectral.cobalt)
-                LegendItem(name: "Compressed", value: Fmt.memory(memory.compressedBytes), color: Spectral.cobalt, sparse: true)
-                LegendItem(name: "Free", value: Fmt.memory(memory.availableBytes), color: Spectral.hairline)
-            }
-            Spacer(minLength: 0)
-            SwapLine(memory: memory)
+            .help(info)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .spectralCard(padding: 20)
     }
-    private var appsGB: Double {
-        max(0, memory.totalGB - memory.availableGB - memory.wiredGB - Double(memory.compressedBytes) / 1_073_741_824)
-    }
+    private var figure: some View { Text(value).font(Spectral.number(30)).contentTransition(.numericText()).fixedSize() }
+    private var words: some View { Text(unit).font(.callout).foregroundStyle(Spectral.inkSecondary).monospacedDigit().fixedSize() }
 }
 
-/// Swap: memory macOS has moved to disk, with its own bar. It is what makes a Mac feel slow, so it
-/// turns amber, then red, and says what to do once there is a lot.
-struct SwapLine: View {
-    let memory: MemoryInfo
+/// One quiet line at the foot of a card: a name, a figure and a thin bar (swap, a drive).
+struct QuietMeter: View {
+    let name: String
+    let figure: String
+    let rest: String
+    var tint = Spectral.ink
+    let segments: [HalftoneBar.Segment]
+    var info = ""
+    var warning: String? = nil
+
     var body: some View {
-        let gb = memory.swapUsedGB
-        let color: Color = gb >= 8 ? Spectral.danger : gb >= 2 ? Spectral.amber : Spectral.ok
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
+            Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.bottom, 5)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "externaldrive").foregroundStyle(Spectral.inkTertiary)
-                Text("Swap").font(.callout.weight(.semibold))
-                // The explanation gives way first; the figure never truncates (UX O4).
-                ViewThatFits(in: .horizontal) {
-                    Text("memory moved to disk").font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize()
-                    Color.clear.frame(width: 0, height: 0)
-                }
-                .help("Memory macOS has moved to disk")
+                Text(name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                Text(memory.swapTotalBytes == 0 ? "None" : "\(Fmt.memory(memory.swapUsedBytes)) of \(Fmt.memory(memory.swapTotalBytes))")
-                    .font(.callout.monospaced()).foregroundStyle(gb >= 2 ? color : Spectral.ink)
-                    .fixedSize().layoutPriority(1)
+                Text(figure).font(.callout.weight(.semibold).monospaced()).foregroundStyle(tint).fixedSize()
+                if !rest.isEmpty { Text(rest).font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit().fixedSize() }
             }
-            if memory.swapTotalBytes > 0 {
-                HalftoneBar(segments: [.init(fraction: Double(memory.swapUsedBytes) / Double(max(memory.swapTotalBytes, 1)), color: color)], height: 10)
-            }
-            if gb >= 2 {
-                Text(gb >= 8
-                     ? "A lot is on disk, so switching apps and the model's answers will be slow. Stopping the model, a shorter context, or quitting apps you are not using brings it back."
-                     : "Some memory is on disk. Fine for now; if the Mac feels slow, quit apps you are not using.")
-                    .font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-            }
+            .font(.callout)
+            HalftoneBar(segments: segments, height: 8)
+            if let warning { Text(warning).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .padding(12)
-        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        .contentShape(Rectangle())
+        .help(info)
         .accessibilityElement(children: .combine)
     }
 }
@@ -168,22 +131,18 @@ struct LibraryCard: View {
     @Environment(AppModel.self) private var app
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            CardTitle(title: "Library", systemImage: "shippingbox")
             if let lib = app.library {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(lib.modelCount)").font(Spectral.number(36))
-                    Text(lib.modelCount == 1 ? "model" : "models").foregroundStyle(Spectral.inkSecondary)
-                    Text("· \(Fmt.disk(lib.totalBytes))").foregroundStyle(Spectral.inkSecondary).monospacedDigit()
-                }
+                StatHeader(title: "Library", systemImage: "shippingbox", value: "\(lib.modelCount)", unit: "\(lib.modelCount == 1 ? "model" : "models"), \(Fmt.disk(lib.totalBytes))") { EmptyView() }
                 KindBar(bytesByKind: lib.bytesByKind, total: lib.totalBytes)
                 Spacer(minLength: 0)
-                // Each drive in its own inset box, like Swap beside it.
                 ForEach(lib.volumes, id: \.path) { v in
-                    DriveCapacity(volume: v)
-                        .padding(12)
-                        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                    let other = max(0, v.totalBytes - v.freeBytes - v.modelBytes), total = Double(max(v.totalBytes, 1))
+                    QuietMeter(name: v.name, figure: "\(Fmt.disk(v.freeBytes)) free", rest: "of \(Fmt.disk(v.totalBytes))",
+                               segments: [.init(fraction: Double(v.modelBytes) / total, color: Spectral.cobalt), .init(fraction: Double(other) / total, color: Spectral.inkTertiary)],
+                               info: "Models \(Fmt.disk(v.modelBytes)) (blue), everything else \(Fmt.disk(other)) (grey), free \(Fmt.disk(v.freeBytes)).")
                 }
             } else {
+                CardTitle(title: "Library", systemImage: "shippingbox")
                 ProgressView().controlSize(.small)
             }
         }
@@ -192,21 +151,31 @@ struct LibraryCard: View {
     }
 }
 
-/// Disk use split by model kind, as a dot bar with a legend.
+/// Disk use split by model kind, largest first, as a dot bar with a legend in columns.
 struct KindBar: View {
     let bytesByKind: [String: Int64]
     let total: Int64
     var body: some View {
-        let parts = ModelKind.allCases.compactMap { k in bytesByKind[k.rawValue].map { (k, $0) } }
-        VStack(alignment: .leading, spacing: 10) {
+        let parts = ModelKind.allCases.compactMap { k in bytesByKind[k.rawValue].map { (k, $0) } }.sorted { $0.1 > $1.1 }
+        VStack(alignment: .leading, spacing: 14) {
             HalftoneBar(segments: parts.map { .init(fraction: Double($0.1) / Double(max(total, 1)), color: $0.0.tint) })
-            FlowRow(spacing: 14) {
-                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.disk(b), color: k.tint) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 16)], spacing: 9) {
+                ForEach(parts, id: \.0) { k, b in LegendItem(name: k.label, value: Fmt.disk(b), color: k.tint, info: Self.about(k), spread: true) }
             }
+        }
+    }
+    private static func about(_ k: ModelKind) -> String? {
+        switch k {
+        case .draft: "Small models that speed up a bigger one. They are not run on their own."
+        case .component: "Files used alongside a model, such as the part that lets it see pictures."
+        case .embedding: "Models that turn text into numbers, for searching documents or code."
+        case .unknown: "Files Ghost State doesn't recognise as a model it can run."
+        default: nil
         }
     }
 }
 
+/// How to reach a running model directly, and its measurements. What it is doing now is on its card at the top.
 struct RunningEngineCard: View {
     @Environment(AppModel.self) private var app
     let engine: EngineState
@@ -214,12 +183,9 @@ struct RunningEngineCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(engine.run.map { ModelNames.title(name: $0.modelName) } ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Label("On \(engine.name)", systemImage: "gearshape.2").foregroundStyle(Spectral.inkSecondary)
-                }
+                Text(engine.run.map { ModelNames.title(name: $0.modelName) } ?? engine.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                StatusPill(text: engine.status == .running ? "Running on \(engine.name)" : engine.status.label, color: engine.status.color,
+                StatusPill(text: engine.status == .running ? "Running on \(engine.name)" : engine.statusLabel, color: engine.status.color,
                            pulsing: engine.status == .starting || engine.status == .stopping)
             }
             if let web = engine.webURL, let url = URL(string: web) {
@@ -228,22 +194,12 @@ struct RunningEngineCard: View {
                 let endpoint = "http://127.0.0.1:\(run.port)/v1"
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
                     GridRow {
-                        Text("Engine").foregroundStyle(.secondary)
-                        Text(engine.name).fontWeight(.semibold)
-                    }
-                    GridRow {
                         Text("API").foregroundStyle(.secondary)
                         HStack(spacing: 6) { Text(endpoint).monospaced().textSelection(.enabled); CopyButton(text: endpoint) }
                     }
                     GridRow {
                         Text("Model name").foregroundStyle(.secondary)
                         HStack(spacing: 6) { Text(run.servedModelName).monospaced().textSelection(.enabled); CopyButton(text: run.servedModelName) }
-                    }
-                    GridRow {
-                        Text("Up for").foregroundStyle(.secondary)
-                        TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                            Text(Fmt.duration(ctx.date.timeIntervalSince(run.startedAt)))
-                        }
                     }
                     if let f = engine.footprintBytes {
                         GridRow {
@@ -257,12 +213,6 @@ struct RunningEngineCard: View {
                             } else {
                                 Text(Fmt.memory(f)).monospacedDigit()
                             }
-                        }
-                    }
-                    if engine.reportsActivity == true {
-                        GridRow {
-                            Text("Now").foregroundStyle(.secondary)
-                            LiveActivity(engine: engine)
                         }
                     }
                     if let b = app.latestBenchmark(engineID: engine.id, modelID: run.modelID) {
@@ -301,31 +251,67 @@ struct QuickStartCard: View {
     @Environment(AppModel.self) private var app
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CardTitle(title: "Start a model", systemImage: "play.circle")
+            HStack(spacing: 8) {
+                CardTitle(title: "Start a model", systemImage: "play.circle").fixedSize()
+                if !app.runningEngines.isEmpty {
+                    Text("When another model is running:").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                    SegmentChips(options: [(true, "Keep both if they fit"), (false, "Stop the other one")], selection: Binding(
+                        get: { app.keepSeveral }, set: { var s = GhostSettings(); s.keepSeveral = $0; app.updateRouter(s) }))
+                        .help("Also for tools that ask for a model. A model marked Keep loaded is never stopped.")
+                }
+                Spacer(minLength: 0)
+                Button("All models") { app.linkScreen = .models }.fixedSize()
+            }
             if app.textModels.isEmpty {
                 Text(app.loadingModels ? "Looking for models…" : "No runnable language models found. Add a folder in Settings.")
                     .foregroundStyle(.secondary)
             }
-            let ordered = app.quickStartModels
-            ForEach(ordered.prefix(6)) { m in
-                HStack {
-                    FavoriteStar(model: m)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle).help(m.name)
-                        Text([m.parameters, ModelNames.chip(m), m.sizeBytes > 0 ? ModelNames.size(m) : ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    StartButton(model: m)
-                }
-                .padding(.vertical, 2)
-            }
-            if ordered.count > 6 {
-                Button("Show all \(ordered.count) models") { app.linkScreen = .models }
-                    .buttonStyle(.link).font(.callout)
+            let ordered = app.quickStartModels.filter { !app.isRunning($0) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], spacing: 12) {
+                ForEach(ordered.prefix(8)) { StartTile(model: $0) }
             }
         }
         .glassCard()
+    }
+}
+
+/// One model to start: its name, what it runs on, whether there is room for it now, and Start.
+private struct StartTile: View {
+    @Environment(AppModel.self) private var app
+    let model: ModelRecord
+
+    var body: some View {
+        let apple = model.path.hasPrefix("apple://"), fit = fit
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(ModelNames.title(model)).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                FavoriteStar(model: model)
+            }
+            .help(model.name)
+            Text(apple ? "Built into macOS" : [app.preferredEngine(model).map(app.engineName) ?? "", ModelNames.size(model), ModelNames.chip(model)].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Text(fit.text).font(.callout).foregroundStyle(fit.tint).lineLimit(1).truncationMode(.middle).help(fit.info)
+                Spacer(minLength: 0)
+                StartButton(model: model, titled: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.hairline))
+    }
+
+    private var fit: (text: String, tint: Color, info: String) {
+        if let e = app.startEffect(model) { return (e.short, e.stops ? Spectral.amber : Spectral.ok, e.stops ? "\(e.text) to make room" : "Fits in memory now. \(e.text).") }
+        return switch app.fitVerdict(model) {
+        case .fits?: ("Fits", Spectral.ok, "Fits in memory now")
+        case .tight?: ("Tight", Spectral.amber, "Fits if you close apps")
+        case .tooBig?: ("Too big now", Spectral.danger, "More than this Mac can hold right now")
+        case nil: ("", Spectral.inkTertiary, "")
+        }
     }
 }
 
@@ -337,7 +323,7 @@ struct FavoriteStar: View {
         let on = app.isFavorite(model)
         Button { app.toggleFavorite(model) } label: {
             Image(systemName: on ? "star.fill" : "star")
-                .foregroundStyle(on ? Color.yellow : Spectral.inkTertiary)
+                .rowInk(on ? Color.yellow : Spectral.inkTertiary)
                 .frame(width: 20, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -353,11 +339,21 @@ struct StartButton: View {
     @Environment(\.openWindow) private var openWindow   // the preview shows in the main window, also when started from the menu bar
     let model: ModelRecord
     var size: CGFloat = 28
+    /// A button that says Start, where there is room for the word.
+    var titled = false
     var body: some View {
         if let first = app.preferredEngine(model) {
             let others = model.engines.count > 1 ? " (right-click for other engines)" : ""
-            IconAction("Start \(model.name) on \(app.engineName(first))\(others)", systemImage: "play.fill", tint: Spectral.mint, size: size) {
-                if app.requestStart(model, on: first) { openWindow(id: "main") }
+            let words = "Start \(model.name) on \(app.engineName(first))\(others)"
+            Group {
+                if titled {
+                    Button("Start") { if app.requestStart(model, on: first) { openWindow(id: "main") } }
+                        .fixedSize().help(words).accessibilityLabel(words)
+                } else {
+                    IconAction(words, systemImage: "play.fill", tint: Spectral.mint, size: size) {
+                        if app.requestStart(model, on: first) { openWindow(id: "main") }
+                    }
+                }
             }
             .disabled(app.isEngineBusy)
             .contextMenu {

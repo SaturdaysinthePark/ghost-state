@@ -18,9 +18,15 @@ final class AppModel {
     var linkScreen: SidebarItem?
     /// Set by Help › Welcome Guide: the main window opens the first-run guide again.
     var showWelcomeGuide = false
+    /// The first model on its way, while the guide or what it began is at work.
+    var setup: FirstRunSetup?
     /// The engine the Engines screen should show when it opens (a link from a model to its missing engine).
     var linkEngine: String?
     func showEngine(_ id: String?) { linkEngine = id; linkScreen = .engines }
+    /// The Images screen's work: kept here, so a picture being drawn goes on while another screen is open.
+    let images = ImageStudio()
+    let transcribe = TranscribeStudio()
+    let liked = LikedModels()
     /// The ⌘K command palette is open.
     var showPalette = false
     /// A start waiting on the "Start model?" preview.
@@ -81,7 +87,6 @@ final class AppModel {
     var loadingModels = false
     /// The latest problem to show the user; cleared when they dismiss it.
     var alert: String?
-    /// Available memory over the last few minutes, for the sparkline.
     /// Stored history from the helper, for the chart.
     var history: [HistorySample] = []
     var historyHours: Double = 1 { didSet { Task { await refreshHistory() } } }
@@ -90,7 +95,7 @@ final class AppModel {
     /// The model router's settings (port, context for on-demand starts, default model).
     var router = GhostSettings()
 
-    private var client: GhostClient?
+    private(set) var client: GhostClient?
     private var loop: Task<Void, Never>?
     private var previousJobs: [String: JobStatus] = [:]
     /// Set once the first job list has been seen, so crashes already in history are not announced again.
@@ -167,6 +172,7 @@ final class AppModel {
 
     private func apply(_ s: ServiceState) {
         memory = s.system
+        noteSpeeds(s.engines)
         if let f = fitMemory, f.pressure == s.system.pressure,
            abs(Int64(f.availableBytes) - Int64(s.system.availableBytes)) < 256 << 20 {
         } else {
@@ -216,11 +222,11 @@ final class AppModel {
         let minutes = Self.reminderMinutes
         var notice: IdleNotice?
         for e in s.engines {
-            guard let run = e.run, e.status == .running, let last = e.lastActive else { continue }
+            guard let run = e.run, e.status == .running, let last = e.lastActive, tuning(run.modelID).keepLoaded != true else { continue }
             let pressure = s.system.pressure == .warning || s.system.pressure == .critical
             let due = Double(pressure ? min(10, minutes) : minutes) * 60
             // Only when Ghost State would not stop it itself before then.
-            if let unload = idleMinutes, unload > 0, unload <= (pressure ? min(10, minutes) : minutes) { continue }
+            if let unload = idleMinutes(for: run.modelID), unload <= (pressure ? min(10, minutes) : minutes) { continue }
             let idle = now.timeIntervalSince(last)
             guard minutes > 0, idle >= due else { continue }
             let n = IdleNotice(engineID: e.id, model: run.modelName, minutes: Int(idle / 60),
@@ -246,10 +252,52 @@ final class AppModel {
     // MARK: derived
 
     var engines: [EngineState] { state?.engines ?? [] }
-    /// The model in memory (Apple's runs alongside, so it comes second).
-    var runningEngine: EngineState? {
+    /// Every model in memory: language models first, then speech and embeddings beside them. Apple's
+    /// takes no memory of its own, so it counts only when nothing else runs.
+    var runningEngines: [EngineState] {
         let live = engines.filter { $0.run != nil && $0.status != .stopped }
-        return live.first { $0.id != "apple" } ?? live.first
+        let own = live.filter { $0.id != "apple" }
+        return own.isEmpty ? live : own.filter { !runsAlongside($0.id) } + own.filter { runsAlongside($0.id) }
+    }
+    /// The one to show where there is room for one: the language model used last.
+    var runningEngine: EngineState? {
+        let all = runningEngines, main = all.filter { !runsAlongside($0.id) }
+        return (main.isEmpty ? all : main).max { ($0.lastActive ?? $0.run?.startedAt ?? .distantPast) < ($1.lastActive ?? $1.run?.startedAt ?? .distantPast) }
+    }
+    func runsAlongside(_ engineID: String) -> Bool { adapter(EngineCopy.base(engineID))?.runsAlongside == true }
+
+    // MARK: several models at once
+
+    var keepSeveral: Bool { router.keepSeveral != false }
+    func tuning(_ modelID: String) -> ModelTuning { router.modelTuning?[modelID] ?? ModelTuning() }
+    func setTuning(_ modelID: String, _ change: (inout ModelTuning) -> Void) {
+        var t = tuning(modelID); change(&t)
+        var s = GhostSettings(); s.modelTuning = [modelID: t]
+        updateRouter(s)
+    }
+    /// Minutes without requests before this model is stopped; nil never.
+    func idleMinutes(for modelID: String) -> Int? {
+        let t = tuning(modelID)
+        return t.keepLoaded == true ? nil : (t.idleMinutes ?? idleMinutes).flatMap { $0 > 0 ? $0 : nil }
+    }
+    /// The models that would be stopped to start this one, by the helper's own rule.
+    func modelsToStop(for model: ModelRecord, on engineID: String, needs: Int64) -> [RunPlan.Running] {
+        guard let s = state, !runsAlongside(engineID) else { return [] }
+        let running = RunPlan.running(s.engines, tuning: router.modelTuning, alongside: runsAlongside)
+        return RunPlan.stops(starting: model.id, on: engineID, copies: adapter(engineID)?.runsSeveral == true ? EngineCopy.most : 1, needs: needs,
+                             available: (fitMemory ?? s.system).room(beside: running), running: running, keepSeveral: keepSeveral)
+            .filter { $0.modelID != model.id }
+    }
+    /// What starting a model does to the ones running; nil when none is. `short` is for small cards, where a
+    /// model's name would be cut to nothing; `text` names them.
+    func startEffect(_ model: ModelRecord) -> (short: String, text: String, stops: Bool)? {
+        let others = runningEngines.filter { $0.run?.modelID != model.id && !runsAlongside($0.id) }
+        guard !others.isEmpty, let engine = preferredEngine(model) else { return nil }
+        let ctx = router.routerModelContext?[model.id] ?? router.routerContextTokens ?? 32768
+        guard let fit = fit(model, context: ctx, options: LaunchOptions(contextTokens: ctx)) else { return nil }
+        let stops = modelsToStop(for: model, on: engine, needs: fit.totalBytes)
+        if stops.isEmpty { return ("Fits", others.count == 1 ? "\(ModelNames.title(name: others[0].run?.modelName ?? "")) keeps running" : "The \(others.count) running models keep running", false) }
+        return (stops.count == 1 ? "Stops 1 model" : "Stops \(stops.count) models", "Stops " + ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), true)
     }
     var runningJobs: [JobRecord] { state?.jobs.filter { $0.status == .running } ?? [] }
     var isBusy: Bool { !runningJobs.isEmpty }
@@ -272,7 +320,7 @@ final class AppModel {
     /// True while an engine is changing: started, stopped, installed, updated or benchmarked.
     /// Downloads and joins never block these.
     var isEngineWorkBusy: Bool { runningJobs.contains { ["start", "stop", "idle-stop", "install", "update", "benchmark"].contains($0.kind) } }
-    func engineName(_ id: String) -> String { engines.first { $0.id == id }?.name ?? id }
+    func engineName(_ id: String) -> String { let base = EngineCopy.base(id); return engines.first { $0.id == base }?.name ?? id }
     func isRunning(_ model: ModelRecord) -> Bool { engines.contains { $0.run?.modelID == model.id } }
     /// The engine a model starts on unless one is picked (the same rule the router uses).
     func preferredEngine(_ model: ModelRecord) -> String? {
@@ -420,6 +468,7 @@ final class AppModel {
         guard let client else { return }
         if let m = try? await client.models(refresh: true) { models = m }
         if let l = try? await client.library() { library = l }
+        syncOpenCode()   // a finished download, or a model moved to the Trash
     }
 
     // MARK: activity
@@ -445,18 +494,33 @@ final class AppModel {
         }
     }
 
-    func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
+    func usage(since: Date, until: Date, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport? {
         guard let client else { return nil }
-        return try? await client.usage(hours: hours, buckets: buckets, models: models, tools: tools)
+        return try? await client.usage(hours: 24, buckets: buckets, models: models, tools: tools, since: since, until: until)
     }
 
-    /// When each model last answered a request through the router.
-    /// When a request to `model` last reached it (one the router refused, as when it would not start, does not count).
-    func lastUsed(_ model: ModelRecord) -> Date? { requests.first { $0.model == model.name && $0.error == nil }?.time }
+    /// How fast each model has been and when it was last used, by model id.
+    func modelUses(_ models: [ModelRecord]) -> [String: ModelUse] {
+        ModelUse.of(models, benchmarks: benchmarks, requests: requests, jobs: activity)
+    }
 
     func refreshHistory() async {
         guard let client else { return }
         if let h = try? await client.history(hours: historyHours, points: 240) { history = h }
+    }
+
+    /// Memory samples for the last `minutes`, about one for every column the Memory card draws.
+    func memoryHistory(minutes: Double) async -> [HistorySample] {
+        guard let client else { return [] }
+        return (try? await client.history(hours: minutes / 60 * 1.02, points: 300)) ?? []
+    }
+
+    /// Each running engine's speed at the last updates (every 2 s, two minutes' worth), for the line on its card.
+    private(set) var speedTrail: [String: [Double]] = [:]
+    private func noteSpeeds(_ engines: [EngineState]) {
+        var trail: [String: [Double]] = [:]
+        for e in engines where e.run != nil && e.reportsActivity == true { trail[e.id] = ((speedTrail[e.id] ?? []) + [e.liveTokensPerSecond ?? 0]).suffix(60) }
+        if trail != speedTrail { speedTrail = trail }
     }
 
     var routerPort: Int { router.routerPort ?? ModelRouter.defaultPort }
@@ -467,6 +531,24 @@ final class AppModel {
     var update: UpdateCheck.Release?
     /// Settings › Updates: check GitHub (Ghost State) and each engine's source (engines) without being
     /// asked. Off, nothing is checked until Check Now or an engine's refresh button.
+    /// Set while an update is being downloaded and checked.
+    var installingUpdate = false
+
+    /// Downloads and checks the update, swaps it in and reopens Ghost State. Models keep running.
+    func installUpdate(_ release: UpdateCheck.Release) {
+        guard !installingUpdate, let link = release.downloadURL.flatMap(URL.init(string:)), let updater = SelfUpdate.updater(for: Bundle.main.bundleURL) else { return }
+        installingUpdate = true
+        Task {
+            defer { installingUpdate = false }
+            do {
+                let new = try await updater.prepare(from: link)
+                try updater.install(new)
+                try updater.reopenAfterExit()
+                NSApp.terminate(nil)
+            } catch { alert = error.localizedDescription }
+        }
+    }
+
     var autoCheckUpdates: Bool { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
     var lastUpdateCheck: String?
 
@@ -487,9 +569,9 @@ final class AppModel {
 
     // MARK: Hugging Face
 
-    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, task: String? = nil) async -> [HubModel] {
+    func hubSearch(_ q: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, mflux: Bool = false, task: String? = nil) async -> [HubModel] {
         guard let client else { return [] }
-        do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat, mlx: mlx, muse: muse, task: task) } catch { report(error); return [] }
+        do { return try await client.hubSearch(q, sort: sort, limit: limit, anyFormat: anyFormat, mlx: mlx, muse: muse, mflux: mflux, task: task) } catch { report(error); return [] }
     }
     /// A repository's files with their sizes (quietly empty when Hugging Face can't be reached).
     func hubFiles(_ repo: String) async -> [HubFile] {
@@ -501,6 +583,11 @@ final class AppModel {
     func hubModel(_ repo: String) async -> HubModel? {
         guard let client else { return nil }
         do { return try await client.hubModel(repo: repo) } catch { report(error); return nil }
+    }
+    /// Copies of a repository that Ghost State can run (quietly none when Hugging Face can't be reached).
+    func hubCopies(_ repo: String) async -> [HubModel] {
+        guard let client else { return [] }
+        return (try? await client.hubCopies(repo: repo)) ?? []
     }
     func hubReadme(_ repo: String) async -> String {
         guard let client else { return "" }
@@ -529,18 +616,53 @@ final class AppModel {
         do {
             let choices = try await client.hubVariants(repo: repo, check: check)
             if !choices.isEmpty {
+                if let s = HubSize(choices), knownSizes[repo] != s { knownSizes[repo] = s }
                 let fits = choices.contains { $0.fit.verdict != .tooBig && $0.unsupported == nil }
                 if knownFits[repo] != fits { knownFits[repo] = fits }
                 let now = choices.contains { $0.fit.verdict == .fits && $0.unsupported == nil }
                 if knownFitsNow[repo] != now { knownFitsNow[repo] = now }
+                if check {
+                    if let s = HubSize(choices) { knownEngines[repo] = KnownEngines(only: s.only, ordinary: s.ordinary) }
+                }
             }
             return choices
         } catch { if !check { report(error) }; return [] }
     }
 
+    /// What repositories' downloads take, from their real file sizes.
+    private(set) var knownSizes: [String: HubSize] = [:]
+    /// A model's download: the real size once looked up, else the best guess (HubFacts.typicalBytes).
+    func downloadBytes(_ m: HubModel) -> Int64? { knownSizes[m.id]?.bytes ?? m.facts.typicalBytes }
+    /// Looks up the real sizes of the models Discover lists, a screenful at a time from the top.
+    func readSizes(of models: [HubModel]) async {
+        guard let client else { return }
+        // An original's own size says little about the copies a Mac would run, so those keep the estimate.
+        let wanted = models.filter { !$0.isOriginal && knownSizes[$0.id] == nil }.map(\.id)
+        for start in stride(from: 0, to: wanted.count, by: 40) {
+            guard !Task.isCancelled, let found = try? await client.hubSizes(repos: Array(wanted[start..<min(start + 40, wanted.count)])) else { return }
+            // One opened in the meantime has the fuller answer already.
+            for (repo, s) in found where knownSizes[repo] == nil { knownSizes[repo] = s; knownFits[repo] = s.fits; knownFitsNow[repo] = s.fitsNow; if !s.runs || !s.only.isEmpty { knownEngines[repo] = KnownEngines(only: s.only, ordinary: s.ordinary) } }
+        }
+        // Copies of Loyal 6GB come in two kinds that need different engines; only their headers tell which.
+        for m in models where LoyalAdapter.isLoyal(m) && m.hubFormat == .gguf && !headerRead.contains(m.id) {
+            guard !Task.isCancelled else { return }
+            headerRead.insert(m.id)
+            _ = await hubChoices(m.id, check: true)
+        }
+    }
+
     /// Whether any download of a repository fits this Mac, once its real downloads have been looked up.
     /// Discover's list guesses from the parameter count in the name; this replaces the guess (DISC-02).
     private(set) var knownFits: [String: Bool] = [:]
+    /// What a repository's files turned out to need, in place of the list's guess: engines that alone read some
+    /// of them, and whether any are ordinary files. Neither: nothing here runs it.
+    private struct KnownEngines: Equatable { var only: [String]; var ordinary: Bool }
+    private var knownEngines: [String: KnownEngines] = [:]
+    private var headerRead: Set<String> = []
+    func runs(_ a: any EngineAdapter, _ m: HubModel) -> Bool {
+        guard let known = knownEngines[m.id] else { return a.runsHubRepo(m) }
+        return known.only.contains(a.id) || known.ordinary && a.runsHubRepo(LoyalAdapter.isLoyal(m) ? LoyalAdapter.asOrdinary(m) : m)
+    }
     /// Whether any of its downloads fits in what is free right now (green), once known.
     private(set) var knownFitsNow: [String: Bool] = [:]
     /// Green (true) or amber (false) for a model the Mac can hold: the same answer its card gives.
@@ -551,7 +673,7 @@ final class AppModel {
     }
     /// Fits, too big, or unknown (nil): the real answer when known, else the guess from the name.
     func likelyFits(_ m: HubModel, memoryBytes: UInt64) -> Bool? {
-        knownFits[m.id] ?? m.facts.likelyFits(memoryBytes: memoryBytes)
+        knownFits[m.id] ?? m.facts.likelyFits(state?.system ?? MemoryInfo(totalBytes: memoryBytes, availableBytes: 0))
     }
     /// Named files of a repository (an app recipe's checkpoint), through the download queue.
     func downloadFiles(repo: String, files: [String]) {
@@ -636,10 +758,14 @@ final class AppModel {
 
     /// What starting `model` would do now.
     func impact(_ model: ModelRecord, engineID: String, options: LaunchOptions) -> StartImpact? {
-        guard let fit = fit(model, context: options.contextTokens ?? 32768, options: options, engineID: engineID) else { return nil }
-        let other = runningEngine.flatMap { e -> (name: String, bytes: Int64)? in
-            guard let r = e.run, r.modelID != model.id else { return nil }
-            return (r.modelName, Int64(e.footprintBytes ?? 0))
+        guard var fit = fit(model, context: options.contextTokens ?? 32768, options: options, engineID: engineID) else { return nil }
+        let stops = modelsToStop(for: model, on: engineID, needs: fit.totalBytes)
+        let other: (name: String, bytes: Int64)? = stops.isEmpty ? nil
+            : (ListFormatter.localizedString(byJoining: stops.map { ModelNames.title(name: $0.modelName) }), stops.reduce(0) { $0 + $1.bytes })
+        // Room is what is free now plus what those free, not everything that runs.
+        if let s = state {
+            let same = s.engines.filter { $0.run?.modelID == model.id }.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+            fit.budgetBytes = min(Int64((fitMemory ?? s.system).availableBytes) + (other?.bytes ?? 0) + same, Int64(s.system.totalBytes))
         }
         let speed = SpeedEstimate.estimate(model: model, engineID: engineID, models: models, benchmarks: benchmarks, requests: requests)
         // The last time this model started, how long it took.
@@ -704,6 +830,27 @@ final class AppModel {
     }
     func updateEngine(_ engineID: String) {
         perform { try await $0.updateEngine(engineID) }
+    }
+    /// "Update all" is working through its list.
+    private(set) var updatingEngines = false
+    /// Updates engines one after another (the helper takes one install at a time). One that has started a model by its
+    /// turn is left alone, and one that fails does not stop the rest; both are named at the end.
+    func updateEngines(_ ids: [String]) {
+        guard let client, !updatingEngines else { return }
+        updatingEngines = true
+        Task {
+            defer { updatingEngines = false }
+            var problems: [String] = []
+            for id in ids {
+                guard engines.first(where: { $0.id == id })?.run == nil else { problems.append("\(engineName(id)) was not updated: it is running a model."); continue }
+                do {
+                    var job = try await client.updateEngine(id)
+                    while job.status == .running { job = try await client.job(job.id, wait: true) }
+                    if job.status == .failed { problems.append("\(engineName(id)): \(job.error ?? "the update failed").") }
+                } catch { problems.append("\(engineName(id)): \(error.localizedDescription)") }
+            }
+            if !problems.isEmpty { alert = problems.joined(separator: "\n\n") }
+        }
     }
     func benchmark(_ engineID: String) { perform { try await $0.benchmark(engineID: engineID) } }
 

@@ -19,6 +19,21 @@ struct DriveCapacity: View {
     var adding: Int64 = 0
     var compact = false
 
+    private var drive: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "internaldrive").foregroundStyle(Spectral.inkTertiary)
+            Text(volume.name).foregroundStyle(Spectral.ink).lineLimit(1)
+        }
+    }
+    private var size: some View {
+        Text("of \(Fmt.disk(volume.totalBytes))").font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit().lineLimit(1).fixedSize()
+    }
+    private func left(_ after: Int64, _ adding: Int64, _ tooBig: Bool) -> some View {
+        Text(adding > 0 ? "\(Fmt.disk(max(0, after))) free after" : "\(Fmt.disk(volume.freeBytes)) free")
+            .font(compact ? .caption.weight(.medium) : Spectral.number(15)).monospacedDigit()
+            .foregroundStyle(tooBig ? Spectral.danger : Spectral.ink).lineLimit(1).fixedSize()
+    }
+
     var body: some View {
         let total = max(volume.totalBytes, 1)
         let models = volume.modelBytes
@@ -26,14 +41,13 @@ struct DriveCapacity: View {
         let after = volume.freeBytes - adding
         let tooBig = adding > 0 && after < 1 << 30
         VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "internaldrive").foregroundStyle(Spectral.inkTertiary)
-                Text(volume.name).foregroundStyle(Spectral.ink).lineLimit(1)
-                Spacer()
-                Text(adding > 0 ? "\(Fmt.disk(max(0, after))) free after" : "\(Fmt.disk(volume.freeBytes)) free")
-                    .font(compact ? .caption.weight(.medium) : Spectral.number(15)).monospacedDigit()
-                    .foregroundStyle(tooBig ? Spectral.danger : Spectral.ink)
-                Text("of \(Fmt.disk(volume.totalBytes))").font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
+            // On one line where there is room, else the space left under the drive's name.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) { drive; Spacer(); left(after, adding, tooBig); size }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) { drive; Spacer(); size }
+                    left(after, adding, tooBig)
+                }
             }
             .font(compact ? .caption : .callout)
             HalftoneBar(segments: [.init(fraction: Double(models) / Double(total), color: Spectral.cobalt),

@@ -13,7 +13,7 @@ struct GhostStateApp: App {
                 .environment(app)
                 .modifier(AppearanceModifier())
                 .onOpenURL { app.open($0) }
-                .frame(minWidth: 900, minHeight: 560)
+                .frame(minWidth: 1000, minHeight: 600)
                 .onAppear { app.start() }
         }
         .defaultSize(width: 1180, height: 760)
@@ -38,11 +38,11 @@ struct GhostStateApp: App {
                 Button("Command Palette…") { app.showPalette = true }
                     .keyboardShortcut("k")
             }
-            // ⌘1–⌘8: each screen, in the sidebar's order.
+            // ⌘1 to ⌘9, then ⌘0: each screen, in the sidebar's order.
             CommandMenu("Go") {
                 ForEach(Array(SidebarItem.allCases.enumerated()), id: \.element) { i, item in
                     Button(item.title) { app.linkScreen = item }
-                        .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: .command)
+                        .keyboardShortcut(KeyEquivalent(Character(String((i + 1) % 10))), modifiers: .command)
                 }
             }
         }
@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // `swift run` builds are plain executables: make them behave like an app with a Dock icon.
         let show = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
+        // Explanations live in hovers rather than on the screens, so they come up quickly (macOS waits over a second).
+        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
         MainActor.assumeIsolated {
             applyDockPolicy(show)
             AppIconChoice.saved.apply()
@@ -81,21 +83,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, models, discover, chat, compare, connect, engines, activity
+    case overview, models, discover, chat, images, transcribe, compare, connect, engines, activity
     /// The item itself, so List rows carry the same type as the selection binding
     /// (with `rawValue` as the id, rows were tagged with Strings and clicks selected nothing).
     var id: SidebarItem { self }
     var title: String { rawValue.capitalized }
     /// The sidebar, grouped by what you are doing.
     static let groups: [(title: String, items: [SidebarItem])] = [
-        ("", [.overview]), ("Library", [.models, .discover]), ("Use", [.chat, .compare, .connect]), ("System", [.engines, .activity]),
+        ("", [.overview]), ("Library", [.models, .discover]), ("Playground", [.chat, .images, .transcribe, .compare]), ("System", [.connect, .engines, .activity]),
     ]
+    /// The screen's own colour, the same in light and dark: a white symbol sits on it.
+    var tint: Color {
+        switch self {
+        case .overview, .engines: Color(red: 0.208, green: 0.314, blue: 0.878)
+        case .models, .activity: Color(red: 0.490, green: 0.310, blue: 0.847)
+        case .discover: Color(red: 0.753, green: 0.188, blue: 0.416)
+        case .chat, .connect: Color(red: 0.055, green: 0.560, blue: 0.410)
+        case .images: Color(red: 0.706, green: 0.443, blue: 0.039)
+        case .transcribe: Color(red: 0.039, green: 0.518, blue: 0.659)
+        case .compare: Color(red: 0.361, green: 0.373, blue: 0.400)
+        }
+    }
     var symbol: String {
         switch self {
         case .overview: return "gauge.with.dots.needle.67percent"
         case .models: return "shippingbox"
         case .discover: return "sparkle.magnifyingglass"
         case .chat: return "bubble.left.and.bubble.right"
+        case .images: return "photo"
+        case .transcribe: return "waveform"
         case .compare: return "rectangle.split.2x1"
         case .connect: return "point.3.filled.connected.trianglepath.dotted"
         case .engines: return "gearshape.2"
@@ -112,30 +128,29 @@ struct MainView: View {
     init(initial: SidebarItem = .overview) { _section = State(initialValue: initial) }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $section) {
-                ForEach(SidebarItem.groups, id: \.title) { group in
-                    Section(group.title) {
-                        ForEach(group.items) { s in
-                            Label(s.title, systemImage: s.symbol).badge(badge(for: s)).tag(s)
-                        }
-                    }
-                    .collapsible(false)   // a short list: no arrows to fold its groups away
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            Sidebar(selection: Binding(get: { section ?? .overview }, set: { section = $0 }))
+            .navigationSplitViewColumnWidth(min: Sidebar.width, ideal: Sidebar.width, max: 300)
+            .toolbar(removing: .sidebarToggle)   // always there: nothing to hide it with
+            .background(FixedSidebar())
+        } detail: {
+            Group {
+                switch section ?? .overview {
+                case .overview: OverviewView()
+                case .models: ModelsView()
+                case .discover: DiscoverView()
+                case .chat: ChatView()
+                case .images: ImagesView()
+                case .transcribe: TranscribeView()
+                case .compare: CompareView()
+                case .connect: ConnectView()
+                case .engines: EnginesView()
+                case .activity: ActivityView()
                 }
             }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-            .safeAreaInset(edge: .bottom) { SidebarStatus().padding(12) }
-        } detail: {
-            switch section ?? .overview {
-            case .overview: OverviewView()
-            case .models: ModelsView()
-            case .discover: DiscoverView()
-            case .chat: ChatView()
-            case .compare: CompareView()
-            case .connect: ConnectView()
-            case .engines: EnginesView()
-            case .activity: ActivityView()
-            }
+            // A page that asks for more height than the window has is cut off at its foot; otherwise it would
+            // push everything up, the sidebar too.
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { HeaderQuickStart() }
@@ -177,42 +192,33 @@ struct MainView: View {
             Text(app.alert ?? "")
         }
     }
-
-    private func badge(for s: SidebarItem) -> Int {
-        switch s {
-        case .models: return app.models.count
-        case .activity: return app.runningJobs.count
-        case .engines: return app.updatesAvailable
-        default: return 0
-        }
-    }
 }
 
-/// Bottom of the sidebar: is the helper connected, and what is loaded.
-struct SidebarStatus: View {
-    @Environment(AppModel.self) private var app
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            switch app.connection {
-            case .connected:
-                if let e = app.runningEngine, let run = e.run {
-                    HStack(spacing: 8) {
-                        GhostOrb(mode: (e.liveTokensPerSecond ?? 0) > 0.5 ? .generating : .idle, size: 30)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(run.modelName).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text((e.liveTokensPerSecond ?? 0) > 0.5 ? Fmt.tps(e.liveTokensPerSecond!) : e.name)
-                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                    }
-                } else {
-                    StatusPill(text: "Ready", color: .green)
+/// Keeps the sidebar from being dragged shut or too narrow to read: SwiftUI has no switch for it, the split view underneath does.
+struct FixedSidebar: NSViewRepresentable {
+    /// Whether the split view was found, for `--check`: a new macOS may build it differently.
+    static var applied = false
+    final class Finder: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            DispatchQueue.main.async { [weak self] in self?.fix() }
+        }
+        private func fix() {
+            var v: NSView? = self
+            while let here = v {
+                if let split = here as? NSSplitView, let c = split.delegate as? NSSplitViewController {
+                    c.splitViewItems.first?.canCollapse = false
+                    // SwiftUI's own column width is only a wish, and left the figures cut off.
+                    c.splitViewItems.first?.minimumThickness = Sidebar.width
+                    c.splitViewItems.first?.maximumThickness = 300
+                    if let side = split.arrangedSubviews.first, side.frame.width < Sidebar.width { split.setPosition(Sidebar.width, ofDividerAt: 0) }
+                    FixedSidebar.applied = true
+                    return
                 }
-            case .connecting:
-                StatusPill(text: "Connecting", color: .orange, pulsing: true)
-            case .failed:
-                StatusPill(text: "Helper unreachable", color: .red, pulsing: true)
+                v = here.superview
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
+    func makeNSView(context: Context) -> Finder { Finder() }
+    func updateNSView(_ view: Finder, context: Context) {}
 }

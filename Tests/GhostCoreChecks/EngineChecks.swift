@@ -12,8 +12,12 @@ struct FakeAdapter: EngineAdapter {
     var fakeArguments: [String] = []
     var alongside = false
     var runsAlongside: Bool { alongside }
+    var several = false
+    var runsSeveral: Bool { several }
     /// Stands for an engine that is not on this Mac.
     var missing = false
+    /// Can't read a model's picture part: starts only without it.
+    var picturesFail = false
 
     static var binary: String {
         URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("FakeEngine").path
@@ -27,7 +31,8 @@ struct FakeAdapter: EngineAdapter {
     }
     func servedModelName(for model: ModelRecord) -> String { "fake/" + model.name }
     func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
-        LaunchSpec(executable: Self.binary, arguments: ["--port", String(port)] + fakeArguments + options.extraArguments)
+        LaunchSpec(executable: Self.binary, arguments: ["--port", String(port)] + fakeArguments + options.extraArguments
+                   + (picturesFail && options.vision != false ? ["--fail-at-start", "--fail-message", "unknown projector type: muse-glimmer-9"] : []))
     }
 }
 
@@ -98,7 +103,7 @@ func makeEngineChecks() -> [Check] { [
         expectEqual(outB.stopped, [])                                     // A keeps running
         expectEqual(await state(m, "fa")?.status, .running)
         let outC = try await m.start(engineID: "fc", model: fakeModel())
-        expectEqual(outC.stopped, ["Fake A"])                             // C replaces A, not B
+        expectEqual(outC.stopped, ["Tiny-Q4_K_M"])                             // C replaces A, not B
         expectEqual(await state(m, "fb")?.status, .running)
         for id in ["fb", "fc"] { _ = try? await m.stop(engineID: id) }
     }),
@@ -134,7 +139,7 @@ func makeEngineChecks() -> [Check] { [
         let m = makeManager([a, b])
         _ = try await m.start(engineID: "fa", model: fakeModel())
         let out = try await m.start(engineID: "fb", model: fakeModel("Other"))
-        expectEqual(out.stopped, ["Fake A"])
+        expectEqual(out.stopped, ["Tiny-Q4_K_M"])
         let sa = await state(m, "fa"), sb = await state(m, "fb")
         expectEqual(sa?.status, .stopped); expectEqual(sb?.status, .running)
         // Switching the model on the same engine restarts it, and is not reported as stopping another engine.

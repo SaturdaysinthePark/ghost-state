@@ -6,6 +6,7 @@ import SwiftUI
 struct StartPreview: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
     @AppStorage("skipStartPreview") private var skipWhenFits = false
     let pending: AppModel.PendingStart
 
@@ -84,6 +85,7 @@ struct StartPreview: View {
                 detail: "macOS will compress or swap other apps' memory to make room: they may be slow to switch back to, and the model's first answers slower.")
         case .tooBig:
             row("xmark.octagon", "After it starts", value: "Does not fit", tint: Spectral.danger, detail: i.fit.message)
+            if i.fit.overGPULimit == true { Button("GPU Memory Limit…") { openSettings() }.controlSize(.small).padding(.leading, 44).padding(.bottom, 10) }
         }
     }
 

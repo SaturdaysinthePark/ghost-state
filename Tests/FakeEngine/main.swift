@@ -33,8 +33,53 @@ if let s = arg("--exit-after").flatMap(Double.init) {
     DispatchQueue.global().asyncAfter(deadline: .now() + s) { print("fake-engine: crashing with \(code)"); exit(code) }
 }
 
-let server = HTTPServer(port: port) { req in
+/// stable-diffusion.cpp's picture jobs: four steps over --gen-seconds, then one "picture" per batch_count,
+/// which is the request itself so a check can read what arrived.
+let pictureJobs = LockedBox<[String: (body: JSONValue, started: Date, cancelled: Bool)]>([:])
+
+/// As whisper.cpp's --request-path: everything is under it, and nothing is anywhere else.
+let under = arg("--request-path")
+
+let server = HTTPServer(port: port, bodyLimit: 16 << 20) { req in
+    var req = req
+    if let under {
+        guard req.path.hasPrefix(under + "/") else { return .error(404, "not here") }
+        req.path = String(req.path.dropFirst(under.count))
+        if req.path == "/audio/transcriptions" {
+            // whisper.cpp's own untidy way, with the form and arguments for the check to read.
+            let form = String(decoding: req.body, as: UTF8.self)
+            if form.contains("\r\n\r\nsrt\r\n") { return HTTPResponse(status: 200, headers: ["Content-Type": "application/x-subrip"], body: .data(Data("1\n00:00 --> 00:01\n heard\n\n".utf8))) }
+            if form.contains("\r\n\r\nverbose_json\r\n") {
+                try? await Task.sleep(nanoseconds: UInt64(genSeconds * 1e9))
+                return .json(["text": " Bonjour.\n Ça va ?\n", "language": "french", "duration": 3, "segments": [["id": 0, "start": 0, "end": 1.5, "text": " Bonjour"], ["id": 1, "start": 1.5, "end": 1.6, "text": " "], ["id": 3, "start": 1.5, "end": 1.8, "text": ", les amis."], ["id": 2, "start": 2.25, "end": 3, "text": " Ça va ?"]]] as JSONValue)
+            }
+            return .json(["text": " heard\n you\n", "form": .string(form), "args": .string(CommandLine.arguments.joined(separator: " "))] as JSONValue)
+        }
+    }
+    if req.path.hasPrefix("/sdcpp/v1/jobs/") {
+        let parts = req.path.split(separator: "/").map(String.init)
+        guard let job = pictureJobs.get()[parts[3]] else { return .error(404, "no such job") }
+        if parts.last == "cancel" { print("fake-engine: cancelled"); pictureJobs.update { $0[parts[3]]?.cancelled = true } }
+        let ran = Date().timeIntervalSince(job.started), step = min(4, Int(ran / genSeconds * 4))
+        let done = ran >= genSeconds, prompt = job.body["prompt"]?.stringValue ?? ""
+        var out: [String: JSONValue] = ["id": .string(parts[3]), "status": .string(job.cancelled ? "cancelled" : !done ? "generating" : prompt == "fail" ? "failed" : "completed"),
+            "progress": ["stage": .string(done ? "encoding" : "sampling"), "completed": .number(Double(step)), "total": 4, "unit": "steps", "elapsed_ms": .number(ran * 1000)]]
+        if step > 0, job.body["preview"] != nil { out["preview"] = ["pass": 1, "step": .number(Double(step)), "b64_json": .string("early\(step)")] }
+        if done, prompt == "fail" { out["error"] = ["code": "generation_failed", "message": "out of paint"] }
+        if done, prompt != "fail" {
+            let echo = ((try? JSONEncoder().encode(job.body)) ?? Data()).base64EncodedString()
+            let n = Int(job.body["batch_count"]?.numberValue ?? 1)
+            out["result"] = ["images": .array((0..<n).map { ["index": .number(Double($0)), "b64_json": .string(echo)] })]
+        }
+        return .json(JSONValue.object(out))
+    }
     switch (req.method, req.path) {
+    case ("GET", "/sdcpp/v1/capabilities"): return .json(["model": ["name": "fake"]] as JSONValue)
+    case ("POST", "/sdcpp/v1/img_gen"):
+        let id = "job_" + UUID().uuidString
+        let body = (try? JSONDecoder().decode(JSONValue.self, from: req.body)) ?? .null
+        pictureJobs.update { $0[id] = (body, Date(), false) }
+        return .json(["id": .string(id), "status": "queued"] as JSONValue, status: 202)
     case ("GET", "/health"):
         return Date().timeIntervalSince(started) >= readyAfter
             ? .json(["status": "ok"]) : .error(503, "loading model")

@@ -20,23 +20,33 @@ struct ModelsView: View {
     @State private var quantFilter: String? = nil
     @State private var favoritesOnly = false
     @State private var selection: ModelRecord.ID?
-    @State private var sortOrder = [KeyPathComparator(\ModelRecord.sizeBytes, order: .reverse)]
+    @State private var sortOrder = [KeyPathComparator(\ModelRow.lastUsed, order: .reverse), KeyPathComparator(\ModelRow.model.sizeBytes, order: .reverse)]
+    @State private var uses: [String: ModelUse] = [:]
     @State private var showInspector = false
     @State private var pendingTrash: ModelRecord?
     @State private var showDuplicates = false
     @State private var showUnused = false
 
-    private var filtered: [ModelRecord] {
-        app.models
-            .filter(shownByKind)
-            .filter { engineFilter == nil || $0.engines.contains(engineFilter!) }
-            .filter { sizeFilter == nil || sizeFilter!.contains($0.sizeBytes) }
-            .filter { paramFilter == nil || paramFilter!.contains(billions: Self.billions($0.parameters)) }
-            .filter { quantFilter == nil || $0.quant == quantFilter }
-            .filter { !favoritesOnly || app.isFavorite($0) }
-            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-                || $0.architecture.localizedCaseInsensitiveContains(search) || $0.quant.localizedCaseInsensitiveContains(search) }
-            .sorted(using: sortOrder)
+    /// What Speed and Last used are worked out from: they are worked out again only when this changes.
+    private struct UseKey: Hashable { var models: Int, requests: Int, newest: Date?, jobs: Int, benchmarks: Int }
+    private var useKey: UseKey {
+        UseKey(models: app.models.count, requests: app.requests.count, newest: app.requests.first?.time, jobs: app.activity.count, benchmarks: app.benchmarks.count)
+    }
+
+    private var filtered: [ModelRow] {
+        let shown: [ModelRecord] = app.models.filter { shownByKind($0) && passesFilters($0) }
+        let rows: [ModelRow] = shown.map { ModelRow(model: $0, use: uses[$0.id], running: app.isRunning($0)) }
+        return rows.sorted(using: sortOrder)
+    }
+
+    private func passesFilters(_ m: ModelRecord) -> Bool {
+        if let e = engineFilter, !m.engines.contains(e) { return false }
+        if let s = sizeFilter, !s.contains(m.sizeBytes) { return false }
+        if let p = paramFilter, !p.contains(billions: Self.billions(m.parameters)) { return false }
+        if let q = quantFilter, m.quant != q { return false }
+        if favoritesOnly, !app.isFavorite(m) { return false }
+        guard !search.isEmpty else { return true }
+        return [m.name, m.architecture, m.quant].contains { $0.localizedCaseInsensitiveContains(search) }
     }
 
     private func shownByKind(_ m: ModelRecord) -> Bool {
@@ -83,6 +93,8 @@ struct ModelsView: View {
         }
         .onChange(of: selection) { if selection != nil { showInspector = true } }
         .task { await app.refreshDuplicates() }
+        .task { await app.refreshActivity() }
+        .task(id: useKey) { uses = app.modelUses(app.models) }
         .sheet(isPresented: $showDuplicates) { DuplicatesSheet() }
         .sheet(isPresented: $showUnused) { UnusedSheet() }
         .alert(item: $pendingTrash) { m in
@@ -229,6 +241,7 @@ struct ModelsView: View {
             .contentShape(Capsule())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .accessibilityElement(children: .ignore).accessibilityLabel(on ? "\(title): \(value!)" : title).accessibilityAddTraits(.isButton)
     }
 
     /// "35B-A3B" → 35, "270M" → 0.27: the first number in the label, in billions. Nil when it has none.
@@ -246,45 +259,56 @@ struct ModelsView: View {
         }
     }
 
+    @TableColumnBuilder<ModelRow, KeyPathComparator<ModelRow>> private var nameColumns: some TableColumnContent<ModelRow, KeyPathComparator<ModelRow>> {
+        TableColumn("Name", value: \.model.name) { r in
+            let m = r.model
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
+                // Always a second line, so every row is the same height: who made it, and what it is.
+                Text(Array(NSOrderedSet(array: [m.publisherLabel(), ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
+                        .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .help(m.path)
+        }
+        // The name takes whatever the other columns leave: they stop growing at their max (UI-05).
+        .width(min: 180, ideal: 224)
+        TableColumn(Text(Image(systemName: "star"))) { r in FavoriteStar(model: r.model).environment(app) }
+            .width(28)
+    }
+
+    @TableColumnBuilder<ModelRow, KeyPathComparator<ModelRow>> private var plainColumns: some TableColumnContent<ModelRow, KeyPathComparator<ModelRow>> {
+        TableColumn("Size", value: \.model.sizeBytes) { r in
+            Text(r.model.sizeLabel).monospacedDigit().foregroundStyle(r.model.sizeBytes == 0 ? .secondary : .primary)
+        }
+        .width(min: 58, ideal: 66, max: 90)
+        TableColumn("Runs on") { r in
+            let m = r.model
+            let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
+            let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
+            Text(text)
+                .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
+                .lineLimit(1)
+                .help(m.enginesNotInstalled.isEmpty ? text
+                      : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
+        }
+        .width(min: 90, ideal: 124, max: 320)
+        TableColumn("Kind", value: \.model.kind.rawValue) { r in KindBadge(kind: r.model.kind) }
+            .width(min: 84, ideal: 92, max: 120)
+        TableColumn("Params", value: \.model.parameters) { r in Text(r.model.parameters).monospacedDigit() }
+            .width(min: 52, ideal: 60, max: 90)
+    }
+
     private var table: some View {
-        Table(filtered, selection: $selection, sortOrder: $sortOrder) {
-            TableColumn("Name", value: \.name) { m in
-                HStack(spacing: 8) {
-                    Image(systemName: m.kind.symbol).foregroundStyle(m.kind.tint).frame(width: 16)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(ModelNames.title(m)).lineLimit(1).truncationMode(.middle)
-                        // Always a second line, so every row is the same height: who made it, and what it is.
-                        Text(Array(NSOrderedSet(array: [m.sourceLabel, ModelNames.chip(m), m.usesSummary.isEmpty ? "" : "with \(m.usesSummary)"]
-                                .filter { !$0.isEmpty })).compactMap { $0 as? String }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    if app.isRunning(m) { StatusPill(text: "Running", color: .green) }
-                }
-                .help(m.path)
-            }
-            // The name takes whatever the other columns leave: they stop growing at their max (UI-05).
-            .width(min: 220, ideal: 420)
+        let fastest = uses.values.compactMap { $0.speed?.tokensPerSecond }.max() ?? 1
+        return Table(filtered, selection: $selection, sortOrder: $sortOrder) {
+            nameColumns
             // A table cell is built apart from the rest of the window: hand it the model explicitly.
-            TableColumn(Text(Image(systemName: "star"))) { m in FavoriteStar(model: m).environment(app) }
-                .width(28)
-            TableColumn("Size", value: \.sizeBytes) { m in
-                Text(m.sizeLabel).monospacedDigit().foregroundStyle(m.sizeBytes == 0 ? .secondary : .primary)
-            }
-                .width(min: 60, ideal: 80, max: 100)
-            TableColumn("Runs on") { m in
-                let missing = m.enginesNotInstalled.isEmpty ? "" : "Needs " + m.enginesNotInstalled.map(app.engineName).joined(separator: " or ")
-                let text = !m.engines.isEmpty ? m.engines.map(app.engineName).joined(separator: ", ") : missing.isEmpty ? m.notRunReason : missing
-                Text(text)
-                    .foregroundStyle(m.engines.isEmpty ? .tertiary : .primary)
-                    .lineLimit(1)
-                    .help(m.enginesNotInstalled.isEmpty ? text
-                          : text + (m.engines.isEmpty ? "" : "; also ") + m.enginesNotInstalled.map(app.engineName).joined(separator: ", ") + " (not installed)")
-            }
-            .width(min: 80, ideal: 140, max: 220)
-            TableColumn("Kind", value: \.kind.rawValue) { m in KindBadge(kind: m.kind) }
-                .width(min: 90, ideal: 110, max: 130)
-            TableColumn("Params", value: \.parameters) { m in Text(m.parameters).monospacedDigit() }
-                .width(min: 60, ideal: 70, max: 90)
+            TableColumn("Speed", value: \.speed) { r in SpeedCell(row: r, fastest: fastest).environment(app) }
+                .width(min: 100, ideal: 132, max: 210)
+            TableColumn("Last used", value: \.lastUsed) { r in LastUsedCell(row: r) }
+                .width(min: 84, ideal: 96, max: 130)
+            plainColumns
         }
         // No striped empty rows under the last model.
         .alternatingRowBackgrounds(.disabled)
@@ -319,6 +343,66 @@ struct ModelsView: View {
                            message: search.isEmpty ? "Add a folder with models in Settings." : "Try a different search or kind.")
             }
         }
+    }
+}
+
+/// One line of the Models table: the model, how fast it has been and when it was last used.
+struct ModelRow: Identifiable {
+    let model: ModelRecord
+    let use: ModelUse?
+    let running: Bool
+    var id: String { model.id }
+    /// For sorting: running first, never used last.
+    var lastUsed: Date { running ? .distantFuture : use?.last ?? .distantPast }
+    var speed: Double { use?.speed?.tokensPerSecond ?? (model.kind == .text ? -1 : -2) }
+}
+
+/// The fastest speed measured for a model, and the engine it was measured on.
+private struct SpeedCell: View {
+    @Environment(AppModel.self) private var app
+    let row: ModelRow
+    let fastest: Double
+    var body: some View {
+        if let s = row.use?.speed, let e = row.use?.engineID {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    (Text(String(format: "%.0f", s.tokensPerSecond)).fontWeight(.semibold) + Text(" tok/s").foregroundStyle(.secondary)).monospacedDigit().fixedSize()
+                    HalftoneBar(segments: [.init(fraction: s.tokensPerSecond / fastest, color: Spectral.mint)], height: 8)
+                        .frame(minWidth: 0, maxWidth: 90).accessibilityHidden(true)
+                }
+                Text("on \(app.engineName(e))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .help(s.benchmarked ? "Its last benchmark on \(app.engineName(e)), the fastest engine it has been measured on"
+                  : "The middle of the answers it gave on \(app.engineName(e)), the fastest engine it has been measured on")
+        } else if row.model.kind == .text, !row.model.engines.isEmpty {
+            Text("Not measured").rowInk(Spectral.inkTertiary).help("Start it and press Benchmark in Engines, or use it a few times")
+        } else {
+            Text("—").foregroundStyle(.tertiary).accessibilityLabel("No speed")
+                .help(row.model.engines.isEmpty ? "No engine here runs it" : "Speed in tokens is for models that write text")
+        }
+    }
+}
+
+private struct LastUsedCell: View {
+    let row: ModelRow
+    var body: some View {
+        if row.running {
+            Text("Running").fontWeight(.semibold).rowInk(Spectral.ok)
+        } else if let d = row.use?.last {
+            Text(Self.when(d)).lineLimit(1).monospacedDigit().help(d.formatted(date: .complete, time: .shortened))
+        } else {
+            Text("Not in 30 days").lineLimit(1).rowInk(Spectral.inkTertiary)
+                .help("Not started and not asked anything through Ghost State in the last 30 days, which is as far back as it remembers")
+        }
+    }
+
+    /// "4 min ago", "Yesterday", "Monday" within the week, else "Dec 12".
+    static func when(_ d: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current, days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: now)).day ?? 0
+        if now.timeIntervalSince(d) < 60 { return "Just now" }
+        if days == 0 { return d.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)) }
+        if days == 1 { return "Yesterday" }
+        return days < 7 ? d.formatted(.dateTime.weekday(.wide)) : d.formatted(.dateTime.month(.abbreviated).day())
     }
 }
 
@@ -396,7 +480,7 @@ struct ModelInspector: View {
                 if let c = model.contextLength { row("Longest context", "\(Fmt.tokens(c)) tokens") }
                 row("Found in", model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
                 if model.kind == .text {
-                    row("Last used", app.lastUsed(model).map { $0.formatted(.relative(presentation: .named)) } ?? "Not by a tool yet")
+                    row("Last used", app.modelUses([model])[model.id]?.last.map { $0.formatted(.relative(presentation: .named)) } ?? "Not in the last 30 days")
                 }
                 if !model.companions.isEmpty {
                     GridRow(alignment: .firstTextBaseline) {
@@ -475,8 +559,11 @@ struct ModelInspector: View {
 
     private var whyNotRunnable: String {
         switch model.kind {
-        case .image: return "Image models run in ComfyUI. Install ComfyUI (Engines) to start this model."
-        case .speech, .voice: return "MLX Audio runs speech and voice models as MLX folders; tools reach them at /v1/audio on Ghost State's address."
+        case .image:
+            let folder = Files.isDirectory(atPath: model.path)
+            if case .incompatible(let why) = folder ? MFluxAdapter().compatibility(with: model) : SDCppAdapter().compatibility(with: model) { return why + " ComfyUI (Engines) runs most others." }
+            return "Install \(folder ? "mflux" : "stable-diffusion.cpp") or ComfyUI on the Engines screen to run this model."
+        case .speech, .voice: return "MLX Audio runs speech and voice models as MLX folders, and whisper.cpp runs Whisper as ggml-….bin files. Discover has both."
         case .draft: return "A draft model speeds up a bigger model; it is not run on its own."
         case .component: return "This file is used alongside a model, not on its own."
         case .threeD: return "Install its app on the Engines screen to run it."
@@ -492,7 +579,7 @@ struct ModelInspector: View {
                   systemImage: "apple.logo")
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             if let c = model.contextLength {
-                Text("Holds about \(Fmt.tokens(c)) tokens at once, prompt and answer together. Answers in text; it doesn't call tools.")
+                Text("Holds \(Fmt.tokens(c)) tokens · doesn't call tools").help("That is the prompt and the answer together. It answers in text only.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
             }
             if app.isRunning(model) {
@@ -539,6 +626,12 @@ struct ModelInspector: View {
                             .help("A small model of the same family drafts tokens that the big one checks: same answers, often much faster.")
                     }
                 }
+                if engineID == "omlx", MTPHead.isIn(model) {
+                    settingRow("Draft") {
+                        Dropdown([(false, "Off"), (true, "Built in")], selection: Binding(get: { app.tuning(model.id).drafting == true }, set: { v in app.setTuning(model.id) { $0.drafting = v ? true : nil } }))
+                            .help("The model guesses a few words ahead with a part of its own, then checks them: same answers, often faster. Leave it off when several requests come at once. Needs the model restarted.")
+                    }
+                }
                 if engineID == "splash" {
                     settingRow("Memory cap") {
                         HStack {
@@ -551,6 +644,7 @@ struct ModelInspector: View {
                 if model.companions.visionProjector != nil {
                     settingRow("Images") { Toggle("Read images (vision)", isOn: $vision).toggleStyle(.checkbox) }
                 }
+                if model.kind == .text { TuningRows(model: model, engineID: engineID) }
             }
             .font(.callout)
 
@@ -581,8 +675,8 @@ struct ModelInspector: View {
                 if let note = app.engineBusyNote {
                     Text(note).font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
-                if let other = app.runningEngine, other.run?.modelID != model.id {
-                    Text("Stops \(other.run?.modelName ?? other.name) first.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                if let effect = app.startEffect(model) {
+                    Text(effect.text + ".").font(.caption).foregroundStyle(effect.stops ? Spectral.amber : Spectral.ok)
                 }
             }
             if model.kind == .text {
@@ -703,7 +797,8 @@ struct ModelInspector: View {
             } else if let job = app.runningJob(kind: "join", about: model) {
                 ProgressView(value: job.progress ?? 0) { Text("Making a one-file copy…") }
             } else {
-                Text("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy (\(Fmt.disk(model.sizeBytes + extra)) of disk space); the original stays as it is.")
+                Text("Needs a one-file copy, \(Fmt.disk(model.sizeBytes + extra))")
+                    .help("\(names) needs this model as one file, but it comes as \(model.parts.isEmpty ? "a model plus a separate engram table" : "\(model.parts.count + 1) parts"). Ghost State can join them into a copy; the original stays as it is.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Make a one-file copy") { app.join(model) }
                     .disabled(app.runningJobs.contains { $0.kind == "join" })
@@ -746,7 +841,9 @@ struct DuplicatesSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("These files are byte-for-byte the same model, kept by different apps or folders. The first in each group is the one to keep (the one in use, else Ghost State's own copy, else the oldest). Apps that used a removed copy will need to be pointed at the kept one.")
+            // Stays: what removing a copy does to other apps. How the one to keep is chosen is in the hover.
+            Text("Apps that used a removed copy need to be pointed at the kept one.")
+                .help("These files are byte-for-byte the same model, kept by different apps or folders. The first in each group is the one to keep: the one in use, else Ghost State's own copy, else the oldest.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if app.duplicates.isEmpty {
                 EmptyState(title: "No copies left", systemImage: "checkmark.circle", message: "Every model is stored once.")
@@ -808,7 +905,8 @@ struct UnusedSheet: View {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
-            Text("Not started in Ghost State or asked for by a tool in the last 30 days (as far back as Ghost State remembers), and on disk for longer than that. Other apps may still use them, so check before removing.")
+            Text("Other apps may still use them, so check before removing.")
+                .help("Not started in Ghost State or asked for by a tool in the last 30 days, which is as far back as it remembers, and on disk for longer than that.")
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
             if unused.isEmpty {
                 EmptyState(title: "Nothing left to review", systemImage: "checkmark.circle", message: "Every model has been used recently.")
@@ -1004,5 +1102,60 @@ enum ParamBand: String, CaseIterable, Identifiable {
         case .to30: return b >= 10 && b <= 30
         case .over30: return b > 30
         }
+    }
+}
+
+/// How one model answers and how it is kept running: rows of the model panel's settings grid. Each is
+/// saved as it is chosen, and used for the app, the command line and every tool.
+struct TuningRows: View {
+    @Environment(AppModel.self) private var app
+    let model: ModelRecord
+    let engineID: String
+
+    var body: some View {
+        let t = app.tuning(model.id)
+        heading("Answers", "Used when a request doesn't set its own. A tool that sends a temperature, say, keeps it. They apply from the next request.")
+        row("Temperature", "Lower is steadier, higher is more varied.") {
+            Dropdown(choices(t.temperature, [0, 0.2, 0.4, 0.6, 0.7, 0.8, 1, 1.2]) { String(format: "%g", $0) }, selection: bind(\.temperature))
+        }
+        row("Top P", "Only the likeliest words, together this probable, are considered.") {
+            Dropdown(choices(t.topP, [0.8, 0.9, 0.95, 1]) { String(format: "%g", $0) }, selection: bind(\.topP))
+        }
+        row("Top K", "Only this many of the likeliest words are considered.") {
+            Dropdown(choices(t.topK, [0, 20, 40, 64]) { $0 == 0 ? "Off" : "\($0)" }, selection: bind(\.topK))
+        }
+        row("Longest answer", "An answer is cut off here.") {
+            Dropdown(choices(t.maxTokens, [1024, 2048, 4096, 8192, 16384, 32768], none: "No limit") { "\(Fmt.tokens($0)) tokens" }, selection: bind(\.maxTokens))
+        }
+        heading("Running", nil)
+        if ModelTuning.parallelEngines.contains(engineID) {
+            row("At once", "How many requests are answered together. More share the context, and each is slower. Needs the model restarted.") {
+                Dropdown(choices(t.parallel, [1, 2, 4, 8, 16]) { $0 == 1 ? "1 request" : "\($0) requests" }, selection: bind(\.parallel))
+            }
+        }
+        row("When idle", "When it is stopped to free memory.") {
+            Dropdown(choices(t.idleMinutes, [0, 15, 30, 60, 120], none: "As in Settings (\(app.idleMinutes.map { "\($0) min" } ?? "never"))") { $0 == 0 ? "Never stop" : "Stop after \($0) min" },
+                     selection: bind(\.idleMinutes))
+                .disabled(t.keepLoaded == true)
+        }
+        GridRow { Color.clear.frame(width: 1, height: 1); KeepLoadedButton(modelID: model.id) }
+    }
+
+    private func heading(_ title: String, _ help: String?) -> some View {
+        Text(title).font(.callout.weight(.semibold)).padding(.top, 6).gridCellColumns(2).help(help ?? "")
+    }
+    private func row<C: View>(_ label: String, _ help: String, @ViewBuilder _ content: () -> C) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(Spectral.inkSecondary).gridColumnAlignment(.leading)
+            content().help(help)
+        }
+    }
+    /// Default first, then the usual values, with the saved one among them when it is another.
+    private func choices<V: Comparable & Hashable>(_ saved: V?, _ usual: [V], none: String = "Default", _ name: (V) -> String) -> [(V?, String)] {
+        let all = Set(usual + (saved.map { [$0] } ?? [])).sorted()
+        return [(nil, none)] + all.map { (Optional($0), name($0)) }
+    }
+    private func bind<V>(_ key: WritableKeyPath<ModelTuning, V?>) -> Binding<V?> {
+        Binding(get: { app.tuning(model.id)[keyPath: key] }, set: { v in app.setTuning(model.id) { $0[keyPath: key] = v } })
     }
 }

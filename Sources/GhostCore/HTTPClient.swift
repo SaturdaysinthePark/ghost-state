@@ -13,6 +13,7 @@ public enum HTTPClient {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        EngineKeys.authorize(&req)
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(body)
@@ -28,11 +29,13 @@ public enum HTTPClient {
     }
 
     /// POSTs a body as is (audio, a multipart form) and returns the answer with its content type.
-    public static func post(_ url: URL, body: Data, contentType: String, timeout: Double) async throws -> (status: Int, body: Data, contentType: String) {
+    public static func post(_ url: URL, body: Data, contentType: String, timeout: Double, headers: [String: String] = [:]) async throws -> (status: Int, body: Data, contentType: String) {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
+        EngineKeys.authorize(&req)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
@@ -53,6 +56,7 @@ public enum HTTPClient {
                 req.httpMethod = "POST"
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                EngineKeys.authorize(&req)
                 req.httpBody = try? JSONEncoder().encode(body)
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = timeout

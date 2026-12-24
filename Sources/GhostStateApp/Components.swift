@@ -65,7 +65,7 @@ extension EngineRunStatus {
         case .starting: return "Starting"
         case .running: return "Running"
         case .stopping: return "Stopping"
-        case .external: return "Running outside Ghost State"
+        case .external: return "Port in use"
         }
     }
     var color: Color {
@@ -75,6 +75,18 @@ extension EngineRunStatus {
         case .external: return Spectral.lilac
         case .stopped: return Spectral.inkTertiary
         }
+    }
+}
+
+extension EngineState {
+    /// The status in words. "External" is two things: an app like Ollama running on its own, which Ghost
+    /// State uses, and some other program on the port an engine needs.
+    var statusLabel: String { status == .external && isService ? "Already running" : status.label }
+    /// What that means for the person; nil when the status says it all.
+    var statusNote: String? {
+        guard status == .external else { return nil }
+        return isService ? "\(name) is running on its own, with no model Ghost State started. Starting one of its models uses it as it is."
+            : "Another program is using the port \(name) needs, so a model can't start on it until that program quits. Other engines aren't affected."
     }
 }
 
@@ -144,13 +156,14 @@ extension ModelKind {
 }
 
 struct KindBadge: View {
+    @Environment(\.backgroundProminence) private var prominence
     let kind: ModelKind
     var body: some View {
         Label(kind.label, systemImage: kind.symbol)
             .font(.caption.weight(.medium))
-            .foregroundStyle(kind.tint)
+            .rowInk(kind.tint)
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(kind.tint.opacity(0.12), in: Capsule())
+            .background(prominence == .increased ? Color.white.opacity(0.2) : kind.tint.opacity(0.12), in: Capsule())
             .labelStyle(.titleAndIcon)
             .fixedSize()
     }
@@ -158,22 +171,15 @@ struct KindBadge: View {
 
 // MARK: memory
 
-/// Unified memory as one dot bar: wired, compressed, other used; the faint floor is what is free.
+/// Memory now as one bar: macOS, apps and the running models; the empty dots are free.
 struct MemoryBar: View {
-    let memory: MemoryInfo
+    let parts: MemoryParts
     var height: CGFloat = 14
     var body: some View {
-        HalftoneBar(segments: MemoryBar.segments(memory), height: height)
+        HalftoneBar(segments: MemoryTint.segments(parts), height: height)
+            .help("macOS \(Fmt.memory(parts.macOS)) · apps \(Fmt.memory(parts.apps)) · models \(Fmt.memory(parts.models)) · free \(Fmt.memory(parts.free))")
             .accessibilityElement()
-            .accessibilityLabel("Memory: \(Fmt.memory(memory.availableBytes)) available of \(ByteFormat.macMemory(memory.totalBytes))")
-    }
-    static func segments(_ m: MemoryInfo) -> [HalftoneBar.Segment] {
-        let total = max(Double(m.totalBytes), 1)
-        let wired = Double(m.wiredBytes) / total, compressed = Double(m.compressedBytes) / total
-        let other = max(0, 1 - Double(m.availableBytes) / total - wired - compressed)
-        // Compressed memory is app memory squeezed: the apps colour, half the dots, next to the apps.
-        return [.init(fraction: wired, color: Spectral.lilac), .init(fraction: other, color: Spectral.cobalt),
-                .init(fraction: compressed, color: Spectral.cobalt, sparse: true)]
+            .accessibilityLabel("Memory: \(Fmt.memory(parts.free)) free of \(ByteFormat.macMemory(parts.total))")
     }
 }
 

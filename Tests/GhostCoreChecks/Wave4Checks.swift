@@ -247,6 +247,20 @@ func makeLinkChecks() -> [Check] { [
             expect(done.error?.contains("cannot read this model's vision") == true, done.error ?? "nil")
         }
     }),
+    ("router: a model whose picture part the engine can't read starts without it for a tool, and says why when started by hand", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort(), picturesFail: true)])
+        defer { h.server.stop() }
+        guard let model = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "no Tiny model"); return }
+        for _ in 0..<2 {   // the second time it knows
+            let run = try await h.service.ensureRunning(model)
+            expectEqual(run.modelID, model.id)
+            _ = try await h.service.engines.stop(engineID: "fa")
+        }
+        let failed = try await h.client.state().jobs.filter { $0.status == .failed }
+        expect(failed.isEmpty, "no failure shown")
+        let byHand = try await h.client.job(try await h.client.start(engineID: "fa", modelID: model.id).id, wait: true)
+        expectEqual(byHand.failure?.reason, .visionPartUnsupported)
+    }),
     ("requests: a tool that hangs up is cancelled, not failed; an engine error still is", {
         func rec(_ status: Int) -> RequestRecord {
             RequestRecord(time: Date(), model: "m", engine: "e", tool: "OpenCode", api: "openai", promptTokens: nil, completionTokens: nil,
@@ -330,7 +344,9 @@ func makeLinkChecks() -> [Check] { [
         var muse = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch", pipelineTag: "image-text-to-text"); muse.tags = ["executorch", "muse-inference"]
         let nothing = HubModel(id: "o/Diffusion", pipelineTag: "text-to-image")
         expectEqual(runs(gguf), ["llamacpp", "splash", "magnitude"])
-        expectEqual(runs(mlx), ["mlx", "splash"])
+        expectEqual(runs(mlx), ["mlx", "omlx", "rapidmlx", "splash"])
+        var sees = mlx; sees.tags = ["image-text-to-text"]
+        expect(runs(sees).contains("mlx-vlm"), "models with vision")
         expectEqual(runs(voice), ["mlx-audio"])
         expectEqual(runs(muse), ["muse"])
         expectEqual(runs(nothing), [])
@@ -443,7 +459,7 @@ func makeRecipeChecks() -> [Check] { [
         expectEqual(EngineUpdates.formulaVersion(splashRB), "1.9.0")
         expectEqual(EngineUpdates.formulaVersion("  url \"https://x.org/a.tar.gz\"\n  version \"2.1\"\n"), "2.1")
         expectEqual(EngineUpdates.formulaVersion("  url \"https://github.com/o/r/archive/refs/tags/v0.4.12.tar.gz\"\n"), "0.4.12")
-        expectEqual(EngineUpdates.command(for: LlamaCppAdapter()), ["brew", "upgrade", "llama.cpp"])
+        expectEqual(EngineUpdates.command(for: LlamaCppAdapter(onPath: { "/b/" + $0 })), ["brew", "upgrade", "llama.cpp"])
         expectEqual(EngineUpdates.command(for: MLXAdapter()), ["uv", "tool", "upgrade", "mlx-lm"])
         expectEqual(EngineUpdates.command(for: AppleOnDeviceAdapter()), nil)   // updates with macOS
         let lms = await EngineUpdates.check(AppleOnDeviceAdapter(executable: "/nonexistent"))

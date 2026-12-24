@@ -127,21 +127,75 @@ struct HoldToConfirmButton: View {
     }
 }
 
-/// A rounded border of points circulating around a card: the "live" model card and the
-/// connected-tool pill. Still dots under Reduce Motion.
+/// Something that moves all the time, drawn by a plain view on its own timer. As a SwiftUI `Canvas`, every frame had
+/// the whole page it sits on laid out again, which cost far more than the drawing. It takes no clicks.
+struct MovingDrawing: NSViewRepresentable {
+    /// Frames a second; 0 holds still.
+    var rate: Double
+    /// Draws at a time in seconds, from the top left.
+    let draw: (CGContext, CGSize, Double) -> Void
+
+    final class Surface: NSView {
+        var drawing: ((CGContext, CGSize, Double) -> Void)?
+        var rate = 0.0 { didSet { if rate != oldValue { restart() } } }
+        private var timer: Timer?
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            guard let g = NSGraphicsContext.current?.cgContext else { return }
+            drawing?(g, bounds.size, Date().timeIntervalSinceReferenceDate)
+        }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); restart() }
+
+        private func restart() {
+            timer?.invalidate()
+            timer = nil
+            guard rate > 0, window != nil else { return }
+            let t = Timer(timeInterval: 1 / rate, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.needsDisplay = true }
+            }
+            t.tolerance = 0.1 / rate
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface {
+        let v = Surface()
+        v.wantsLayer = true
+        v.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        return v
+    }
+    func updateNSView(_ v: Surface, context: Context) {
+        v.drawing = draw
+        v.rate = rate
+        v.needsDisplay = true
+    }
+    static func dismantleNSView(_ v: Surface, coordinator: ()) { v.rate = 0 }
+}
+
+private extension CGContext {
+    func fill(_ path: Path, _ color: Color) {
+        addPath(path.cgPath)
+        setFillColor(NSColor(color).cgColor)
+        fillPath()
+    }
+}
+
 struct ParticleBorder: ViewModifier {
     var radius: CGFloat = Spectral.Radius.card
     var colors: [Color] = [Spectral.mint, Spectral.cobalt, Spectral.lilac, Spectral.cyan]
     var active: Bool = true
+    /// Off, the points are there but hold still: a model that is loaded but idle has nothing to show moving.
+    var moving: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.overlay {
             if active {
-                TimelineView(.animation(minimumInterval: 1 / 20, paused: reduceMotion || !Motion.shared.lively)) { ctx in
-                    Canvas { g, size in
-                        draw(g, size: size, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate)
-                    }
+                MovingDrawing(rate: reduceMotion || !moving || !Motion.shared.lively ? 0 : 15) { g, size, t in
+                    draw(g, size: size, t: reduceMotion ? 0 : t)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -151,21 +205,26 @@ struct ParticleBorder: ViewModifier {
 }
 
 extension ParticleBorder {
-    func draw(_ g: GraphicsContext, size: CGSize, t: Double) {
+    func draw(_ g: CGContext, size: CGSize, t: Double) {
         let ring = PerimeterCache.points(size: size, radius: radius)
         let n: Int = max(1, ring.count / 4)
         guard ring.count > 1 else { return }
-        var glow = g
-        glow.addFilter(.blur(radius: 2.5))
+        // Gathered into one path for each colour and brightness: filling some 800 dots one by one, with a blur over
+        // them, took most of the time Overview used.
+        let levels = 5
+        var dots = Array(repeating: Path(), count: colors.count * levels), glow = Array(repeating: Path(), count: colors.count)
         for k in 0..<n {
             let f: Double = (Double(k) / Double(n) + t * 0.025).truncatingRemainder(dividingBy: 1)
             let p: CGPoint = ring[min(ring.count - 1, Int(f * Double(ring.count)))]
             let wave: Double = 0.5 + 0.5 * sin(Double(k) * 0.35 - t * 2.2)
-            let c: Color = colors[(k * colors.count * 3 / n) % colors.count]
+            let c = (k * colors.count * 3 / n) % colors.count
             let r: CGFloat = 0.8 + 0.7 * CGFloat(wave)
-            let dot = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-            g.fill(dot, with: .color(c.opacity(0.3 + 0.7 * wave)))
-            if wave > 0.8 { glow.fill(dot, with: .color(c.opacity(0.6))) }
+            dots[c * levels + min(levels - 1, Int(wave * Double(levels)))].addRect(CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+            if wave > 0.8 { glow[c].addEllipse(in: CGRect(x: p.x - 3.2, y: p.y - 3.2, width: 6.4, height: 6.4)) }
+        }
+        for c in colors.indices {
+            g.fill(glow[c], (colors[c].opacity(0.16)))
+            for l in 0..<levels { g.fill(dots[c * levels + l], (colors[c].opacity(0.3 + 0.7 * (Double(l) + 0.5) / Double(levels)))) }
         }
     }
 }
@@ -236,8 +295,8 @@ enum PerimeterCache {
 }
 
 extension View {
-    func particleBorder(radius: CGFloat = Spectral.Radius.card, active: Bool = true) -> some View {
-        modifier(ParticleBorder(radius: radius, active: active))
+    func particleBorder(radius: CGFloat = Spectral.Radius.card, active: Bool = true, moving: Bool = true) -> some View {
+        modifier(ParticleBorder(radius: radius, active: active, moving: moving))
     }
 }
 
@@ -250,18 +309,20 @@ struct GhostOrb: View {
     var size: CGFloat = 120
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let points: [(Double, Double, Double)] = {
-        let n = 520, g = Double.pi * (3 - 5.0.squareRoot())
+    /// Fewer points on a small ghost, where 520 of them run together anyway.
+    private static let points = sphere(520), few = sphere(150)
+    private static func sphere(_ n: Int) -> [(Double, Double, Double)] {
+        let g = Double.pi * (3 - 5.0.squareRoot())
         return (0..<n).map { i in
             let y = 1 - (Double(i) / Double(n - 1)) * 2, r = (1 - y * y).squareRoot(), th = g * Double(i)
             return (cos(th) * r, y, sin(th) * r)
         }
-    }()
+    }
 
     var body: some View {
         // Generating: smooth while it can be seen. Idle: a slow breath, only while Ghost State is in front.
-        TimelineView(.animation(minimumInterval: mode == .idle ? 1 / 12 : 1 / 30, paused: orbPaused)) { ctx in
-            Canvas { g, sz in draw(g, sz, t: reduceMotion ? 0 : ctx.date.timeIntervalSinceReferenceDate) }
+        MovingDrawing(rate: orbPaused ? 0 : mode == .idle || size < 40 ? 10 : 24) { g, sz, t in
+            draw(g, sz, t: reduceMotion ? 0 : t)
         }
         .frame(width: size, height: size)
         .accessibilityElement()
@@ -270,6 +331,7 @@ struct GhostOrb: View {
 
     private var orbPaused: Bool {
         if reduceMotion || mode == .stopped { return true }
+        if size < 40, mode == .idle { return true }   // the toolbar's: too small to see it breathe, and each frame has the toolbar laid out again
         let motion = Motion.shared
         return mode == .idle ? !motion.lively : !motion.visible
     }
@@ -283,7 +345,7 @@ struct GhostOrb: View {
         }
     }
 
-    private func draw(_ g: GraphicsContext, _ sz: CGSize, t: Double) {
+    private func draw(_ g: CGContext, _ sz: CGSize, t: Double) {
         let cx = sz.width / 2, cy = sz.height / 2, R = min(sz.width, sz.height) * 0.36
         let speed: Double = mode == .generating ? 0.9 : 0.25
         let a = t * speed, tilt = 0.35
@@ -291,15 +353,17 @@ struct GhostOrb: View {
         var gather: Double = 1
         if case .loading(let p) = mode { gather = 0.25 + 0.75 * max(0, min(1, p)) }
         // Core glow.
-        var core = g
-        core.addFilter(.blur(radius: R * 0.35))
-        core.fill(Path(ellipseIn: CGRect(x: cx - R * 0.6, y: cy - R * 0.6, width: R * 1.2, height: R * 1.2)),
-                  with: .color(accent.opacity(mode == .stopped ? 0.08 : mode == .generating ? 0.45 : 0.28)))
+        let glow = accent.opacity(mode == .stopped ? 0.08 : mode == .generating ? 0.45 : 0.28)
+        let stops = [glow, glow.opacity(0.6), glow.opacity(0)].map { NSColor($0).cgColor } as CFArray
+        if let fade = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: stops, locations: [0, 0.5, 1]) {
+            g.drawRadialGradient(fade, startCenter: CGPoint(x: cx, y: cy), startRadius: 0, endCenter: CGPoint(x: cx, y: cy), endRadius: R, options: [])
+        }
         var near = Path(), far = Path()
-        for (i, p) in Self.points.enumerated() {
+        let sa = sin(a), ca = cos(a), st = sin(tilt), ct = cos(tilt)
+        for (i, p) in (size < 40 ? Self.few : Self.points).enumerated() {
             // Rotate about Y, then tilt about X.
-            let x1 = p.0 * cos(a) + p.2 * sin(a), z1 = -p.0 * sin(a) + p.2 * cos(a)
-            let y2 = p.1 * cos(tilt) - z1 * sin(tilt), z2 = p.1 * sin(tilt) + z1 * cos(tilt)
+            let x1 = p.0 * ca + p.2 * sa, z1 = -p.0 * sa + p.2 * ca
+            let y2 = p.1 * ct - z1 * st, z2 = p.1 * st + z1 * ct
             var scatter = 1.0
             if gather < 1 {
                 let h = sin(Double(i) * 12.9898) * 43758.5453
@@ -312,8 +376,8 @@ struct GhostOrb: View {
             if depth > 0.45 { near.addEllipse(in: rect) } else { far.addEllipse(in: rect) }
         }
         let dim = mode == .stopped ? 0.35 : 1
-        g.fill(far, with: .color(Spectral.ink.opacity(0.22 * dim)))
-        g.fill(near, with: .color(accent.opacity(0.95 * dim)))
+        g.fill(far, (Spectral.ink.opacity(0.22 * dim)))
+        g.fill(near, (accent.opacity(0.95 * dim)))
         // Vapour while generating: a few points drifting up off the top.
         if mode == .generating {
             for k in 0..<10 {
@@ -322,8 +386,7 @@ struct GhostOrb: View {
                 let off = (h - floor(h) - 0.5) * R * 1.2
                 let px = cx + off + sin(t + Double(k)) * 3, py = cy - R * 0.95 - life * R * 0.9
                 let r = 1.6 * (1 - life) + 0.3
-                g.fill(Path(ellipseIn: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)),
-                       with: .color(accent.opacity((1 - life) * (1 - life) * 0.8)))
+                g.fill(Path(ellipseIn: CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)), (accent.opacity((1 - life) * (1 - life) * 0.8)))
             }
         }
     }

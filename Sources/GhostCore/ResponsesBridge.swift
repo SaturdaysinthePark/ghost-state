@@ -375,6 +375,7 @@ public enum ResponsesBridge {
         let translated = chatRequest(from: request)
         guard case .object(var chat) = translated.chat else { return error(400, "Bad request") }
         chat["model"] = .string(target.run.servedModelName)
+        await router.tune(&chat, for: target.model, tool: tool)
         let url = URL(string: target.run.baseURL + "/chat/completions")!
         let engines = router.service.engines
         let engineID = target.run.engineID

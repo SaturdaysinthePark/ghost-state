@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import GhostCore
 
 /// A service plus a router on random ports, with fake engines.
@@ -184,6 +185,23 @@ func makeRouterChecks() -> [Check] { [
         // Zed's is a fragment: it says where in the file it goes.
         let zed = ConnectGuide.snippet(for: .zed, model: "Qwen3.6", port: 47821, contextTokens: 32768)
         expect(zed.instructions.contains("inside the outer { }"), zed.instructions)
+    }),
+    ("connect: the list of tools, what each last used and how much", {
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3600)
+        func req(_ tool: String, _ hoursAgo: Double, _ model: String = "M", tokens: Int = 10, status: Int = 200) -> RequestRecord {
+            RequestRecord(time: now.addingTimeInterval(-hoursAgo * 3600), model: model, engine: "e", tool: tool, api: "openai", promptTokens: 1, completionTokens: tokens, seconds: 1, timeToFirstToken: nil, status: status)
+        }
+        let list = ToolUse.list(installed: [.claudeCode, .codex, .xcode], chosen: .zed, requests: [
+            req("Claude Code", 0.5, "New"), req("Claude Code", 2, "Old", tokens: 5), req("Claude Code", 50), req("Claude Code", 24 * 9),
+            req("Codex", 0.2, status: 503), req("Codex", 30, "Good"), req("Python", 40), req("Ghost State Chat", 1), req("Ghost State Images", 1), req("Other", 3), req("MyApp", 3)
+        ].reversed(), now: now)
+        expectEqual(list.map(\.title), ["Claude Code", "Codex CLI", "Xcode", "Zed", "Python", ToolUse.unnamedTitle, "MyApp", ToolUse.ownTitle])
+        let claude = list[0], codex = list[1]
+        expectEqual(claude.status(now: now), .connected); expectEqual(claude.answered?.model, "New")
+        expectEqual(claude.days, [0, 0, 0, 0, 1, 0, 2]); expectEqual(claude.tokensToday, 15); expectEqual(claude.requestsToday, 2)
+        expectEqual(codex.status(now: now), .failed); expectEqual(codex.answered?.model, "Good")   // the failure shows, and the last model that did answer
+        expectEqual(list[2].status(now: now), .never); expectEqual(list[7].requestsToday, 2)
+        expectEqual(list[4].status(now: now), .used(now.addingTimeInterval(-40 * 3600)))
     }),
     ("connect: Check it works counts only requests since setup, and says why one failed (UIC-03)", {
         // A refused request is recorded with the tool, the reason, and the model asked for.
@@ -427,6 +445,23 @@ func makeRouterChecks() -> [Check] { [
         expect(out.contains(#""stop_reason":"tool_use""#), "stop reason")
         expect(out.contains(#""output_tokens":4"#), "usage")
         expect(out.contains(#""partial_json":":1}""#), "tool args streamed")
+    }),
+    ("router: answers from a model whose licence asks for a credit carry it, plain and streamed", {
+        try await RouterHarness.with { r in
+            writeFile(r.h.modelsDir + "/Loyal-Puli-1.5-30B-Q4_K_M.gguf", bytes: 3000)
+            _ = try await r.h.client.models(refresh: true)
+            func credit(_ model: String, stream: Bool) async throws -> String? {
+                var req = URLRequest(url: URL(string: "http://127.0.0.1:\(r.port)/v1/chat/completions")!)
+                req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                let body: JSONValue = ["model": .string(model), "stream": .bool(stream), "messages": [["role": "user", "content": "hi"]]]
+                req.httpBody = try JSONEncoder().encode(body)
+                let resp = try await URLSession.shared.data(for: req).1 as? HTTPURLResponse
+                expectEqual(resp?.statusCode, 200)
+                return resp?.value(forHTTPHeaderField: ModelCredit.header)
+            }
+            for stream in [false, true] { expectEqual(try await credit("Loyal-Puli-1.5-30B-Q4_K_M", stream: stream), "Powered by Loyal Puli 1.5 by Loyal") }
+            expectEqual(try await credit("Tiny-Q4_K_M", stream: false), nil)
+        }
     }),
     ("router: starts the named model on demand and passes requests through", {
         try await RouterHarness.with { r in
@@ -678,6 +713,199 @@ func makeRouterChecks() -> [Check] { [
         expectEqual(handled.get(), 0)
         let admitted = try ask("ok", body: Data(repeating: 65, count: 5000))
         expect(admitted.contains("5000"), "admitted, and the whole body arrives")
+    }),
+    ("engines: oMLX gets a folder of its own, one model, and no web pages", {
+        let home = URL(fileURLWithPath: tempDir()), app = home.appendingPathComponent("omlx-cli").path
+        FileManager.default.createFile(atPath: app, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755])
+        let folder = tempDir() + "/snapshots/0a1b2c"   // the Hugging Face cache names folders after commits
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for f in ["config.json", "model.safetensors"] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data("{}".utf8)) }
+        let a = OMLXAdapter(home: home, candidates: [app])
+        let m = ModelRecord(id: "m", name: "mlx-community/Qwen3-0.6B-4bit", path: folder, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "",
+                            sourceKind: .huggingface, engines: [], notes: "", kind: .text)
+        expectEqual(a.detect().executablePath, app); expect(a.compatibility(with: m).isCompatible, "runs MLX folders")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("models/old"), withIntermediateDirectories: true)
+        let spec = try a.launchSpec(for: m, port: 8099, options: LaunchOptions(contextTokens: 65536))
+        expectEqual(try FileManager.default.contentsOfDirectory(atPath: home.path + "/models"), ["Qwen3-0.6B-4bit"])
+        expectEqual(a.servedModelName(for: m), "Qwen3-0.6B-4bit")
+        expect(Files.isFile(atPath: home.path + "/models/Qwen3-0.6B-4bit/config.json"), "the link reaches the model")
+        expect(spec.arguments.contains("--no-hf-cache") && spec.arguments.contains(home.path), spec.arguments.joined(separator: " "))
+        func json(_ f: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent(f))) }
+        expectEqual(try json("settings.json")["server"]?["cors_origins"], .array([.string("http://127.0.0.1:8099")]))
+        expectEqual(try json("settings.json")["sampling"]?["max_context_window_policy"], .number(65536))
+        expectEqual(try json("model_settings.json")["models"]?["Qwen3-0.6B-4bit"]?["is_pinned"], .bool(true))
+        expectEqual(OMLXAdapter.cacheGB(freeBytes: 900_000_000_000), 20); expectEqual(OMLXAdapter.cacheGB(freeBytes: 50_000_000_000), 5)
+    }),
+    ("engines: oMLX drafts only when asked and the model can, and is given a settings file it can read", {
+        func safetensors(_ path: String, _ shapes: [String: [Int]]) {
+            let h = (try? JSONEncoder().encode(shapes.mapValues { JSONValue.object(["dtype": "U32", "shape": .array($0.map { .number(Double($0)) }), "data_offsets": [0, 0]]) })) ?? Data()
+            var n = UInt64(h.count).littleEndian
+            FileManager.default.createFile(atPath: path, contents: Data(bytes: &n, count: 8) + h)
+        }
+        func make(_ config: String, _ shapes: [String: [Int]]) -> ModelRecord {
+            let dir = tempDir()
+            FileManager.default.createFile(atPath: dir + "/config.json", contents: Data(config.utf8)); safetensors(dir + "/model.safetensors", shapes)
+            return ModelRecord(id: dir, name: "o/Qwen4", path: dir, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "", sourceKind: .local, engines: ["omlx"], notes: "", kind: .text)
+        }
+        let config = #"{"model_type":"qwen4_moe","text_config":{"mtp_num_hidden_layers":1},"quantization":{"bits":4,"group_size":64,"mode":"affine"}}"#
+        // 2048 numbers wide: 256 words at 4 bits, 512 at 8, with 32 scales.
+        let odd = make(config, ["mtp.gate.weight": [256, 512], "mtp.gate.scales": [256, 32], "mtp.up.weight": [8, 256], "mtp.up.scales": [8, 32], "model.x.weight": [1]])
+        let stripped = make(config, ["model.x.weight": [1]]), fine = make(config, ["mtp.up.weight": [8, 256], "mtp.up.scales": [8, 32]])
+        expect(MTPHead.isIn(odd) && MTPHead.isIn(fine) && !MTPHead.isIn(stripped), "a head promised but left out")
+        let home = URL(fileURLWithPath: tempDir()), a = OMLXAdapter(home: home, candidates: ["/usr/bin/true"])
+        func start(_ m: ModelRecord, _ drafting: Bool?) throws -> (on: JSONValue?, config: JSONValue) {
+            var o = LaunchOptions(); o.drafting = drafting
+            _ = try a.launchSpec(for: m, port: 1, options: o)
+            func json(_ f: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent(f))) }
+            return (try json("model_settings.json")["models"]?["Qwen4"]?["mtp_enabled"], try json("models/Qwen4/config.json"))
+        }
+        expectEqual(try start(odd, nil).on, .bool(false)); expectEqual(try start(stripped, true).on, .bool(false))
+        let r = try start(odd, true)
+        expectEqual(r.on, .bool(true)); expectEqual(r.config["quantization"]?["mtp.gate"]?["bits"], .number(8)); expect(r.config["quantization"]?["mtp.up"] == nil, "one that is right")
+        expect(Files.isFile(atPath: home.path + "/models/Qwen4/model.safetensors"), "the weights are linked")
+        expectEqual(try String(contentsOfFile: odd.path + "/config.json", encoding: .utf8), config)   // the model's own file stays
+        expect(MTPHead.correctedConfig(fine.path) == nil, "nothing to correct")
+        expect(ModelTuning(drafting: false).isEmpty && !ModelTuning(drafting: true).isEmpty, "off is the default")
+        // Splash is told when a model's picture half was left out.
+        let splash = SplashAdapter()
+        let textOnly = try splash.launchSpec(for: odd, port: 1, options: LaunchOptions()).arguments
+        expect(textOnly.contains("--language-only"), "text only")
+        FileManager.default.createFile(atPath: odd.path + "/preprocessor_config.json", contents: Data("{}".utf8))
+        let sees = try splash.launchSpec(for: odd, port: 1, options: LaunchOptions()).arguments
+        expect(!sees.contains("--language-only"), "one that sees")
+    }),
+    ("engines: Splash is asked which MLX models it runs, and is the default for those alone", {
+        // A stand-in laid out as Homebrew does, that runs one size and refuses weights named "odd".
+        let prefix = tempDir(), fm = FileManager.default
+        for d in ["/bin", "/libexec/engine"] { try fm.createDirectory(atPath: prefix + d, withIntermediateDirectories: true) }
+        func script(_ path: String, _ text: String) { fm.createFile(atPath: path, contents: Data(("#!/bin/sh\n" + text).utf8), attributes: [.posixPermissions: 0o755]) }
+        script(prefix + "/bin/splash", "exit 0\n")
+        script(prefix + "/libexec/engine/splash", """
+            grep -q '"hidden_size":2048' "$4" || { echo 'error: no supported model has this architecture (1024); supported: X' >&2; exit 1; }
+            [ -n "$5" ] && [ ! -f "$5/model.safetensors" ] && { echo 'error: no weights' >&2; exit 1; }
+            [ -n "$5" ] && grep -q odd "$5/model.safetensors" && { echo 'error: 3-bit weights are not supported' >&2; exit 1; }
+            echo '{"family":"X"}'
+            """)
+        func make(_ hidden: Int, _ tensor: String, bytes: Int = 8) -> ModelRecord {
+            let dir = tempDir()
+            fm.createFile(atPath: dir + "/config.json", contents: Data(#"{"model_type":"qwen4_moe","architectures":["Qwen4MoeForConditionalGeneration"],"text_config":{"hidden_size":\#(hidden)}}"#.utf8))
+            let h = Data(#"{"\#(tensor)":{"dtype":"U8","shape":[1],"data_offsets":[0,\#(bytes)]},"other":{"dtype":"U8","shape":[1],"data_offsets":[\#(bytes),\#(bytes + 5)]}}"#.utf8)
+            var n = UInt64(h.count).littleEndian
+            fm.createFile(atPath: dir + "/model.safetensors", contents: Data(bytes: &n, count: 8) + h + Data(count: 64))
+            return ModelRecord(id: dir, name: "o/M", path: dir, sizeBytes: 1, format: .safetensors, quant: "4-bit", source: "", sourceKind: .local, engines: ["mlx", "mlx-vlm", "splash"], notes: "", kind: .text)
+        }
+        let splash = SplashAdapter(executable: prefix + "/bin/splash"), right = make(2048, "a"), small = make(1024, "a"), odd = make(2048, "odd")
+        expect(splash.compatibility(with: right).isCompatible, "the size it runs")
+        for (m, why) in [(small, "exact sizes"), (odd, "3-bit weights")] {
+            if case .incompatible(let said) = splash.compatibility(with: m) { expect(said.contains(why), said) } else { expect(false, "ran \(why)") }
+        }
+        // Too old to be asked, or not here: nothing is claimed.
+        script(prefix + "/libexec/engine/splash", "echo 'error: unknown command model-check' >&2; exit 2\n")
+        expect(SplashCheck.ask(make(2048, "a"), splash: prefix + "/bin/splash") == nil && SplashCheck.ask(right, splash: nil) == nil, "no answer is not a yes")
+        // The app goes by what the helper wrote down, which survives being sent to it.
+        var told = right; told.splashRuns = true
+        let said = try GhostJSON.decoder().decode(ModelRecord.self, from: GhostJSON.encoder().encode(told))
+        expectEqual(EngineChoice.preferred(for: said, saved: nil, benchmarks: []), "splash")
+        expectEqual(EngineChoice.preferred(for: right, saved: nil, benchmarks: []), "mlx-vlm")
+        expectEqual(EngineChoice.preferred(for: said, saved: [said.id: "mlx"], benchmarks: []), "mlx")
+
+        // The table is counted only where it is held in memory.
+        let dir = tempDir(), t = make(2048, "model.layers.1.ple.ple_embedding.ngram_embedding.0.weight", bytes: 40)
+        try fm.createDirectory(atPath: dir + "/o", withIntermediateDirectories: true); try fm.copyItem(atPath: t.path, toPath: dir + "/o/Qwen4")
+        expectEqual(Registry.scan(ScanRoots(localDirectories: [], ghostStateModels: dir)).first?.tableBytes, 40)
+        var big = t; big.sizeBytes = 32_000_000_000; big.tableBytes = 11_500_000_000
+        func need(_ engine: String, _ ram: UInt64) -> Double { Double(FitEstimate.estimate(model: big, contextTokens: 16384, memory: MemoryInfo(totalBytes: ram << 30, availableBytes: ram << 30), freedByStopping: 0, measured: [], engineID: engine).weightsBytes) / 1e9 }
+        for e in ["splash", "omlx", "rapidmlx"] { expect(abs(need(e, 36) - 21.1) < 0.2, "\(e) \(need(e, 36))") }
+        expect(need("mlx", 36) > 31.9 && need("omlx", 64) > 31.9 && need("rapidmlx", 64) > 31.9 && need("splash", 64) < 21.3, "held where there is room")
+    }),
+    ("engines: Rapid-MLX gets a key, sends no usage reports, fetches nothing, and is never picked by itself", {
+        let folder = tempDir()
+        for (f, t) in [("config.json", #"{"model_type":"qwen4_moe"}"#), ("model.safetensors", "{}")] { FileManager.default.createFile(atPath: folder + "/" + f, contents: Data(t.utf8)) }
+        let a = RapidMLXAdapter(stateDirectory: URL(fileURLWithPath: tempDir()), executable: "/usr/bin/true", memoryBytes: 36 << 30)
+        var m = ModelRecord(id: "m", name: "o/Qwen4", path: folder, sizeBytes: 32_000_000_000, format: .safetensors, quant: "4-bit", source: "", sourceKind: .huggingface, engines: ["rapidmlx", "mlx"], notes: "", kind: .text)
+        expect(a.compatibility(with: m).isCompatible, "runs MLX folders")
+        let spec = try a.launchSpec(for: m, port: 8104, options: LaunchOptions(contextTokens: 32768))
+        expectEqual(spec.environment["RAPID_MLX_TELEMETRY"], "0"); expectEqual(spec.environment["RAPID_MLX_API_KEY"], a.requestKey)
+        expect(a.requestKey?.isEmpty == false && !spec.arguments.contains(a.requestKey ?? ""), "the key is in the arguments, where any program can read it")
+        for flag in ["--disable-model-downloads", "--disable-disk-caches", "--ssd-offload"] { expect(spec.arguments.contains(flag), flag) }
+        // With room for all of it, or for any other model, nothing is left on the SSD.
+        expect(!RapidMLXAdapter.tableOnDisk(m, memoryBytes: 128 << 30), "a big Mac")
+        try Data(#"{"model_type":"qwen3_5"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/config.json"))
+        expect(!RapidMLXAdapter.tableOnDisk(m, memoryBytes: 36 << 30), "another model")
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: []), "mlx")
+        m.engines = ["rapidmlx", "splash"]
+        expectEqual(EngineChoice.preferred(for: m, saved: nil, benchmarks: []), "splash")
+        expectEqual(EngineChoice.preferred(for: m, saved: ["m": "rapidmlx"], benchmarks: []), "rapidmlx")
+    }),
+    ("engines: MLX Vision runs models that see, with a private key added to every request", {
+        let dir = tempDir(), sees = dir + "/sees", reads = dir + "/reads", state = URL(fileURLWithPath: dir + "/state")
+        for (f, config) in [(sees, #"{"model_type":"gemma4","vision_config":{"depth":2}}"#), (reads, #"{"model_type":"qwen3","vision_config":null}"#)] {
+            try FileManager.default.createDirectory(atPath: f, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: f + "/config.json", contents: Data(config.utf8)); FileManager.default.createFile(atPath: f + "/model.safetensors", contents: Data("x".utf8))
+        }
+        func model(_ path: String) -> ModelRecord { ModelRecord(id: path, name: "m", path: path, sizeBytes: 1, format: .safetensors, quant: "", source: "", sourceKind: .local, engines: ["mlx", "mlx-vlm"], notes: "", kind: .text) }
+        let a = MLXVLMAdapter(stateDirectory: state)
+        expect(a.compatibility(with: model(sees)).isCompatible && !a.compatibility(with: model(reads)).isCompatible, "only models that take images or sound")
+        expectEqual(EngineChoice.preferred(for: model(sees), saved: nil, benchmarks: []), "mlx-vlm")
+        let spec = try a.launchSpec(for: model(sees), port: 1, options: LaunchOptions())
+        guard let key = a.requestKey else { expect(false, "key"); return }
+        expectEqual(spec.environment["MLX_VLM_SERVER_API_KEY"], key); expect(key.count >= 32 && !spec.arguments.contains(key), "not among the arguments")
+        expectEqual(MLXVLMAdapter(stateDirectory: state).requestKey, key)   // the same for the next helper
+        expectEqual(try FileManager.default.attributesOfItem(atPath: state.path + "/engine-key")[.posixPermissions] as? Int, 0o600)
+        expectEqual(try MLXVLMAdapter.readiness(["preload_in_progress": true, "preload_failures": [:]]), false)
+        expectEqual(try MLXVLMAdapter.readiness(["preload_in_progress": false, "preload_failures": [:], "loaded_model": "/m"]), true)
+        do { _ = try MLXVLMAdapter.readiness(["preload_failures": ["text_generation": ["error": "unsupported"]]]); expect(false, "a failed load is an error") }
+        catch { expectEqual(error.localizedDescription, "unsupported") }
+        // Requests to that port carry the key; a header the caller set stays.
+        let seen = LockedBox<[String?]>([])
+        let server = HTTPServer(port: 0) { r in seen.update { $0.append(r.headers["authorization"]) }; return .json(["ok": true] as JSONValue) }
+        let port = Int(try server.start()); defer { server.stop(); EngineKeys.set(nil, port: port) }
+        let url = URL(string: "http://127.0.0.1:\(port)/")!
+        _ = try await HTTPClient.request(url); EngineKeys.set(key, port: port); _ = try await HTTPClient.request(url)
+        _ = try await HTTPClient.request(url, headers: ["Authorization": "mine"])
+        for try await _ in HTTPClient.streamLines(url, json: [:], timeout: 5) {}
+        expectEqual(seen.get(), [nil, "Bearer " + key, "mine", "Bearer " + key])
+    }),
+    ("tuning: a model's settings fill what a tool leaves open, and are kept per model", {
+        let t = ModelTuning(temperature: 0.6, topK: 20, maxTokens: 500)
+        var body: [String: JSONValue] = ["temperature": 0.1, "top_k": .null]
+        t.fill(&body, tool: "Claude Code")
+        expectEqual(body, ["temperature": 0.1, "top_k": 20, "max_tokens": 500])   // the tool's own choice stays
+        var limited: [String: JSONValue] = ["max_completion_tokens": 9]; t.fill(&limited, tool: "Zed"); expectEqual(limited["max_completion_tokens"], 9); expect(limited["max_tokens"] == nil, "the tool's own limit")
+        var chat: [String: JSONValue] = ["max_tokens": 32768]; t.fill(&chat, tool: RouterChat.clientName); expectEqual(chat["max_tokens"], 500)
+        expect(ModelTuning(temperature: 3).problem != nil && ModelTuning(parallel: 0).problem != nil && t.problem == nil, "values are checked")
+        let gguf = ModelRecord(id: "g", name: "g", path: "/g.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: ["llamacpp"], notes: "", kind: .text)
+        var options = LaunchOptions(); options.parallel = 6
+        let args = try LlamaCppAdapter().launchSpec(for: gguf, port: 1, options: options).arguments
+        expectEqual(args.firstIndex(of: "-np").map { args[$0 + 1] }, "6"); expect(args.contains("--kv-unified"), "one shared context")
+        try await RouterHarness.with { r in
+            let id = await r.h.service.modelList().first { $0.name == "Tiny-Q4_K_M" }?.id ?? ""
+            var s = GhostSettings(); s.modelTuning = [id: t]
+            expectEqual(try await r.h.client.update(s).modelTuning, [id: t])
+            expectEqual(GhostConfig.load(from: r.h.stateDir).modelTuning, [id: t])
+            s.modelTuning = [id: ModelTuning(topP: 7)]
+            do { _ = try await r.h.client.update(s); expect(false, "accepted Top P 7") } catch {}
+            s.modelTuning = [id: ModelTuning()]
+            expectEqual(try await r.h.client.update(s).modelTuning, [:])
+        }
+    }),
+    ("chat: pictures are made small, stripped of where they were taken, and sent as the API expects", {
+        let big = CGContext(data: nil, width: 4000, height: 2000, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let png = NSMutableData(), out = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(out, big.makeImage()!, [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 40.7]] as CFDictionary); CGImageDestinationFinalize(out)
+        guard let jpeg = ChatImage.prepared(png as Data), let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { expect(false, "prepared"); return }
+        expectEqual(p[kCGImagePropertyPixelWidth] as? Int, 1568); expectEqual(p[kCGImagePropertyPixelHeight] as? Int, 784); expect(p[kCGImagePropertyGPSDictionary] == nil, "no location")
+        // A see-through picture lands on white, not black.
+        let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        pixel.draw(CGImageSourceCreateImageAtIndex(source, 0, nil)!, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        expect(pixel.data!.load(as: UInt8.self) > 250, "white behind")
+        expect(ChatImage.prepared(Data("not a picture".utf8)) == nil, "refuses other files")
+        guard case .array(let parts)? = RouterChat.Message(role: "user", content: "What is it?", images: [jpeg]).json["content"] else { expect(false, "parts"); return }
+        expectEqual(parts.map { $0["type"]?.stringValue }, ["image_url", "text"]); expect(parts[0]["image_url"]?["url"]?.stringValue?.hasPrefix("data:image/jpeg;base64,") == true, "as a data URL")
+        expectEqual(RouterChat.Message(role: "user", content: "hi").json["content"], "hi")
+        var sees = ModelRecord(id: "g", name: "g", path: "/g.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: ["llamacpp", "magnitude"], notes: "", kind: .text)
+        expectEqual(ChatImage.engines(for: sees), []); sees.companions.visionProjector = "/mmproj.gguf"; expectEqual(ChatImage.engines(for: sees), ["llamacpp"])
     }),
     ("engines: web pages are kept out, and embeddings run beside the chat model", {
         expectEqual(LlamaCppAdapter().browserGuard(port: 8091), ["--cors-origins", "localhost"])

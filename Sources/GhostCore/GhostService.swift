@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public let ghostStateVersion = "0.1.0-dev"
+public let ghostStateVersion = "0.3.5-beta.1"
 
 /// User settings, stored as config.json in the state directory.
 public struct GhostConfig: Codable, Sendable, Hashable {
@@ -28,6 +28,10 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var routerShareOnNetwork: Bool?
     /// The key other devices send (Authorization: Bearer … or x-api-key). Made when sharing is first turned on.
     public var routerNetworkKey: String?
+    /// What the person chose for a model, by model id.
+    public var modelTuning: [String: ModelTuning]?
+    /// False: starting a model stops the others. Nil or true: they stay when all fit in memory.
+    public var keepSeveral: Bool?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -38,7 +42,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey {
         case modelDirectories, port, overrides, idleUnloadMinutes, routerPort, routerContextTokens
         case routerDefaultModelID = "routerDefaultModelId"   // what the snake_case key comes back as
-        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey
+        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning, keepSeveral
     }
 
     /// Field by field: one that is missing or damaged takes its default, and the rest are kept.
@@ -51,7 +55,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
         routerDefaultModelID = read(.routerDefaultModelID); routerAliases = read(.routerAliases)
         routerEngines = read(.routerEngines); routerModelContext = read(.routerModelContext)
         routerToolModels = read(.routerToolModels); routerShareOnNetwork = read(.routerShareOnNetwork)
-        routerNetworkKey = read(.routerNetworkKey)
+        routerNetworkKey = read(.routerNetworkKey); modelTuning = read(.modelTuning); keepSeveral = read(.keepSeveral)
     }
 
     public static func load(from dir: URL) -> GhostConfig {
@@ -159,16 +163,21 @@ public struct HubChoice: Codable, Sendable, Hashable {
     public var unsupported: String?
     /// An engine that is not installed yet but runs this download (its id), when the file is in its own format.
     public var needsEngine: String?
-    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil) {
-        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine
+    /// The one engine that runs this download, installed or not, when it is in that engine's own format.
+    public var onlyEngine: String?
+    /// For an image model in separate files: the others it needs, which download with it.
+    public var alsoNeeds: [Extra]?
+    public struct Extra: Codable, Sendable, Hashable { public var role: String; public var repo: String; public var path: String; public var bytes: Int64 }
+    public init(variant: HubVariant, fit: FitEstimate, downloaded: Bool, unsupported: String? = nil, needsEngine: String? = nil, onlyEngine: String? = nil) {
+        self.variant = variant; self.fit = fit; self.downloaded = downloaded; self.unsupported = unsupported; self.needsEngine = needsEngine; self.onlyEngine = onlyEngine
     }
 
     /// Whether `variant` suits this Mac, as Discover shows it. A download outlasts what is open
     /// this second, so the yardstick is the Mac: green when it fits now, amber when it fits once
     /// other apps are closed, red only when this Mac cannot hold it at all.
-    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64) -> FitEstimate {
-        let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes, format: v.format == "mlx" ? .safetensors : .gguf, quant: v.quant,
-                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text)
+    public static func judge(_ v: HubVariant, memory: MemoryInfo, freedByStopping: Int64, kind: ModelKind = .text, extraBytes: Int64 = 0) -> FitEstimate {
+        let model = ModelRecord(id: "hub", name: v.name, path: "", sizeBytes: v.totalBytes + extraBytes, format: ["mlx", "mflux"].contains(v.format ?? "") ? .safetensors : .gguf, quant: v.quant,
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: kind)
         var fit = FitEstimate.estimate(model: model, contextTokens: FitEstimate.discoverContext, memory: memory, freedByStopping: freedByStopping)
         let ram = Int64(memory.totalBytes)
         let gb = { (b: Int64) in ByteFormat.memory(b) }
@@ -177,7 +186,7 @@ public struct HubChoice: Codable, Sendable, Hashable {
             fit.message = "Fits this Mac: " + fit.message.prefix(1).lowercased() + fit.message.dropFirst()
         case .tight, .tooBig:
             // Red only when this Mac cannot hold it at all (an estimate's "tight" always can).
-            guard FitEstimate.macCanHold(fit.totalBytes, ramBytes: ram) else { break }
+            guard FitEstimate.macCanHold(fit.totalBytes, memory) else { break }
             fit.verdict = .tight
             fit.message = "Fits this Mac if you close apps: it needs about \(gb(fit.totalBytes)) of the Mac's \(ByteFormat.macMemory(UInt64(ram))), "
                 + "and \(gb(fit.budgetBytes)) is free right now. Close other apps"
@@ -210,12 +219,16 @@ public struct GhostSettings: Codable, Sendable, Hashable {
     public var routerModelContext: [String: Int]?
     /// Model id → engine id when the router starts it. A "" value removes one.
     public var routerEngines: [String: String]?
+    /// Model id → what the person chose for it. An empty one removes it.
+    public var modelTuning: [String: ModelTuning]?
+    /// Keep other models loaded when a new one fits beside them.
+    public var keepSeveral: Bool?
     /// Set when the router could not listen on the chosen port. Read only.
     public var routerError: String?
 
     enum CodingKeys: String, CodingKey {
         case idleUnloadMinutes, routerContextTokens, routerDefaultModelID = "routerDefaultModelId", routerPort
-        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError
+        case routerShareOnNetwork, routerNetworkKey, networkAddresses, routerToolModels, routerModelContext, routerEngines, routerError, modelTuning, keepSeveral
     }
     public init(idleUnloadMinutes: Int? = nil, routerContextTokens: Int? = nil, routerDefaultModelID: String? = nil, routerPort: Int? = nil) {
         self.idleUnloadMinutes = idleUnloadMinutes; self.routerContextTokens = routerContextTokens
@@ -256,11 +269,17 @@ public actor GhostService {
     private let token: String
     private var port: Int
 
+    /// The Mac's memory when deciding what can stay loaded; checks give a fixed amount.
+    private let memoryNow: @Sendable () -> MemoryInfo
+
     public init(stateDirectory: URL, adapters: [any EngineAdapter] = EngineManager.standardAdapters(),
                 roots: ScanRoots? = nil, healthInterval: Double = 0.5,
                 trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
-                hubBase: URL = Hub.defaultBase) throws {
+                hubBase: URL = Hub.defaultBase, memory: @escaping @Sendable () -> MemoryInfo = { SystemStats.memory() }) throws {
+        memoryNow = memory
         self.hubBase = hubBase
+        self.likes = HubLikesReader(base: hubBase)
+        sizes = HubSizesReader(base: hubBase)
         self.stateDirectory = stateDirectory
         self.trashMover = trash
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
@@ -302,7 +321,7 @@ public actor GhostService {
             // The engine's own memory and the weights' share, kept apart (see MemoryMeasurement).
             let weights = e.weightsBytes.map { min(Int64($0), Int64(bytes)) }
             let working = weights.map { Int64(bytes) - $0 }
-            if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == e.id && $0.contextTokens == ctx }) {
+            if let i = measurements.firstIndex(where: { $0.modelID == run.modelID && $0.engineID == EngineCopy.base(e.id) && $0.contextTokens == ctx }) {
                 let fresh = measurements[i].date < run.startedAt   // a new run replaces an older one's figure
                 if fresh || Int64(bytes) > measurements[i].bytes {
                     measurements[i].bytes = Int64(bytes); measurements[i].date = now
@@ -310,7 +329,7 @@ public actor GhostService {
                     changed = true
                 }
             } else {
-                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: e.id, contextTokens: ctx, bytes: Int64(bytes), date: now,
+                measurements.append(MemoryMeasurement(modelID: run.modelID, engineID: EngineCopy.base(e.id), contextTokens: ctx, bytes: Int64(bytes), date: now,
                                                       workingBytes: working, weightsBytes: weights))
                 changed = true
             }
@@ -332,6 +351,8 @@ public actor GhostService {
     private let trashMover: @Sendable (URL) throws -> URL?
     /// Hugging Face (or a stand-in, in checks).
     public let hubBase: URL
+    private let likes: HubLikesReader
+    private let sizes: HubSizesReader
 
     public func configuredPort() -> Int { config.port }
     public func setBoundPort(_ p: Int) { port = p }
@@ -377,9 +398,9 @@ public actor GhostService {
         (try? await history?.requests(since: Date().addingTimeInterval(-hours * 3600))) ?? []
     }
 
-    public func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?) async -> UsageReport {
-        let until = Date(), since = until.addingTimeInterval(-hours * 3600)
-        return UsageReport.make(await requests(hours: hours), since: since, until: until, count: buckets, models: models, tools: tools)
+    public func usage(hours: Double, buckets: Int, models: Set<String>?, tools: Set<String>?, since from: Date? = nil, until to: Date? = nil) async -> UsageReport {
+        let until = to ?? Date(), since = min(from ?? until.addingTimeInterval(-hours * 3600), until.addingTimeInterval(-1))
+        return UsageReport.make(await requests(hours: max(0.05, Date().timeIntervalSince(since) / 3600)), since: since, until: until, count: buckets, models: models, tools: tools)
     }
 
     /// Starts the helper's background work: sampling activity and memory every `interval`
@@ -407,12 +428,15 @@ public actor GhostService {
             _ = try? await jobs.submit(kind: "crash", label: "\(crash.modelName) stopped unexpectedly on \(crash.engineName)") { throw crash }
         }
         let mem = SystemStats.memory()
-        let running = states.first { $0.run != nil }
+        let live = states.filter { $0.run != nil }
+        let running = live.max { ($0.footprintBytes ?? 0) < ($1.footprintBytes ?? 0) }   // the biggest names the sample
+        let engineBytes = live.compactMap(\.footprintBytes), speeds = live.compactMap(\.liveTokensPerSecond)
         let pressure: Int = switch mem.pressure { case .normal: 1; case .warning: 2; case .critical: 4; case .unknown: 0 }
         try? await history?.record(HistorySample(time: Date(), availableBytes: mem.availableBytes, swapUsedBytes: mem.swapUsedBytes,
                                                  compressedBytes: mem.compressedBytes, pressure: pressure,
-                                                 engineBytes: running?.footprintBytes, tokensPerSecond: running?.liveTokensPerSecond,
-                                                 engineID: running?.id))
+                                                 engineBytes: engineBytes.isEmpty ? nil : engineBytes.reduce(0, +),
+                                                 tokensPerSecond: speeds.isEmpty ? nil : speeds.reduce(0, +), engineID: running.map { EngineCopy.base($0.id) },
+                                                 macOSBytes: MemoryParts(memory: mem, engines: live).macOS))
         let perMinute = max(1, Int(60 / interval))
         if tick % (perMinute * 60) == 0 { try? await history?.prune() }
         if tick % max(1, perMinute / 2) == 0 { await unloadIdle() }
@@ -422,10 +446,14 @@ public actor GhostService {
     /// Stops models that have had no requests for the configured number of minutes.
     func unloadIdle() async {
         config = GhostConfig.load(from: stateDirectory)
-        guard let minutes = config.idleUnloadMinutes, minutes > 0 else { return }
-        let engines = self.engines
-        for idle in await engines.idleEngines(minutes: minutes) {
-            let name = await engines.currentRuns().first { $0.engineID == idle.engineID }?.modelName ?? idle.engineID
+        let engines = self.engines, runs = await engines.currentRuns()
+        for idle in await engines.idleEngines(minutes: 1) {
+            let run = runs.first { $0.engineID == idle.engineID }
+            if let run, config.modelTuning?[run.modelID]?.keepLoaded == true { continue }
+            // The model's own setting, else the general one.
+            guard let minutes = run.flatMap({ config.modelTuning?[$0.modelID]?.idleMinutes }) ?? config.idleUnloadMinutes,
+                  minutes > 0, idle.idleSeconds >= Double(minutes) * 60 else { continue }
+            let name = run?.modelName ?? idle.engineID
             _ = try? await jobs.submit(kind: "idle-stop", label: "Unloaded \(name) after \(minutes) min idle", group: "engine-control") {
                 try JSONValue.from(try await engines.stop(engineID: idle.engineID), ok: true)
             }
@@ -497,13 +525,13 @@ public actor GhostService {
             // A server that answers for any of its models (mlx-audio) is used as it is.
             if await engines.adapter(engineID)?.servesAnyModel == true,
                let run = await engines.currentRuns().first(where: { $0.engineID == engineID }) { return run }
-            if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, tool: tool) }
             let options = LaunchOptions(contextTokens: launch.contextTokens)
+            if await engines.adapter(engineID)?.runsAlongside != true { try await waitForAnswers(model: model, engineID: engineID, options: options, tool: tool) }
             let job: JobRecord
             do {
                 job = try await jobs.submit(kind: "start", label: "Start \(model.name) for an API request", group: "engine-control") { [weak self] in
                     guard let self else { throw CancellationError() }
-                    do { return try JSONValue.from(try await self.startFetchingDraft(engineID: engineID, model: model, options: options), ok: true) }
+                    do { return try JSONValue.from(try await self.startForRequest(engineID: engineID, model: model, options: options), ok: true) }
                     catch let e as EngineError { throw StartFailure(underlying: e, engineID: engineID, modelID: model.id) }
                 }
             } catch is JobGroupBusy {
@@ -534,6 +562,7 @@ public actor GhostService {
         s.networkAddresses = config.routerShareOnNetwork == true ? NetworkAddresses.current() : nil
         s.routerToolModels = config.routerToolModels ?? [:]
         s.routerModelContext = config.routerModelContext ?? [:]
+        s.modelTuning = config.modelTuning ?? [:]; s.keepSeveral = config.keepSeveral ?? true
         s.routerEngines = config.routerEngines ?? [:]
         s.routerError = routerError
         return s
@@ -575,6 +604,11 @@ public actor GhostService {
             guard ctx == 0 || (2048...1_048_576).contains(ctx) else { throw EngineError.requestFailed("Context must be between 2K and 1M tokens.") }
             var m = config.routerModelContext ?? [:]; m[id] = ctx == 0 ? nil : ctx; config.routerModelContext = m.isEmpty ? nil : m
         }
+        if let k = s.keepSeveral { config.keepSeveral = k ? nil : false }
+        for (id, tuning) in s.modelTuning ?? [:] {
+            if let why = tuning.problem { throw EngineError.requestFailed(why) }
+            var m = config.modelTuning ?? [:]; m[id] = tuning.isEmpty ? nil : tuning; config.modelTuning = m.isEmpty ? nil : m
+        }
         for (id, engine) in s.routerEngines ?? [:] {
             var m = config.routerEngines ?? [:]; m[id] = engine.isEmpty ? nil : engine; config.routerEngines = m.isEmpty ? nil : m
         }
@@ -600,7 +634,7 @@ public actor GhostService {
 
     // MARK: - token
 
-    static func loadOrCreateToken(in dir: URL) throws -> String {
+    public static func loadOrCreateToken(in dir: URL) throws -> String {
         let url = dir.appendingPathComponent("token")
         if let t = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), t.count >= 32 {
             return t
@@ -610,8 +644,15 @@ public actor GhostService {
             throw EngineError.requestFailed("Could not create an access token")
         }
         let t = bytes.map { String(format: "%02x", $0) }.joined()
-        try Files.writeAtomically(Data(t.utf8), to: url)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Two helpers starting at once on a new Mac: the first to put its token there wins, and the other uses that
+        // one. Replacing it would lock out whoever had read the first.
+        let own = dir.appendingPathComponent("token.\(getpid()).\(UInt32.random(in: 0 ... .max))")
+        try Files.writeAtomically(Data(t.utf8), to: own)
+        defer { try? FileManager.default.removeItem(at: own) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: own.path)
+        if link(own.path, url.path) == 0 { return t }
+        if let theirs = try? String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), theirs.count >= 32 { return theirs }
+        guard rename(own.path, url.path) == 0 else { throw EngineError.requestFailed("Could not save the access token in \(dir.path)") }   // a damaged one
         return t
     }
 
@@ -637,6 +678,7 @@ public actor GhostService {
             // so the app can offer to install one.
             m.enginesNotInstalled = m.engines.filter { !installed.contains($0) }
             m.engines = m.engines.filter { installed.contains($0) }
+            if m.format == .safetensors, m.engines.contains("splash") { m.splashRuns = SplashCheck.ask(m, splash: SplashAdapter().detect().executablePath) == .runs }
             return m
         }
     }
@@ -740,9 +782,9 @@ public actor GhostService {
         case ("GET", ["hub", "search"]):
             guard let q = req.query["q"], !q.isEmpty else { return .error(400, "Give a search with ?q=") }
             let sort = req.query["sort"].flatMap(HubSort.init(rawValue:)) ?? .downloads
-            let limit = min(100, max(1, Int(req.query["limit"] ?? "30") ?? 30))
+            let limit = min(1000, max(1, Int(req.query["limit"] ?? "30") ?? 30))
             do { return .json(["models": try await Hub.search(q == "*" ? "" : q, sort: sort, limit: limit, anyFormat: req.query["all"] == "1",
-                                                                    library: ["mlx", "muse"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
+                                                                    library: ["mlx", "muse", "mflux"].contains(req.query["format"] ?? "") ? req.query["format"]! : "gguf",
                                                                     task: req.query["task"].flatMap { ["text-to-speech", "automatic-speech-recognition"].contains($0) ? $0 : nil },
                                                                     base: hubBase)]) }
             catch { return .error(502, "Hugging Face search failed: \(error.localizedDescription)") }
@@ -757,6 +799,22 @@ public actor GhostService {
             do { return .json(try await Hub.model(repo: repo, base: hubBase)) }
             catch HubError.http(404, _) { return .error(404, "Hugging Face has no model \(repo)") }
             catch { return .error(502, "Could not read \(repo): \(error.localizedDescription)") }
+        case ("GET", ["hub", "copies"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            do { return .json(["models": try await Hub.copies(of: repo, base: hubBase)]) }
+            catch { return .error(502, "Could not list copies of \(repo): \(error.localizedDescription)") }
+        case ("GET", ["hub", "likes"]):
+            guard let user = req.query["user"], HubLikes.validUser(user) else { return .error(400, "Give a Hugging Face username with ?user=") }
+            do {
+                return .json(try await likes.read(user: user, query: req.query["q"] ?? "", limit: min(1000, max(0, Int(req.query["limit"] ?? "100") ?? 100)),
+                                                  refresh: req.query["refresh"] == "1"))
+            }
+            catch HubError.http(404, _) { return .error(404, "Hugging Face has no user named \(user).") }
+            catch { return .error(502, "Could not read \(user)'s likes: \(error.localizedDescription)") }
+        case ("GET", ["hub", "sizes"]):
+            let repos = (req.query["repos"] ?? "").split(separator: ",").map(String.init)
+            guard !repos.isEmpty, repos.count <= 50, repos.allSatisfy(Self.validRepo) else { return .error(400, "Give up to 50 repositories with ?repos=OWNER/NAME,OWNER/NAME") }
+            return .json(["sizes": await hubSizes(repos: repos)])
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(["variants": try await hubVariants(repo: repo, check: req.query["check"] != "0")]) }
@@ -790,7 +848,10 @@ public actor GhostService {
             func set(_ k: String) -> Set<String>? {
                 req.query[k].map { Set($0.split(separator: ",").map { String($0).removingPercentEncoding ?? String($0) }) }
             }
-            return .json(await usage(hours: hours, buckets: buckets, models: set("models"), tools: set("tools")))
+            // Seconds since 1970; "hours" back from now without them.
+            func moment(_ k: String) -> Date? { req.query[k].flatMap(Double.init).flatMap { $0.isFinite && $0 > 0 && $0 < 1e11 ? Date(timeIntervalSince1970: $0) : nil } }
+            return .json(await usage(hours: hours, buckets: buckets, models: set("models"), tools: set("tools"),
+                                     since: moment("since"), until: moment("until")))
         case ("GET", ["settings"]):
             return .json(settings())
         case ("PUT", ["settings"]):
@@ -876,6 +937,28 @@ public actor GhostService {
             p.allSatisfy { $0.isLetter || $0.isNumber || "-_.".contains($0) } }
     }
 
+    /// What each repository's download takes, for Discover's list (see HubSizesReader).
+    func hubSizes(repos: [String]) async -> [String: HubSize] {
+        let mem = SystemStats.memory()
+        let freed = await engines.states().compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
+        return await sizes.variants(of: repos).compactMapValues { variants in
+            HubSize(variants.map { v in
+                let named = named(v)
+                return HubChoice(variant: v, fit: HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: v.format == "mflux" ? .image : v.format == "whisper" ? .speech : .text), downloaded: false,
+                                 unsupported: v.format == Hub.wholeFormat ? "" : named.why, onlyEngine: named.only)
+            })
+        }
+    }
+
+    /// What a download's file names alone say of what runs it, for when its headers have not been read.
+    private func named(_ v: HubVariant) -> (only: String?, why: String?) {
+        switch v.files.lazy.compactMap({ GGUFHeader.puliName($0.path) }).first {
+        case .loyal: engines.adapters.contains { $0.id == PuliAdapter.engineID } ? (PuliAdapter.engineID, nil) : (nil, GGUFHeader.customQuantReason([144]))
+        case .other: (nil, "This file's name says it is in the PULI_T1 format, which no engine here is known to read. Loyal AI's own TQ1_G file is the small version to look for.")
+        case nil: (nil, nil)
+        }
+    }
+
     /// A repository's download choices, each with a fit estimate for this Mac right now.
     public func hubVariants(repo: String, check: Bool = true) async throws -> [HubChoice] {
         let files = try await Hub.files(repo: repo, base: hubBase)
@@ -886,13 +969,13 @@ public actor GhostService {
         // Read each GGUF choice's header (a few MB each, all at once) to learn whether anything can run it.
         let token = Hub.storedToken()
         var typesByVariant: [String: [Int]] = [:]
-        await withTaskGroup(of: (String, [Int]).self) { group in
-            for v in variants where v.format != "mlx" && check {
+        await withTaskGroup(of: (String, [Int]?).self) { group in
+            for v in variants where v.format == nil && check {
                 // Every shard has its own header, and a fork's type can sit in any of them.
                 let ggufs = v.files.filter { $0.path.lowercased().hasSuffix(".gguf") && !($0.path as NSString).lastPathComponent.lowercased().hasPrefix("mmproj") }
                 guard !ggufs.isEmpty else { continue }
                 group.addTask {
-                    var all = Set<Int>()
+                    var all = Set<Int>(), read = true
                     for (i, file) in ggufs.prefix(12).enumerated() {
                         // The first file carries the tokenizer (a few MB more); the rest are tensor lists only.
                         // A small read first; a longer one only when the header was longer than that.
@@ -902,24 +985,54 @@ public actor GhostService {
                             found = await Hub.probeTensorTypes(repo: repo, file: file, base: self.hubBase, token: token, bytes: bytes)
                             if found != nil { break }
                         }
-                        guard let types = found else { continue }
+                        guard let types = found else { read = false; continue }
                         all.formUnion(types)
                     }
-                    return (v.name, all.sorted())
+                    return (v.name, read || !all.isEmpty ? all.sorted() : nil)
                 }
             }
             for await (name, types) in group { typesByVariant[name] = types }
         }
-        let prismReady = engines.adapters.first { $0.id == "prismml" }?.detect().installed ?? false
+        func here(_ id: String) -> Bool { engines.adapters.first { $0.id == id }?.detect().installed ?? false }
+        // An MLX model of a kind no MLX engine here loads is for its maker's own app.
+        var mlxReason: String?
+        if check, variants.contains(where: { $0.format == "mlx" }), let m = try? await Hub.model(repo: repo, base: hubBase), !m.isAudio,
+           let type = m.modelType, !MLXModelTypes.loads(type) { mlxReason = MLXModelTypes.reason(type) }
+        // An image model in separate files: the others it needs, where they aren't here yet.
+        let imageRoots = scanRoots()
+        let folders = [imageRoots.ghostStateModels ?? GhostPaths.modelsDirectory] + imageRoots.localDirectories + imageRoots.comfyUIModels
+        let imageSet = variants.contains { $0.format == nil } ? ImageModelSet.of(repo: repo) : nil
+        let missing = imageSet.map { set in set.partsToGet(in: folders).map { HubChoice.Extra(role: $0.role.label, repo: $0.file.repo, path: $0.file.path, bytes: $0.file.bytes) } }
+        let elsewhere = Set(await modelList().filter { $0.sourceKind == .huggingface && $0.format == .safetensors }.map { $0.source.lowercased() })
+        let isImage = imageSet != nil || variants.contains { $0.format == "mflux" }
         return variants.map { v in
-            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed)
+            // Judged with every part, here already or not: all are held in memory.
+            let fit = HubChoice.judge(v, memory: mem, freedByStopping: freed, kind: isImage ? .image : v.format == "whisper" ? .speech : .text, extraBytes: imageSet?.parts.reduce(0) { $0 + $1.file.bytes } ?? 0)
+            // A model that is a whole repository may already be here from another tool (the Hugging Face cache).
             let have = v.files.allSatisfy { Files.size(atPath: v.directory(in: dest) + "/" + Hub.localPath($0.path)) == $0.size }
+                || (v.format != nil && v.format != "whisper" && elsewhere.contains("https://huggingface.co/\(repo)".lowercased()))
+            // A header that could not be read, or shows nothing unusual, does not overrule a name that does.
+            let named = named(v)
             let types = typesByVariant[v.name] ?? []
+            if types.isEmpty, let only = named.only { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: here(only) ? nil : only, onlyEngine: only) }
             let refused = GGUFHeader.stockRefuses(types)
-            // In PrismML's own format: runs on the PrismML engine (install it if it is not here yet).
-            let prismOnly = !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 }
-            if prismOnly { return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: prismReady ? nil : "prismml") }
-            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: GGUFHeader.customQuantReason(types))
+            // In a format one engine reads: PrismML's own, Loyal 6GB's or Puli's (install it if it is not here yet).
+            let only = LoyalAdapter.reads(types) ? LoyalAdapter.engineID : PuliAdapter.reads(types) ? PuliAdapter.engineID
+                : !refused.isEmpty && refused.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil } && types.allSatisfy { GGUFHeader.prismMLTypes[$0] != nil || $0 < 142 } ? "prismml" : nil
+            if let only, engines.adapters.contains(where: { $0.id == only }) {
+                return HubChoice(variant: v, fit: fit, downloaded: have, needsEngine: here(only) ? nil : only, onlyEngine: only)
+            }
+            if isImage {
+                var c = HubChoice(variant: v, fit: fit, downloaded: have)
+                c.alsoNeeds = missing?.isEmpty == false ? missing : nil
+                return c
+            }
+            var why = v.format == "mlx" ? mlxReason : GGUFHeader.customQuantReason(types) ?? named.why
+            // The small one won't run and the ones that do are far bigger: say why, where they are side by side.
+            if v.format == nil, let reason = why, variants.contains(where: { $0.name != v.name && $0.totalBytes > v.totalBytes && typesByVariant[$0.name] == [] }) {
+                why = reason + " The bigger sizes here are ordinary files: unpacking the model for ordinary engines is what makes them bigger."
+            }
+            return HubChoice(variant: v, fit: fit, downloaded: have, unsupported: why)
         }
     }
 
@@ -1087,6 +1200,15 @@ public actor GhostService {
             }
             savedDownloads[job.id] = b      // before the job reads its id and joins the queue, which saves it
             idBox.set(job.id)
+            // The other files an image model needs come with it, each its own line in the queue.
+            if chosen != nil, chosen?.format == nil, let set = ImageModelSet.of(repo: b.repo) {
+                let roots = scanRoots()
+                let folders = [roots.ghostStateModels ?? GhostPaths.modelsDirectory] + roots.localDirectories + roots.comfyUIModels
+                for part in set.partsToGet(in: folders) {
+                    let more = DownloadBody(repo: part.file.repo, variant: nil, files: [part.file.path], startWhenDone: nil)
+                    if let data = try? GhostJSON.encoder().encode(more) { _ = await hubDownload(body: data) }   // refused when it is already on its way
+                }
+            }
             return .json(job, status: 202)
         } catch {
             return .error(409, error.localizedDescription)
@@ -1136,6 +1258,10 @@ public actor GhostService {
                     await jobs.cancel(starting.id)
                     return .json(starting, status: 202)
                 }
+                // Nothing to stop: say so, but it is no failure to keep in Activity.
+                if let e = await engines.states().first(where: { $0.id == engineID }), e.run == nil, e.status == .stopped {
+                    return .error(409, EngineError.notRunning(adapter.displayName).localizedDescription)
+                }
                 job = try await jobs.submit(kind: "stop", label: "Stop \(adapter.displayName)", group: "engine-control") {
                     try JSONValue.from(try await engines.stop(engineID: engineID), ok: true)
                 }
@@ -1175,12 +1301,56 @@ public actor GhostService {
         }
     }
 
+    /// The running models that make room for this one (see RunPlan).
+    func modelsToStop(for model: ModelRecord, on engineID: String, options: LaunchOptions) async -> [RunPlan.Running] {
+        let adapters = engines.adapters
+        func alongside(_ id: String) -> Bool { adapters.first { $0.id == EngineCopy.base(id) }?.runsAlongside == true }
+        guard let engine = adapters.first(where: { $0.id == engineID }) else { return [] }
+        let config = currentConfig(), states = await engines.states()
+        // Speech and embeddings load beside everything; a new model of theirs replaces their own only.
+        if engine.runsAlongside {
+            return states.compactMap { e in e.id == engineID ? e.run.map { RunPlan.Running(id: e.id, modelID: $0.modelID, modelName: $0.modelName, bytes: 0, lastUsed: Date()) } : nil }
+        }
+        let memory = memoryNow()
+        let need = FitEstimate.estimate(model: model, contextTokens: options.contextTokens ?? LaunchDefaults.choose(for: model, config: config, benchmarks: []).contextTokens,
+                                        options: options, memory: memory, freedByStopping: 0, measured: measurements, engineID: engineID, streamsWeights: engineID == "splash")
+        let running = RunPlan.running(states, tuning: config.modelTuning, alongside: alongside)
+        return RunPlan.stops(starting: model.id, on: engineID, copies: engine.runsSeveral ? EngineCopy.most : 1, needs: need.totalBytes, available: memory.room(beside: running),
+                             running: running, keepSeveral: config.keepSeveral != false)
+    }
+
+    /// Models whose picture part an engine could not read, with the engine build that couldn't: a newer one gets another try.
+    private var picturesUnread: Set<String> = []
+
+    /// Starts a model for a tool's request. When the engine can't read its picture part, it starts without:
+    /// nobody is there to press "Start without vision", and most requests are only text.
+    private func startForRequest(engineID: String, model: ModelRecord, options asked: LaunchOptions) async throws -> EngineManager.StartOutcome {
+        var options = asked
+        let build = engines.adapters.first { $0.id == engineID }?.detect().executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } ?? ""
+        let key = [model.id, engineID, build].joined(separator: "|")
+        if picturesUnread.contains(key) { options.vision = false }
+        do { return try await startFetchingDraft(engineID: engineID, model: model, options: options) }
+        catch EngineError.exitedDuringStartup(let engine, let code, let log) {
+            guard options.vision != false, EngineError.reason(log: log) == .visionPartUnsupported else {
+                throw EngineError.exitedDuringStartup(engine: engine, code: code, log: log)
+            }
+            options.vision = false
+            let outcome = try await startFetchingDraft(engineID: engineID, model: model, options: options)
+            picturesUnread.insert(key)
+            return outcome
+        }
+    }
+
     /// Starts a model, and when Splash stops because the model family's DFlash2 draft isn't on this
     /// Mac ("cannot resolve incoai/…-DFlash2"), downloads that draft into Ghost State's models
     /// folder (about 1 GB) and starts again with it. Splash only looks in the Hugging Face cache.
-    func startFetchingDraft(engineID: String, model: ModelRecord, options: LaunchOptions) async throws -> EngineManager.StartOutcome {
+    func startFetchingDraft(engineID: String, model: ModelRecord, options asked: LaunchOptions) async throws -> EngineManager.StartOutcome {
+        var options = asked
+        let tuning = currentConfig().modelTuning?[model.id]
+        if options.parallel == nil { options.parallel = tuning?.parallel }
+        if options.drafting == nil { options.drafting = tuning?.drafting }
         do {
-            return try await engines.start(engineID: engineID, model: model, options: options)
+            return try await engines.start(engineID: engineID, model: model, options: options, stopping: await modelsToStop(for: model, on: engineID, options: options).map(\.id))
         } catch EngineError.exitedDuringStartup(let engine, let code, let log) where engineID == "splash" && options.draftModelPath == nil {
             guard let repo = Self.missingDraft(in: log), Self.validRepo(repo) else {
                 throw EngineError.exitedDuringStartup(engine: engine, code: code, log: log)
@@ -1198,7 +1368,7 @@ public actor GhostService {
             }
             var retry = options
             retry.draftModelPath = dest
-            return try await engines.start(engineID: engineID, model: model, options: retry)
+            return try await engines.start(engineID: engineID, model: model, options: retry, stopping: await modelsToStop(for: model, on: engineID, options: retry).map(\.id))
         }
     }
 
@@ -1209,15 +1379,14 @@ public actor GhostService {
     }
 
     /// Waits while another model (one that would be stopped) is answering requests.
-    private func waitForAnswers(model: ModelRecord, tool: String) async throws {
+    private func waitForAnswers(model: ModelRecord, engineID: String, options: LaunchOptions, tool: String) async throws {
         let id = String(UUID().uuidString.prefix(8)).lowercased()
         let started = Date()
         defer { waiting[id] = nil }
         while Date().timeIntervalSince(started) < switchPatience {
             var busy: (String, Int)?
-            for run in await engines.currentRuns() where run.modelID != model.id {
-                if await engines.adapter(run.engineID)?.runsAlongside == true { continue }
-                let n = await engines.inFlight(run.engineID)
+            for run in await modelsToStop(for: model, on: engineID, options: options) where run.modelID != model.id {
+                let n = await engines.inFlight(run.id)
                 if n > 0 { busy = (run.modelName, n) }
             }
             guard let (busyModel, n) = busy else { return }

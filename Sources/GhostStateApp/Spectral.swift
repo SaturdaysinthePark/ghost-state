@@ -44,7 +44,9 @@ enum Spectral {
     static let ok = dynamic(light: hex(0x1E8E4E), dark: hex(0x3FCF8E))
 
     /// Series colours, in order, for models and tools in charts.
-    static let series: [Color] = [cobalt, mint, lilac, amber, cyan, rose]
+    static let series: [Color] = [cobalt, mint, lilac, amber, cyan, rose,
+                                  dynamic(light: hex(0xD9572B), dark: hex(0xFF8A5C)), dynamic(light: hex(0x6B8A12), dark: hex(0xB4D44A)),
+                                  dynamic(light: hex(0x85573A), dark: hex(0xC99A78)), dynamic(light: hex(0x5B6675), dark: hex(0xA3AFBF))]
     static func series(_ i: Int) -> Color { series[((i % series.count) + series.count) % series.count] }
 
     // MARK: shape and type
@@ -102,6 +104,9 @@ struct FilterChips: View {
     let items: [String]
     @Binding var hidden: Set<String>
     var colorFor: (String) -> Color
+    /// What a chip says in place of its item, and a figure after it.
+    var name: (String) -> String = { $0 }
+    var figure: (String) -> String = { _ in "" }
 
     var body: some View {
         FlowRow(spacing: 6) {
@@ -112,7 +117,8 @@ struct FilterChips: View {
                 } label: {
                     HStack(spacing: 6) {
                         HalftoneSwatch(color: colorFor(item)).opacity(on ? 1 : 0.3)
-                        Text(item).lineLimit(1)
+                        Text(name(item)).lineLimit(1)
+                        if !figure(item).isEmpty { Text(figure(item)).fontWeight(.semibold).monospacedDigit() }
                     }
                     .font(.callout)
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -397,13 +403,24 @@ struct LegendItem: View {
     let value: String
     let color: Color
     var sparse = false
+    /// What the figure means, shown on hover: the screen itself keeps to names and figures.
+    var info: String? = nil
+    /// Fills its column, with the figure at the right edge, so a grid of them lines up.
+    var spread = false
+    @State private var hovering = false
     var body: some View {
         HStack(spacing: 6) {
             HalftoneSwatch(color: color, sparse: sparse)
-            Text(name).foregroundStyle(Spectral.inkSecondary)
-            if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink) }
+            Text(name).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
+            if spread { Spacer(minLength: 4) }
+            if !value.isEmpty { Text(value).monospacedDigit().foregroundStyle(Spectral.ink).fixedSize() }
         }
         .font(.caption)
+        // A faint highlight says there is more to read here, without moving anything.
+        .background { if hovering, info != nil { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Spectral.inset).padding(.horizontal, -5).padding(.vertical, -3) } }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help(info ?? "")
         .accessibilityElement(children: .combine)
     }
 }
@@ -510,13 +527,14 @@ struct LabeledDropdown<T: Hashable>: View {
     let title: String
     let options: [Dropdown<T>.Option]
     @Binding var selection: T
-    init(_ title: String, _ options: [(T, String)], selection: Binding<T>) {
-        self.title = title; self.options = options.map { .init(value: $0.0, title: $0.1) }; _selection = selection
+    var compact = false
+    init(_ title: String, _ options: [(T, String)], selection: Binding<T>, compact: Bool = false) {
+        self.compact = compact; self.title = title; self.options = options.map { .init(value: $0.0, title: $0.1) }; _selection = selection
     }
     var body: some View {
         HStack(spacing: 10) {
             Text(title).foregroundStyle(Spectral.inkSecondary).fixedSize()
-            Dropdown(options, selection: $selection)
+            Dropdown(options, selection: $selection, compact: compact)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)

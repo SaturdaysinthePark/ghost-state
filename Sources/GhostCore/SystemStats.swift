@@ -16,12 +16,17 @@ public struct MemoryInfo: Codable, Sendable, Hashable {
     public var swapUsedBytes: UInt64
     public var swapTotalBytes: UInt64
     public var pressure: MemoryPressure
+    /// The most macOS lets the GPU hold (GPUMemory). Nil from a helper that doesn't say.
+    public var gpuLimitBytes: UInt64?
+    /// Whether someone set that limit, rather than macOS.
+    public var gpuLimitChosen: Bool?
 
     public init(totalBytes: UInt64, availableBytes: UInt64, wiredBytes: UInt64 = 0, compressedBytes: UInt64 = 0,
-                swapUsedBytes: UInt64 = 0, swapTotalBytes: UInt64 = 0, pressure: MemoryPressure = .normal) {
+                swapUsedBytes: UInt64 = 0, swapTotalBytes: UInt64 = 0, pressure: MemoryPressure = .normal,
+                gpuLimitBytes: UInt64? = nil, gpuLimitChosen: Bool? = nil) {
         self.totalBytes = totalBytes; self.availableBytes = availableBytes; self.wiredBytes = wiredBytes
         self.compressedBytes = compressedBytes; self.swapUsedBytes = swapUsedBytes; self.swapTotalBytes = swapTotalBytes
-        self.pressure = pressure
+        self.pressure = pressure; self.gpuLimitBytes = gpuLimitBytes; self.gpuLimitChosen = gpuLimitChosen
     }
 
     public var totalGB: Double { Double(totalBytes) / 1_073_741_824 }
@@ -97,7 +102,7 @@ public enum SystemStats {
         return MemoryInfo(totalBytes: total, availableBytes: available, wiredBytes: wired,
                           compressedBytes: compressed,
                           swapUsedBytes: swapOK ? swap.xsu_used : 0, swapTotalBytes: swapOK ? swap.xsu_total : 0,
-                          pressure: pressure)
+                          pressure: pressure, gpuLimitBytes: GPUMemory.current(totalBytes: total), gpuLimitChosen: GPUMemory.chosen() != nil)
     }
 
     static func sysctlValue<T: FixedWidthInteger>(_ name: String) -> T? {

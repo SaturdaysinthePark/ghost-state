@@ -72,7 +72,7 @@ public struct Doctor: Codable, Sendable {
         }
         for e in installed {
             if let run = e.run { out.append(Finding(.note, "\(e.name) is \(e.status.rawValue) on port \(run.port)")) }
-            if e.status == .external { out.append(Finding(.note, "\(e.name) was started outside Ghost State, on port \(e.run?.port ?? 0)")) }
+            if e.status == .external { out.append(Finding(.note, e.isService ? "\(e.name) is running on its own" : "Another program is using the port \(e.name) needs")) }
         }
         return out
     }
@@ -117,8 +117,9 @@ public struct Doctor: Codable, Sendable {
 
     public static func memory(_ m: MemoryInfo) -> [Finding] {
         let line = "Memory: \(ByteFormat.memory(Int64(m.availableBytes))) free of \(ByteFormat.macMemory(m.totalBytes)), swap \(ByteFormat.memory(Int64(m.swapUsedBytes)))"
-        return m.pressure == .normal ? [Finding(.ok, line)]
-            : [Finding(.problem, line + ", and macOS is short of memory", fix: "Stop a model or quit apps; Overview shows what uses the most.")]
+        let gpu = m.gpuLimitBytes.map { [Finding(.note, "GPU memory limit: \(ByteFormat.memory(Int64($0)))" + (m.gpuLimitChosen == true ? ", set by hand" : ", set by macOS"))] } ?? []
+        return gpu + (m.pressure == .normal ? [Finding(.ok, line)]
+            : [Finding(.problem, line + ", and macOS is short of memory", fix: "Stop a model or quit apps; Overview shows what uses the most.")])
     }
 
     public static func disk(_ folder: String, free: Int64? = nil) -> [Finding] {

@@ -23,6 +23,36 @@ struct CountingAdapter: EngineAdapter {
 let GiB: UInt64 = 1 << 30
 
 func makeMetricsChecks() -> [Check] { [
+    ("fit: the GPU memory limit counts, and is named when it is the only thing in the way", {
+        let gib = Int64(1) << 30
+        func mac(_ limit: Int64?, free: Int64 = 34) -> MemoryInfo { MemoryInfo(totalBytes: UInt64(36 * gib), availableBytes: UInt64(free * gib), gpuLimitBytes: limit.map { UInt64($0 * gib) }) }
+        func fit(_ gb: Int64, _ m: MemoryInfo) -> FitEstimate {
+            FitEstimate.estimate(model: ModelRecord(id: "m", name: "M", path: "", sizeBytes: gb * gib, format: .gguf, quant: "", source: "", sourceKind: .local, engines: [], notes: "", kind: .image), contextTokens: 0, memory: m, freedByStopping: 0)
+        }
+        // 27 GB of model needs about 28.5: within 85% of 36 GB, past the usual 27 GB limit.
+        expectEqual(fit(27, mac(nil)).verdict, .fits)
+        let held = fit(27, mac(27))
+        expect(held.verdict == .tooBig && held.overGPULimit == true && held.message.contains("Raise the GPU memory limit"), held.message)
+        expectEqual(fit(27, mac(30)).verdict, .fits)
+        // Too big whatever the limit: raising it is not suggested.
+        let huge = fit(34, mac(27)); expect(huge.verdict == .tooBig && huge.overGPULimit == nil && !huge.message.contains("Raise"), huge.message)
+        // However high it is set, macOS keeps some room.
+        expectEqual(fit(31, mac(36)).verdict, .tooBig)
+        // Quitting apps can't help, so none are suggested.
+        expect(QuitAdvice.need(held, totalBytes: UInt64(36 * gib)) == nil, "suggested quitting apps")
+        // Several models share the one limit.
+        let one = RunPlan.Running(id: "llamacpp", modelID: "a", modelName: "A", bytes: 20 * gib, lastUsed: Date())
+        expectEqual(mac(27, free: 14).room(beside: [one]), 7 * gib); expectEqual(mac(nil, free: 14).room(beside: [one]), 14 * gib)
+    }),
+    ("gpu limit: macOS's own figures, the range offered, and a command that is only ever a number", {
+        let gib = UInt64(1) << 30
+        expectEqual([16, 36, 64].map { GPUMemory.usual(totalBytes: $0 * gib) / gib }, [10, 27, 48])
+        expectEqual(GPUMemory.range(totalBytes: 36 * gib), 27...32); expect(GPUMemory.range(totalBytes: 8 * gib) == nil, "offered on 8 GB")
+        expectEqual(GPUMemory.command(gigabytes: 30), "sudo sysctl iogpu.wired_limit_mb=30720")
+        expectEqual(GPUMemory.appleScript(gigabytes: nil), "do shell script \"/usr/sbin/sysctl iogpu.wired_limit_mb=0\" with administrator privileges")
+        let m = SystemStats.memory()
+        expect((m.gpuLimitBytes ?? 0) > gib && m.gpuLimitBytes! <= m.totalBytes, "\(String(describing: m.gpuLimitBytes))")
+    }),
     ("history: the database opens while another helper is still writing to it (a helper replacing another)", {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gs-hist-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -33,7 +63,7 @@ func makeMetricsChecks() -> [Check] { [
         var other: OpaquePointer?
         expect(sqlite3_open(path.path, &other) == SQLITE_OK, "open")
         // Exclusive locking mode, as during WAL recovery after a helper was killed: nobody else may read.
-        expect(sqlite3_exec(other, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO samples VALUES (0,0,0,0,0,NULL,NULL,NULL)", nil, nil, nil) == SQLITE_OK, "lock")
+        expect(sqlite3_exec(other, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO samples (t, available, swap_used, compressed, pressure) VALUES (0,0,0,0,0)", nil, nil, nil) == SQLITE_OK, "lock")
         // The old helper exits a moment later (in WAL, exclusive mode lasts until the connection closes).
         nonisolated(unsafe) let held = other
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { sqlite3_exec(held, "COMMIT", nil, nil, nil); sqlite3_close(held) }
@@ -372,6 +402,160 @@ func makeMetricsChecks() -> [Check] { [
         expectEqual(ten.map(\.swapUsedBytes).max(), 9 * GiB)                 // the worst value survives averaging
         expectEqual(ten.last?.tokensPerSecond, 40)
         expectEqual(ten.first?.engineBytes, nil)
+    }),
+    ("memory over time: columns keep their place on the clock, gaps stay empty, older samples have no split", {
+        func sample(_ t: Double, free: UInt64, model: UInt64? = nil, macOS: UInt64? = 6 * GiB) -> HistorySample {
+            HistorySample(time: Date(timeIntervalSince1970: t), availableBytes: free, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, engineBytes: model, macOSBytes: macOS)
+        }
+        // Ten columns of 10 s, ending in the one that covers 990 to 1000.
+        let s = [sample(901, free: 20 * GiB, macOS: nil), sample(961, free: 16 * GiB), sample(992, free: 4 * GiB, model: 18 * GiB), sample(996, free: 6 * GiB, model: 16 * GiB)]
+        let (first, c) = MemoryTimeline.columns(s, end: Date(timeIntervalSince1970: 999), seconds: 100, count: 10, totalBytes: 36 * GiB)
+        expectEqual(first, 90)
+        expectEqual(c.count, 10)
+        let g = Double(GiB)
+        expectEqual(c[0], .init(macOS: nil, apps: 16 * g, models: 0))
+        expectEqual(c[3], c[0])                                       // carried over a short gap
+        expectEqual(c[4], nil)                                        // not over a long one
+        expectEqual(c[6], .init(macOS: 6 * g, apps: 14 * g, models: 0))
+        expectEqual(c[9], .init(macOS: 6 * g, apps: 8 * g, models: 17 * g))   // averaged
+        // Three seconds later nothing moves; ten seconds later everything moves by exactly one column.
+        expectEqual(MemoryTimeline.columns(s, end: Date(timeIntervalSince1970: 1009), seconds: 100, count: 10, totalBytes: 36 * GiB).columns[5], c[6])
+
+        let store = try HistoryStore(path: URL(fileURLWithPath: tempDir() + "/split.sqlite"))
+        let now = Date()
+        try await store.record(HistorySample(time: now, availableBytes: GiB, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, macOSBytes: 6 * GiB))
+        expectEqual(try await store.samples(since: now.addingTimeInterval(-10), until: now.addingTimeInterval(1), points: 5).first?.macOSBytes, 6 * GiB)
+    }),
+    ("activity: any stretch of time, with round times on its axis", {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "America/New_York")!
+        let now = Date(timeIntervalSince1970: 1_798_140_000)
+        for (hours, step) in [(0.25, 300.0), (1, 600), (6, 3600), (24, 14_400), (168, 86_400), (720, 432_000)] {
+            let b = TimeWindow.last(hours).bounds(now: now), t = TimeWindow.ticks(since: b.since, until: b.until, calendar: cal)
+            expectEqual(t.step, step); expect((3...8).contains(t.at.count) && t.at.allSatisfy { $0 >= b.since && $0 <= b.until }, "\(hours) h: \(t.at.count) marks")
+            expect(t.at.allSatisfy { step >= 86_400 ? cal.startOfDay(for: $0) == $0 : $0.timeIntervalSince(cal.startOfDay(for: $0)).truncatingRemainder(dividingBy: step) == 0 }, "\(hours) h: round times")
+        }
+        // Midnights stay midnights across a clock change (1 November 2026).
+        let nov = cal.date(from: DateComponents(year: 2026, month: 10, day: 29, hour: 9))!
+        expect(TimeWindow.ticks(since: nov, until: nov.addingTimeInterval(6 * 86_400), calendar: cal).at.allSatisfy { cal.startOfDay(for: $0) == $0 }, "clock change")
+        // Dragged from right to left, and too short to show.
+        let w = TimeWindow.between(now, now.addingTimeInterval(-600)).bounds(now: now)
+        expectEqual(w.until.timeIntervalSince(w.since), 600)
+        expectEqual(TimeWindow.between(now, now).bounds(now: now).until.timeIntervalSince(now), 60)
+        expect(TimeWindow.between(now, nil).live && !TimeWindow.between(now, now).live, "up to now")
+
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let to = Date().addingTimeInterval(-600), r = try await h.client.usage(hours: 24, buckets: 60, since: to.addingTimeInterval(-300), until: to)
+        expectEqual(r.buckets.count, 60); expect(abs(r.bucketSeconds - 5) < 0.01, "\(r.bucketSeconds)")
+        expect(abs((r.buckets.first?.start ?? .distantPast).timeIntervalSince(to) + 300) < 1, "starts where asked")
+    }),
+    ("activity: models used around the same time never share a colour", {
+        let names = (0..<14).map { "m\($0)" }
+        // Each used for three days running, a day after the one before: up to nine meet.
+        let days = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, Set($0...($0 + 2))) })
+        let c = ModelColors.assign(days: days, order: names.reversed(), count: 10)
+        expectEqual(c.count, 14)
+        for (i, a) in names.enumerated() { for (j, b) in names.enumerated() where i < j && j - i <= 3 { expect(c[a] != c[b], "\(a) and \(b) are both \(c[a] ?? -1)") } }
+        // Few models: all different, in order. Too many at once: shared out evenly.
+        expectEqual(ModelColors.assign(days: [:], order: ["a", "b", "c"], count: 10), ["a": 0, "b": 1, "c": 2])
+        let crowd = ModelColors.assign(days: Dictionary(uniqueKeysWithValues: names.map { ($0, Set([1])) }), order: names, count: 4)
+        expect(Dictionary(grouping: crowd.values) { $0 }.values.allSatisfy { $0.count <= 4 }, "\(crowd)")
+    }),
+    ("engines screen: answers, speeds per engine, and the order of the list", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func answer(_ at: Double, _ speed: Int, engine: String = "splash", tokens: Int? = nil, status: Int = 200) -> RequestRecord {
+            // Streamed from 1 s to 2 s, so its speed is its tokens less one.
+            RequestRecord(time: t0.addingTimeInterval(at), model: "A", engine: engine, tool: "t", api: "openai", promptTokens: 1, completionTokens: tokens ?? speed + 1, seconds: 2, timeToFirstToken: 1, status: status)
+        }
+        let requests = [answer(50, 90), answer(40, 100), answer(30, 500, engine: "mlx"), answer(20, 80), answer(10, 70, status: 500), answer(5, 3), answer(-5, 60)]
+        expectEqual(EngineScreen.answers(requests, engineID: "splash", since: t0).map { Int($0.speed.rounded()) }, [80, 100, 90])
+
+        func model(_ id: String, _ name: String) -> ModelRecord { ModelRecord(id: id, name: name, path: "/m/\(name)", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: [], notes: "") }
+        let models = [model("a", "A"), model("b", "B"), model("c", "C")]
+        let bench = [BenchmarkResult(engineID: "splash", modelID: "b", tokensPerSecond: 40, tokens: 1, seconds: 1, date: t0),
+                     BenchmarkResult(engineID: "splash", modelID: "b", tokensPerSecond: 50, tokens: 1, seconds: 1, date: t0.addingTimeInterval(9)),
+                     BenchmarkResult(engineID: "mlx", modelID: "c", tokensPerSecond: 99, tokens: 1, seconds: 1, date: t0)]
+        let speeds = EngineScreen.speeds(models, engineID: "splash", benchmarks: bench, requests: requests)
+        expectEqual(speeds["a"].map { Int($0.tokensPerSecond.rounded()) }, 90); expectEqual(speeds["a"]?.benchmarked, false)
+        expectEqual(speeds["b"]?.tokensPerSecond, 50); expectEqual(speeds["b"]?.benchmarked, true)
+        expect(speeds["c"] == nil, "a speed on another engine is not this one's")
+        expect(EngineScreen.speeds(models, engineID: "mlx", benchmarks: bench, requests: requests)["a"] == nil, "one answer is not enough to go by")
+    }),
+    ("models table: the fastest measured speed, and the last use of each model", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func model(_ id: String, _ name: String, engines: [String]) -> ModelRecord {
+            var m = ModelRecord(id: id, name: name, path: "/m/\(name)", sizeBytes: 1, format: .gguf, quant: "", source: "", sourceKind: .local, engines: engines, notes: "")
+            m.kind = .text; return m
+        }
+        func bench(_ engine: String, _ id: String, _ speed: Double, _ at: Double) -> BenchmarkResult {
+            BenchmarkResult(engineID: engine, modelID: id, tokensPerSecond: speed, tokens: 1, seconds: 1, date: t0.addingTimeInterval(at))
+        }
+        func start(_ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {
+            JobRecord(id: label, kind: "start", label: label, group: nil, status: status, started: t0.addingTimeInterval(at - 1), finished: t0.addingTimeInterval(at), result: nil, error: nil)
+        }
+        func request(_ model: String, _ at: Double, error: String? = nil) -> RequestRecord {
+            RequestRecord(time: t0.addingTimeInterval(at), model: model, engine: "splash", tool: "t", api: "openai", promptTokens: 1, completionTokens: 2, seconds: 1, timeToFirstToken: nil, status: error == nil ? 200 : 0, error: error)
+        }
+        let models = [model("a", "A", engines: ["splash", "llamacpp"]), model("b", "B", engines: ["splash"]), model("c", "C", engines: ["splash"]), model("d", "D", engines: ["splash"])]
+        let u = ModelUse.of(models, benchmarks: [bench("splash", "a", 90, 5), bench("llamacpp", "a", 40, 10), bench("gone", "b", 500, 20)],
+                            requests: [request("A", 30), request("C", 60, error: "would not start")],
+                            jobs: [start("Start A on Splash", 25), start("Start B for an API request", 50), start("Start D on Splash", 70, .failed)])
+        expectEqual(u["a"]?.speed?.tokensPerSecond, 90); expectEqual(u["a"]?.engineID, "splash")
+        expectEqual(u["a"]?.last, t0.addingTimeInterval(30)); expectEqual(u["b"]?.last, t0.addingTimeInterval(50))
+        expect(u["b"]?.speed == nil, "a speed on an engine that no longer runs it is not shown")
+        expect(u["c"]?.last == nil && u["d"]?.last == nil, "a refused request or a failed start is not a use")
+    }),
+    ("activity: a start and what ended it become one run, with its answers", {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        func job(_ kind: String, _ label: String, _ time: Double, _ status: JobStatus = .done, result: JSONValue? = nil) -> JobRecord {
+            JobRecord(id: "\(label)@\(Int(time))", kind: kind, label: label, group: nil, status: status, started: at(time - 1), finished: at(time), result: result, error: status == .failed ? "why" : nil)
+        }
+        func start(_ model: String, _ engine: String, _ time: Double, stopped: [String] = [], replaced: String? = nil) -> JobRecord {
+            var r: [String: JSONValue] = ["run": .object(["model_name": .string(model), "engine_id": .string(engine)]), "stopped": .array(stopped.map { .string($0) })]
+            if let replaced { r["replaced"] = .string(replaced) }
+            return job("start", "Start \(model) for an API request", time, result: .object(r))
+        }
+        func request(_ model: String, _ engine: String, _ time: Double, tokens: Int = 10, status: Int = 200) -> RequestRecord {
+            RequestRecord(time: at(time), model: model, engine: engine, tool: "t", api: "openai", promptTokens: 1, completionTokens: tokens, seconds: 5, timeToFirstToken: nil, status: status)
+        }
+        let run = EngineRun(engineID: "llamacpp-2", modelID: "e", modelName: "E", modelPath: "", port: 1, servedModelName: "", options: LaunchOptions(), pid: 1, startedAt: at(700))
+        let runs = ModelRun.all(jobs: [
+            start("A", "splash", 100), job("stop", "Stop Splash", 200),
+            start("B", "llamacpp", 210), job("idle-stop", "Unloaded B after 10 min idle", 300),
+            start("C", "splash", 310), start("D", "mlx", 400, stopped: ["C"]), start("A", "mlx", 450, replaced: "D"),
+            job("crash", "A stopped unexpectedly on MLX", 500, .failed),
+            start("F", "splash", 520), start("A", "splash", 600),      // F vanished: a restart, not a stop
+            job("stop", "Stop Splash", 650, .failed), job("start", "Start G on Splash", 660, .failed),
+            start("E", "llamacpp-2", 700)
+        ].reversed(), requests: [request("A", "splash", 96), request("A", "splash", 150), request("A", "splash", 160, status: 500), request("F", "splash", 540), request("E", "llamacpp", 710)],
+           names: ["splash": "Splash", "llamacpp": "llama.cpp", "mlx": "MLX"], running: [run], now: at(1000))
+        expectEqual(runs.map(\.model), ["A", "B", "C", "D", "A", "F", "A", "E"])
+        expectEqual(runs.map(\.ending), [.stopped, .because("unloaded after 10 min idle"), .because("stopped to make room"), .because("replaced by A"), .crashed, .unknown, .unknown, .running])
+        expectEqual(runs.map { Int($0.end.timeIntervalSince(t0)) }, [200, 300, 399, 449, 500, 545, 600, 1000])
+        expectEqual(runs[0].answers, 2); expectEqual(runs[0].tokens, 20)   // the one that started it, and the one after; not the failure
+        expectEqual(runs[7].answers, 1); expectEqual(runs[0].jobs.count, 2); expect(runs[4].crash != nil, "a crash keeps its reason")
+
+        // Loaded at once: two rows, and the time counts once.
+        func span(_ m: String, _ a: Double, _ b: Double) -> ModelRun { ModelRun(id: m, model: m, engineID: "x", start: at(a), end: at(b)) }
+        let some = [span("a", 0, 100), span("b", 50, 150), span("c", 150, 160), span("d", 200, 300)]
+        expectEqual(ModelRun.loaded(some, from: at(20), to: at(250)), 190)
+        expectEqual(ModelRun.lanes(some, most: 3).map { $0.map(\.id) }, [["a", "c", "d"], ["b"]])
+    }),
+    ("memory over time: what is marked on it", {
+        let t0 = Date(timeIntervalSince1970: 100_000)
+        func job(_ kind: String, _ label: String, _ at: Double, _ status: JobStatus = .done) -> JobRecord {
+            JobRecord(id: label, kind: kind, label: label, group: nil, status: status, started: t0, finished: t0.addingTimeInterval(at), result: nil, error: nil)
+        }
+        func request(_ tool: String, _ at: Double) -> RequestRecord {
+            RequestRecord(time: t0.addingTimeInterval(at), model: "m", engine: "splash", tool: tool, api: "openai", promptTokens: 1, completionTokens: 1, seconds: 1, timeToFirstToken: nil, status: 200)
+        }
+        let e = MemoryTimeline.events(jobs: [job("start", "Start Phi on Qwen4 on Splash", 10), job("start", "Start Tiny for an API request", 20), job("start", "Start Broken on Splash", 25, .failed),
+                                             job("stop", "Stop Splash", 30), job("idle-stop", "Unloaded Tiny after 5 min idle", 40), job("download", "Download X", 50), job("start", "Start Old on Splash", -5),
+                                             job("crash", "Tiny stopped unexpectedly on Splash", 60, .failed)],
+                                      requests: [request("Codex", 90), request("Claude Code", 70), request("Claude Code", 75), request("Codex", -60)], since: t0)
+        expectEqual(e.map(\.name), ["Phi on Qwen4", "Tiny", "Splash", "Tiny", "Tiny", "Claude Code"])   // Codex was already busy
+        expectEqual(e.map(\.kind), [.started, .started, .stopped, .stopped, .crashed, .asked])
     }),
     ("activity: live speed from counters, and idle engines are found", {
         let counters = LockedBox<LiveCounters?>(LiveCounters(generatedTokens: 0, promptTokens: 0, activeRequests: 0))

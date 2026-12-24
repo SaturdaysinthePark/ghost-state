@@ -1,6 +1,7 @@
 import AppKit
 import GhostCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ChatTurn: Identifiable, Hashable, Codable {
     var id = UUID()
@@ -9,6 +10,8 @@ struct ChatTurn: Identifiable, Hashable, Codable {
     var thinking = ""
     var stats: RouterChat.Stats?
     var error: String?
+    /// Pictures sent with the message (JPEG). Kept in the chat's own file, so they go when it does.
+    var images: [Data]?
 }
 
 /// A saved conversation: kept as JSON in Ghost State's data folder, newest first in the list.
@@ -41,11 +44,57 @@ struct Conversation: Identifiable, Codable, Hashable {
 
 /// Chat with any model through the router (so it starts the model if needed), with saved
 /// conversations, code blocks with copy, and retry.
+/// An empty chat: whether its model is ready, and three things to try.
+private struct ChatStart: View {
+    @Environment(AppModel.self) private var app
+    let model: String
+    let use: (String) -> Void
+    private static let examples = [("Explain something", "What is a local AI model? Explain it in plain words."),
+                                   ("Rewrite something", "Make this friendlier and shorter: \"Please be advised that the meeting scheduled for Tuesday has been moved to Thursday.\""),
+                                   ("Write some code", "Write a Python script that renames the photos in a folder by the date they were taken.")]
+    var body: some View {
+        let running = app.runningEngines.contains { $0.run?.modelName == model }
+        VStack(spacing: 18) {
+            GhostOrb(mode: .idle, size: 96)
+            VStack(spacing: 4) {
+                Text(model.isEmpty ? "Chat with a local model" : running ? "\(ModelNames.title(name: model)) is running on your Mac" : ModelNames.title(name: model))
+                    .font(.title2.weight(.semibold)).multilineTextAlignment(.center)
+                Text(model.isEmpty ? "Choose a model above to start." : running ? "Ask anything, or try one of these." : "It starts when you send a message. Try one of these.")
+                    .foregroundStyle(Spectral.inkSecondary)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(Self.examples, id: \.0) { title, text in
+                    Button { use(text) } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(title).font(.callout.weight(.semibold))
+                            Text(text).font(.caption).foregroundStyle(Spectral.inkSecondary).multilineTextAlignment(.leading).lineLimit(4)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+                        .spectralCard(padding: 13).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("Puts this in the message box")
+                }
+            }
+            HStack(spacing: 14) {
+                Button("Connect a Tool") { app.linkScreen = .connect }
+                Button("Find More Models") { app.linkScreen = .discover }
+            }
+            .buttonStyle(.link).font(.callout)
+        }
+        .frame(maxWidth: 680).frame(maxWidth: .infinity)
+    }
+}
+
 struct ChatView: View {
     @Environment(AppModel.self) private var app
     @State private var conversations: [Conversation] = []
     @State private var current = Conversation(title: "New chat", model: "", system: "", turns: [], updated: Date())
     @State private var input = ""
+    /// Pictures to send with the next message.
+    @State private var pictures: [Data] = []
+    @State private var pictureProblem: String?
+    @State private var choosing = false
+    @State private var dropping = false
     @State private var task: Task<Void, Never>?
     @State private var selection: UUID?
     /// The conversation being answered, which may no longer be the one on screen.
@@ -60,6 +109,30 @@ struct ChatView: View {
             conversation
         }
         .navigationTitle("Chat")
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+            for url in (try? result.get()) ?? [] {
+                let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                add(try? Data(contentsOf: url))
+            }
+        }
+        .onDrop(of: [.image, .fileURL], isTargeted: $dropping) { providers in
+            for p in providers {
+                if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    _ = p.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in Task { @MainActor in add(data) } }
+                } else {
+                    _ = p.loadObject(ofClass: URL.self) { url, _ in let data = url.flatMap { try? Data(contentsOf: $0) }; Task { @MainActor in add(data) } }
+                }
+            }
+            return !providers.isEmpty
+        }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 12).strokeBorder(Spectral.cobalt, style: StrokeStyle(lineWidth: 2, dash: [6])).padding(6).allowsHitTesting(false) } }
+        // Text pastes into the message as usual; a picture on the clipboard is added.
+        .onPasteCommand(of: [.png, .tiff, .jpeg]) { providers in
+            for p in providers {
+                guard let type = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { continue }
+                _ = p.loadDataRepresentation(forTypeIdentifier: type) { data, _ in Task { @MainActor in add(data) } }
+            }
+        }
         .onAppear {
             conversations = Conversation.loadAll()
             if current.model.isEmpty { current.model = app.defaultChatModel }
@@ -116,14 +189,15 @@ struct ChatView: View {
                 TextField("System prompt (optional)", text: $current.system).textFieldStyle(.roundedBorder)
             }
             .padding(12)
+            if let credit = ModelCredit.of(current.model) {
+                Link(credit, destination: URL(string: "https://loyal.ai")!).font(.caption).padding(.bottom, 8)
+            }
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if current.turns.isEmpty {
-                            EmptyState(title: "Chat with a local model", systemImage: "bubble.left.and.bubble.right",
-                                       message: "Pick a model and send a message. If it is not running, Ghost State starts it first. Chats are saved on this Mac.")
-                                .padding(.top, 60)
+                            ChatStart(model: current.model) { input = $0 }.padding(.top, 40)
                         }
                         ForEach(current.turns) { turn in
                             TurnView(turn: turn,
@@ -136,7 +210,11 @@ struct ChatView: View {
                 .onChange(of: current.turns.last?.text) { if let id = current.turns.last?.id { proxy.scrollTo(id, anchor: .bottom) } }
             }
             Divider()
+            if !pictures.isEmpty || pictureProblem != nil { pictureStrip }
             HStack(alignment: .bottom) {
+                Button { choosing = true } label: { Label("Add Picture", systemImage: "photo.badge.plus") }
+                    .disabled(cannotSee != nil)
+                    .help(cannotSee ?? "Add a picture. You can also drop one here or paste it.")
                 TextField("Message", text: $input, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
@@ -148,7 +226,7 @@ struct ChatView: View {
                 } else {
                     Button("Send", systemImage: "arrow.up.circle.fill", action: send)
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || current.model.isEmpty)
+                        .disabled((input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty) || current.model.isEmpty || (!pictures.isEmpty && cannotSee != nil))
                 }
             }
             .padding(12)
@@ -157,10 +235,11 @@ struct ChatView: View {
 
     private func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, task == nil, !current.model.isEmpty else { return }
+        guard !text.isEmpty || !pictures.isEmpty, pictures.isEmpty || cannotSee == nil, task == nil, !current.model.isEmpty else { return }
         input = ""
-        if current.turns.isEmpty { current.title = String(text.prefix(60)) }
-        current.turns.append(ChatTurn(role: "user", text: text))
+        if current.turns.isEmpty { current.title = text.isEmpty ? "Picture" : String(text.prefix(60)) }
+        current.turns.append(ChatTurn(role: "user", text: text, images: pictures.isEmpty ? nil : pictures))
+        pictures = []; pictureProblem = nil
         // Kept before the answer starts: switching away or quitting mid-answer never loses the question.
         current.updated = Date()
         store(current)
@@ -182,9 +261,45 @@ struct ChatView: View {
         generate()
     }
 
+    /// The chosen model, and why it can't be sent a picture (nil: it can).
+    private var chosen: ModelRecord? { app.textModels.first { $0.name == current.model } }
+    private var cannotSee: String? {
+        guard let m = chosen else { return "Choose a model first." }
+        let able = ChatImage.engines(for: m)
+        // The engine it runs on, else the one it would start on.
+        let engine = app.engines.first { $0.run?.modelID == m.id }.map { EngineCopy.base($0.id) } ?? app.preferredEngine(m)
+        if let engine, able.contains(engine) { return nil }
+        if let other = able.first { return "\(ModelNames.title(m)) can see pictures on \(app.engineName(other)), not on \(engine.map(app.engineName) ?? "this engine"). Choose the engine in Models." }
+        let others = app.textModels.filter { m in !(app.preferredEngine(m).map { !ChatImage.engines(for: m).contains($0) } ?? true) }
+        return "\(ModelNames.title(m)) reads text only." + (others.first.map { " \(ModelNames.title($0)) can see pictures." } ?? "")
+    }
+
+    private func add(_ data: Data?) {
+        guard cannotSee == nil else { pictureProblem = cannotSee; return }
+        guard pictures.count < 8 else { pictureProblem = "Up to 8 pictures go with one message."; return }
+        guard let data, let ready = ChatImage.prepared(data) else { pictureProblem = "That isn't a picture Ghost State can read."; return }
+        pictures.append(ready); pictureProblem = nil
+    }
+
+    private var pictureStrip: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(pictures.enumerated()), id: \.offset) { i, data in
+                Picture(data: data, height: 52).overlay(alignment: .topTrailing) {
+                    Button { pictures.remove(at: i) } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.7)) }
+                        .buttonStyle(.plain).padding(3).help("Remove").accessibilityLabel("Remove picture \(i + 1)")
+                }
+            }
+            if let pictureProblem { Text(pictureProblem).font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true) }
+            else if let cannotSee { Text(cannotSee).font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true) }
+            Spacer()
+        }
+        .padding(.horizontal, 12).padding(.top, 10)
+    }
+
     private func generate() {
+        let sees = cannotSee == nil   // a model that reads text only gets the chat without its pictures
         var history: [RouterChat.Message] = current.system.isEmpty ? [] : [.init(role: "system", content: current.system)]
-        history += current.turns.filter { $0.error == nil }.map { .init(role: $0.role, content: $0.text) }
+        history += current.turns.filter { $0.error == nil }.map { .init(role: $0.role, content: $0.text, images: sees ? $0.images ?? [] : []) }
         current.turns.append(ChatTurn(role: "assistant", text: ""))
         // The answer goes into this conversation, by its own copy: New Chat, another chat or Delete
         // while it streams never sends it (or its save) to whatever is open by then.
@@ -218,6 +333,18 @@ struct ChatView: View {
     }
 }
 
+/// A picture in a chat.
+struct Picture: View {
+    let data: Data
+    let height: CGFloat
+    var body: some View {
+        if let image = NSImage(data: data) {
+            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: height * 2.4, maxHeight: height)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous)).accessibilityLabel("Picture")
+        }
+    }
+}
+
 struct TurnView: View {
     let turn: ChatTurn
     var onRetry: (() -> Void)? = nil
@@ -246,6 +373,9 @@ struct TurnView: View {
             }
             if turn.text.isEmpty && turn.thinking.isEmpty && turn.error == nil && turn.role == "assistant" {
                 HStack { ProgressView().controlSize(.small); Text("Waiting for the model (it may be loading)…").foregroundStyle(.secondary) }
+            }
+            if let images = turn.images, !images.isEmpty {
+                FlowRow(spacing: 8) { ForEach(Array(images.enumerated()), id: \.offset) { _, data in Picture(data: data, height: 160) } }
             }
             ForEach(Array(MarkdownBlocks.split(turn.text).enumerated()), id: \.offset) { _, block in
                 switch block {

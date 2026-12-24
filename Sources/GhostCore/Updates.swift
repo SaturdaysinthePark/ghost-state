@@ -12,19 +12,24 @@ public enum UpdateCheck {
         public var isNewer: Bool
     }
 
-    /// Compares dotted versions numerically ("0.10.0" > "0.9.1"); a pre-release suffix sorts lower.
+    /// Compares dotted versions numerically ("0.10.0" > "0.9.1"); a pre-release suffix sorts lower,
+    /// and later betas sort above earlier ones ("0.3.0-beta.2" > "0.3.0-beta.1").
     public static func isNewer(_ candidate: String, than current: String) -> Bool {
-        func parts(_ v: String) -> ([Int], Bool) {
+        func parts(_ v: String) -> ([Int], String?) {
             let trimmed = v.hasPrefix("v") ? String(v.dropFirst()) : v
             let core = trimmed.split(separator: "-", maxSplits: 1)
-            return (core[0].split(separator: ".").map { Int($0) ?? 0 }, core.count > 1)
+            return (core[0].split(separator: ".").map { Int($0) ?? 0 }, core.count > 1 ? String(core[1]) : nil)
         }
         let (a, aPre) = parts(candidate), (b, bPre) = parts(current)
         for i in 0..<max(a.count, b.count) {
             let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
             if x != y { return x > y }
         }
-        return !aPre && bPre
+        switch (aPre, bPre) {
+        case (nil, .some): return true
+        case (.some(let x), .some(let y)): return x.compare(y, options: .numeric) == .orderedDescending
+        default: return false
+        }
     }
 
     /// The latest published release, or nil when there is none yet.

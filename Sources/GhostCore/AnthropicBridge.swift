@@ -234,6 +234,7 @@ public enum AnthropicBridge {
         catch { return Self.error(503, "overloaded_error", error.localizedDescription) }
         guard case .object(var openAI) = openAIRequest(from: request) else { return error(400, "invalid_request_error", "Bad request") }
         openAI["model"] = .string(target.run.servedModelName)
+        await router.tune(&openAI, for: target.model, tool: tool)
         let url = URL(string: target.run.baseURL + "/chat/completions")!
         let engines = router.service.engines
         let engineID = target.run.engineID

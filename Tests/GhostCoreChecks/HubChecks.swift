@@ -103,6 +103,11 @@ func makeHubChecks() -> [Check] { [
         var m = ModelRecord(id: "a", name: "SuperMuse-Glimmer-1.5-Q4_K_M", path: "/m/a.gguf", sizeBytes: 1, format: .gguf, quant: "Q4_K_M",
                             source: "", sourceKind: .lmstudio, engines: [], notes: "", kind: .text)
         m.companions = ModelCompanions(engram: nil, visionProjector: "/m/mmproj.gguf", draftIDs: ["d"])
+        func label(_ path: String, _ kind: ModelSourceKind = .local, source: String = "") -> String {
+            ModelRecord(id: "p", name: "p", path: path, sizeBytes: 1, format: .gguf, quant: "", source: source, sourceKind: kind, engines: [], notes: "", kind: .text).publisherLabel(downloads: "/g/models")
+        }
+        expectEqual([label("/g/models/LoyalAI/Loyal-6GB/a.gguf"), label("/g/models/a.gguf"), label("/me/a.gguf"), label("/me/a.gguf", source: "https://huggingface.co/Qwen/Q"), label("/g/models/x/y.gguf", .lmstudio)],
+                    ["LoyalAI", "Your folder", "Your folder", "Qwen", "LM Studio"])
         expect(!m.isPart && m.usesSummary == "vision · draft" && m.sourceLabel == "LM Studio", "\(m.usesSummary) \(m.sourceLabel)")
         for k in [ModelKind.component, .draft] {
             let p = ModelRecord(id: "p", name: "mmproj-x", path: "/m/p.gguf", sizeBytes: 1, format: .gguf, quant: "", source: "",
@@ -128,6 +133,82 @@ func makeHubChecks() -> [Check] { [
         let s = Hub.summary(of: md)
         expect(s.hasPrefix("This model was converted to MLX format from small,"), s)
         expect(!s.contains("git clone") && !s.contains("[small]"), s)
+    }),
+    ("hub: signing in checks the token first, keeps it private, and says what a gated model needs", {
+        let server = HTTPServer(port: 0) { r in
+            let good = r.headers["authorization"] == "Bearer hf_good_token_1234"
+            if r.path == "/api/whoami-v2" { return good ? .json(["name": "pat"] as JSONValue) : .error(401, "no") }
+            if r.path == "/api/models/o/open/auth-check" { return good ? .json([:] as JSONValue) : .error(401, "no") }
+            return .error(good ? 403 : 401, "no")
+        }
+        let base = URL(string: "http://127.0.0.1:\(Int(try server.start()))")!; defer { server.stop() }
+        let home = tempDir(), file = HubAccount.file(environment: [:], home: home)
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedOut)
+        for (bad, why) in [("password", HubAccount.SignInError.notAToken), ("hf_wrong_token_999", .refused)] {
+            do { _ = try await HubAccount.signIn(token: bad, environment: [:], home: home, base: base); expect(false, bad) } catch { expectEqual(error as? HubAccount.SignInError, why) }
+        }
+        expect(!Files.isFile(atPath: file.path), "a refused token is not kept")
+        expectEqual(try await HubAccount.signIn(token: " hf_good_token_1234\n", environment: [:], home: home, base: base), "pat")
+        expectEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+        let token = Hub.storedToken(environment: [:], home: home)
+        expectEqual(token, "hf_good_token_1234")
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedIn(name: "pat", fixed: false))
+        expectEqual(await HubAccount.access(repo: "o/open", token: token, base: base), .granted)
+        expectEqual(await HubAccount.access(repo: "o/shut", token: token, base: base), .licenceNeeded)
+        expectEqual(await HubAccount.access(repo: "o/shut", token: nil, base: base), .signInNeeded)
+        try HubAccount.signOut(environment: [:], home: home)
+        expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedOut)
+    }),
+    ("hub: likes are models only, newest first, over every page; renamed ones keep their date and gone ones are counted", {
+        let asked = LockedBox(0), port = LockedBox(0)
+        let server = HTTPServer(port: 0) { r in
+            func like(_ n: String, _ t: String, _ day: Int) -> JSONValue { ["createdAt": .string("2026-12-\(day)T10:00:00.000Z"), "repo": ["name": .string(n), "type": .string(t)]] }
+            switch r.path {
+            case "/api/users/pat/likes" where r.query["cursor"] == nil:
+                var a = HTTPResponse.json([like("a/New-8B", "model", 20), like("a/data", "dataset", 19), like("a/Old-Name", "model", 18)] as JSONValue)
+                a.headers["Link"] = "<http://127.0.0.1:\(port.get())/api/users/pat/likes?limit=1000&cursor=2>; rel=\"next\""
+                return a
+            case "/api/users/pat/likes": return .json([like("b/Gone", "model", 12), like("b/Flaky", "model", 11)] as JSONValue)
+            case "/api/models/a/New-8B": asked.update { $0 += 1 }; return .json(["id": "a/New-8B", "library_name": "transformers", "tags": ["transformers", "safetensors"]] as JSONValue)
+            case "/api/models/a/Old-Name": return .json(["id": "a/New-Name", "tags": ["gguf"]] as JSONValue)
+            case "/api/models/b/Flaky": return .error(500, "later")
+            default: return .error(404, "no")
+            }
+        }
+        let p = Int(try server.start()); port.update { $0 = p }; defer { server.stop() }
+        let reader = HubLikesReader(base: URL(string: "http://127.0.0.1:\(p)")!)
+        let all = try await reader.read(user: "pat")
+        expectEqual(all.likes.map(\.repo), ["a/New-8B", "a/New-Name", "b/Gone", "b/Flaky"])
+        expectEqual(all.models.map(\.id), ["a/New-8B", "a/New-Name", "b/Flaky"])
+        expectEqual(all.gone, ["b/Gone"])
+        expect(all.models[0].isOriginal && !all.models[1].isOriginal, "the original is told from a copy")
+        let some = try await reader.read(user: "pat", query: "new 8b", limit: 1)
+        expectEqual(some.matching, 1); expectEqual(some.models.map(\.id), ["a/New-8B"])
+        expectEqual(asked.get(), 1)   // remembered
+        expectEqual(try await reader.read(user: "pat", limit: 0).models.count, 0)
+        do { _ = try await reader.read(user: "nobody"); expect(false, "no such user") } catch { expectEqual(error as? HubError, .http(404, "/api/users/nobody/likes")) }
+        for (typed, user) in [("pat", "pat"), (" @pat ", "pat"), ("https://huggingface.co/pat/", "pat"), ("pat/model", nil), ("", nil), ("a b", nil), ("..", nil)] as [(String, String?)] {
+            expectEqual(HubLikes.user(fromInput: typed), user)
+        }
+    }),
+    ("hub: a model says the same in the app as in the helper that read it", {
+        var m = HubModel(id: "u/trellis-thing", pipelineTag: "image-to-3d", tags: ["mlx"], gated: true)
+        m.libraryName = "trellis"; m.lastModified = Date(timeIntervalSince1970: 1_790_000_000); m.createdAt = m.lastModified
+        expectEqual(try GhostJSON.decoder().decode(HubModel.self, from: GhostJSON.encoder().encode(m)), m)
+        m.pipelineTag = "text-generation"
+        for (library, runs) in [("trellis", false), ("omlx", true), ("mlx", true)] { m.libraryName = library; expectEqual(m.runnable == .mlx, runs) }
+    }),
+    ("hub: copies of an original are the ones that run here, uncensored repacks last", {
+        let server = HTTPServer(port: 0) { r in
+            guard r.path == "/api/models" else { return .error(404, "no") }
+            func m(_ id: String, _ lib: String, _ tag: String, _ n: Int) -> JSONValue { ["id": .string(id), "library_name": .string(lib), "tags": [.string(tag), "safetensors"], "downloads": .number(Double(n)), "pipeline_tag": "image-text-to-text"] }
+            let library = r.query["filter"]   // the last of the two
+            if library == "gguf" { return .json([m("z/Q-8B-Uncensored-GGUF", "gguf", "gguf", 900), m("u/Q-8B-GGUF", "gguf", "gguf", 500), m("q/Q-8B-GGUF", "gguf", "gguf", 5)] as JSONValue) }
+            if library == "mlx" { return .json([m("lmstudio-community/Q-8B-MLX-4bit", "transformers", "mlx", 700), m("t/Q-8B-odd", "trellis", "mlx", 800)] as JSONValue) }
+            return .json([] as JSONValue)
+        }
+        let base = URL(string: "http://127.0.0.1:\(Int(try server.start()))")!; defer { server.stop() }
+        expectEqual(try await Hub.copies(of: "q/Q-8B", base: base).map(\.id), ["q/Q-8B-GGUF", "lmstudio-community/Q-8B-MLX-4bit", "u/Q-8B-GGUF", "z/Q-8B-Uncensored-GGUF"])
     }),
     ("hub: an original Transformers release says so, and its base name finds its GGUF and MLX versions", {
         var orig = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B", pipelineTag: "image-text-to-text", tags: ["transformers", "safetensors"])
@@ -226,6 +307,18 @@ func makeHubChecks() -> [Check] { [
         expectEqual(try await client.hubSearch("tiny").first?.id, "o/Tiny-GGUF")
         let choices = try await client.hubVariants(repo: "o/Tiny-GGUF")
         expectEqual(choices.first?.variant.name, "Tiny-Q4_K_M")
+        // Discover's list: the same version and size as the card, read once and then remembered.
+        let sizes = try await client.hubSizes(repos: ["o/Tiny-GGUF", "o/None-GGUF"])
+        expect(sizes.count == 1 && sizes["o/Tiny-GGUF"]?.bytes == choices.first?.variant.totalBytes && sizes["o/Tiny-GGUF"]?.count == choices.count, "\(sizes)")
+        let before = hub.requests.get().count
+        _ = try await client.hubSizes(repos: ["o/Tiny-GGUF"])
+        expectEqual(hub.requests.get().count, before)
+        // Loyal's Puli files can't run here; helper files for guessing ahead aren't a model; the whole of an unknown format is added up.
+        expect(GGUFHeader.puliName("a/Loyal-Puli-30B-PULI_T1.gguf") == .other && GGUFHeader.puliName("X-TQ1_G.gguf") == .loyal && GGUFHeader.puliName("X-PTQ1_0.gguf") == nil, "names")
+        expect(Hub.isDraft("DeepSeek-V4.1-Flash-1214-DSpark.gguf"), "a draft model listed as a download")
+        expectEqual(Hub.whole([HubFile(path: "layer-00.st", size: 5), HubFile(path: "head.st", size: 7), HubFile(path: "README.md", size: 9)], repo: "o/P").first?.totalBytes, 12)
+        let few = HubSizesReader(base: hub.base, budget: 1)
+        expectEqual(await few.variants(of: ["o/Tiny-GGUF", "o/Tiny2-GGUF", "o/Tiny3-GGUF"]).count, 1)
         // The verdict depends on this machine's free memory (CI machines have little), so check
         // the estimate is attached and sized from the download; verdicts have their own check.
         expectEqual(choices.first?.fit.weightsBytes, choices.first?.variant.totalBytes)
@@ -401,6 +494,18 @@ func makeHubChecks() -> [Check] { [
         if let m = model, case .compatible = MLXAdapter().compatibility(with: m) {} else { expect(false, "MLX can run the folder") }
         expectEqual(try await client.hubVariants(repo: "o/Tiny-MLX-4bit").first?.downloaded, true)
     }),
+    ("hub: a model's family, from what it was made from or its name", {
+        func family(_ id: String, _ base: String? = nil) -> String { ModelFamily.of(HubModel(id: id, tags: base.map { ["base_model:" + $0, "base_model:quantized:" + $0] } ?? [])) }
+        for (id, base, want) in [
+            ("unsloth/Qwen4-35B-A3B-GGUF", "Qwen/Qwen4-35B-A3B", "Qwen4"), ("joshuaswarren/SelfForge-35B", "Qwen/Qwen4-35B-A3B", "Qwen4"),
+            ("divinetribe/Qwen3.6-27B-abliterated-4bit-mlx", "huihui-ai/Huihui-Qwen3.6-27B-abliterated", "Qwen3.6"),
+            ("unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", nil, "Qwen3"), ("x/Qwen-7B-Chat", nil, "Qwen"), ("unsloth/gemma-4-E2B-it-GGUF", nil, "Gemma 4"),
+            ("AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", nil, "Muse Glimmer 1.5"), ("mlx-community/Muse-Glimmer-30B-bf16", nil, "Muse Glimmer"),
+            ("unsloth/DeepSeek-V4.1-Flash-1214-GGUF", nil, "DeepSeek V4.1"), ("x/Llama-3.1-8B-Instruct", nil, "Llama 3.1"), ("x/Mixtral-8x7B-v0.1", nil, "Mixtral"),
+            ("bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF", nil, "MiMo V2.6"), ("LiquidAI/LFM2.5-24B-A2B", nil, "LFM2.5"), ("google/gemma-7b", nil, "Gemma"),
+            ("migtissera/Tess-4.5-27B-GGUF", nil, "Tess 4.5"), ("divinetribe/AesCode-32B-MLX-4bit", nil, "AesCode"),
+        ] as [(String, String?, String)] { expectEqual(id + ": " + family(id, base), id + ": " + want) }
+    }),
     ("hub: facts from names, README summaries, recommended quantization", {
         let f = HubModel(id: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", tags: ["gguf"]).facts
         expectEqual(f.billions, 30); expectEqual(f.activeBillions, 3); expectEqual(f.publisher, "unsloth")
@@ -410,8 +515,8 @@ func makeHubChecks() -> [Check] { [
         expectEqual(HubFacts.parameters(in: "Llama-3.1-8B-Instruct").0, 8)
         expectEqual(HubModel(id: "x/Qwen2.5-VL-7B-Instruct-GGUF", pipelineTag: "image-text-to-text").facts.capabilities, [.vision])
         expectEqual(HubModel(id: "x/DeepSeek-R1-Distill-Qwen-14B-GGUF").facts.capabilities, [.reasoning])
-        expectEqual(f.likelyFits(memoryBytes: 36 << 30), true)
-        expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(memoryBytes: 36 << 30), false)
+        expectEqual(f.likelyFits(MemoryInfo(totalBytes: 36 << 30, availableBytes: 0)), true)
+        expectEqual(HubModel(id: "x/Big-235B-A22B").facts.likelyFits(MemoryInfo(totalBytes: 36 << 30, availableBytes: 0)), false)
         let md = "---\nlicense: mit\n---\n# Title\n\n![badge](x.png)\n\nThis model is a **small** coder tuned from [Qwen](https://q) for fast local use on laptops.\n\n## Usage\n\n```\nrun it\n```\n"
         expectEqual(Hub.summary(of: md), "This model is a small coder tuned from Qwen for fast local use on laptops.")
         let flito = "---\nlicense: x\n---\n\n# FLiTo\n\n[Paper](https://arxiv.org) <!-- TODO(release): arXiv URL --> ·\n[Project page](https://p) ·\n[Code](https://c)\n\nFLiTo is a fast one-step image-to-3D model that runs on a MacBook in seconds.\n"
@@ -427,6 +532,16 @@ func makeHubChecks() -> [Check] { [
         expectEqual(Hub.recommended([choice("Q3", "Q3_K_M", 3, .fits), choice("Q4", "Q4_K_M", 4, .tight), choice("F16", "F16", 16, .tooBig)]), "Q3")
         expectEqual(Hub.recommended([choice("Q4", "Q4_K_M", 4, .tight), choice("Q8", "Q8_0", 8, .tooBig)]), "Q4")
         expectEqual(Hub.recommended([choice("Q8", "Q8_0", 8, .tooBig)]), nil)
+        for (name, repo, want) in [("Loyal-Puli-1.5-30B-TQ1_G", "LoyalAI/Loyal-Puli-1.5-30B-GGUF", "TQ1_G"), ("loyal-6gb", "LoyalAI/loyal-6gb", "loyal-6gb"), ("Other-X", "a/B-GGUF", "Other-X")] {
+            expectEqual(HubVariant(name: name, quant: "", files: []).shortLabel(repo: repo), want)
+        }
+        // The maker's own small format, once its engine is here, before a bigger unpacked copy.
+        for v in [FitEstimate.Verdict.fits, .tight] {
+            var own = choice("Own", "", 7, v); own.onlyEngine = "puli"
+            expectEqual(Hub.recommended([own, choice("Q4", "Q4_K_M", 16, v)]), "Own")
+            own.needsEngine = "puli"
+            expectEqual(Hub.recommended([own, choice("Q4", "Q4_K_M", 16, v)]), "Q4")
+        }
     }),
     ("hub: a quantization repeated in a subfolder is its own choice, never added to the root one (DISC-01)", {
         let v = Hub.variants(from: qwen4UncensoredFiles, repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF")
@@ -481,6 +596,32 @@ func makeHubChecks() -> [Check] { [
         expectEqual(FileManager.default.contents(atPath: dir + "/redo/gguf/mmproj-Dup-F16.gguf"), proj)
         expectEqual(try await client.hubVariants(repo: "o/Dup-GGUF").map(\.downloaded), [true, true])
     }),
+    ("hub: a small version nothing here reads says why, and why the ones that run are bigger", {
+        func file(_ type: UInt8, _ bytes: Int) -> Data {
+            let path = tempDir() + "/m.gguf"
+            writeTensorGGUF(path, tensors: [("zz", randomBytes(bytes, seed: 31))])
+            var d = FileManager.default.contents(atPath: path)!
+            d[d.range(of: Data("zz".utf8))!.upperBound + 12] = type   // after the name: dimensions (4), size (8), type
+            return d
+        }
+        let hub = try FakeHub(files: ["o/Odd-30B-GGUF/Odd-30B-TQ1_G.gguf": file(144, 4096), "o/Odd-30B-GGUF/Odd-30B-Q4_K_M.gguf": file(0, 9000)])
+        defer { hub.server.stop() }
+        let service = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                       roots: ScanRoots(ghostStateModels: tempDir()), healthInterval: 0.1, hubBase: hub.base)
+        let choices = try await service.hubVariants(repo: "o/Odd-30B-GGUF")
+        func why(_ name: String) -> String? { choices.first { $0.variant.name.hasSuffix(name) }?.unsupported }
+        expect(why("TQ1_G")?.contains("Loyal's Puli format") == true && why("TQ1_G")?.contains("what makes them bigger") == true, "\(String(describing: why("TQ1_G")))")
+        expect(choices.count == 2 && why("Q4_K_M") == nil, "\(choices.map(\.variant.name))")
+        // Someone else's PULI_T1: an ordinary-looking header, or none read yet, does not make it an ordinary file.
+        let other = try FakeHub(files: ["o/Odd-30B-GGUF/Odd-30B-PULI_T1.gguf": file(0, 4096)])
+        defer { other.server.stop() }
+        let s2 = try GhostService(stateDirectory: URL(fileURLWithPath: tempDir()), adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())],
+                                  roots: ScanRoots(ghostStateModels: tempDir()), healthInterval: 0.1, hubBase: other.base)
+        for check in [true, false] {
+            let why = try await s2.hubVariants(repo: "o/Odd-30B-GGUF", check: check).first?.unsupported
+            expect(why?.contains("PULI_T1") == true, "PULI_T1, checked: \(check)")
+        }
+    }),
     ("hub: multi-token prediction helpers are not choices and are never recommended (DISC-06)", {
         let v = Hub.variants(from: gemma4MTPFiles, repo: "unsloth/gemma-4-26B-A4B-it-GGUF")
         expect(!v.contains { $0.name.lowercased().contains("mtp") }, "no MTP choice")
@@ -503,7 +644,7 @@ func makeHubChecks() -> [Check] { [
         let gib: UInt64 = 1 << 30
         let busy = MemoryInfo(totalBytes: 36 * gib, availableBytes: 147 * gib / 10)
         let facts = HubModel(id: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF").facts
-        expectEqual(facts.likelyFits(memoryBytes: busy.totalBytes), true)
+        expectEqual(facts.likelyFits(MemoryInfo(totalBytes: busy.totalBytes, availableBytes: 0)), true)
         let v = Hub.variants(from: qwen4UncensoredFiles)
         let smallest = HubChoice.judge(v[0], memory: busy, freedByStopping: 0)
         expectEqual(v[0].name, "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS")
@@ -526,7 +667,7 @@ func makeHubChecks() -> [Check] { [
         expectEqual(q8?.fit.verdict, .tooBig)
         expect(q8?.fit.message.contains("more than this Mac's 36 GB") == true, q8?.fit.message ?? "")
         let small = MemoryInfo(totalBytes: 16 * gib, availableBytes: 12 * gib)
-        expectEqual(facts.likelyFits(memoryBytes: small.totalBytes), false)
+        expectEqual(facts.likelyFits(MemoryInfo(totalBytes: small.totalBytes, availableBytes: 0)), false)
         expect(choices.map { HubChoice.judge($0.variant, memory: small, freedByStopping: 0).verdict }.allSatisfy { $0 == .tooBig }, "all too big on 16 GB")
         // Free memory now still decides green.
         let idle = MemoryInfo(totalBytes: 36 * gib, availableBytes: 32 * gib)
@@ -538,7 +679,7 @@ func makeHubChecks() -> [Check] { [
             let q4 = Int64(billions * 1e9 * 4.85 / 8)
             let card = HubChoice.judge(HubVariant(name: "m-Q4_K_M", quant: "Q4_K_M", files: [HubFile(path: "m-Q4_K_M.gguf", size: q4)]),
                                        memory: mem, freedByStopping: 0).verdict
-            let list = HubModel(id: "o/M-\(Int(billions))B-GGUF").facts.likelyFits(memoryBytes: mem.totalBytes)
+            let list = HubModel(id: "o/M-\(Int(billions))B-GGUF").facts.likelyFits(MemoryInfo(totalBytes: mem.totalBytes, availableBytes: 0))
             expectEqual(list, card != .tooBig)
         }
     }),
@@ -622,6 +763,9 @@ func makeHubChecks() -> [Check] { [
         expect(!UpdateCheck.isNewer("0.1.0-dev", than: "0.1.0"), "dev < release")
         expect(!UpdateCheck.isNewer("v0.1.0", than: "0.1.0"), "same")
         expect(UpdateCheck.isNewer("1.0", than: "0.99.99"), "major")
+        expect(UpdateCheck.isNewer("v0.3.0-beta.10", than: "0.3.0-beta.9") && !UpdateCheck.isNewer("0.3.0-beta.1", than: "0.3.0-beta.1"), "a later beta")
+        expect(UpdateCheck.isNewer("0.3.5-beta.1", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.4.0", than: "0.3.5"), "0.3.5 sits between 0.3.0 and 0.4")
+        expect(UpdateCheck.isNewer("0.4.0", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.3.0", than: "0.3.0-beta.2"), "a release after a beta")
     }),
 ] }
 

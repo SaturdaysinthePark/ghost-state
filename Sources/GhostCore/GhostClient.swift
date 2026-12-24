@@ -126,15 +126,29 @@ public struct GhostClient: Sendable {
     private struct HubModels: Decodable { var models: [HubModel] }
     private struct HubChoices: Decodable { var variants: [HubChoice] }
     /// Searches GGUF repositories; an empty query lists them all in `sort` order.
-    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, task: String? = nil) async throws -> [HubModel] {
+    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, mflux: Bool = false, task: String? = nil) async throws -> [HubModel] {
         let q = (query.isEmpty ? "*" : query).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
-        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : muse ? "&format=muse" : "")\(task.map { "&task=" + $0 } ?? "")",
+        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : mflux ? "&format=mflux" : muse ? "&format=muse" : "")\(task.map { "&task=" + $0 } ?? "")",
                               timeout: 30, as: HubModels.self).models
     }
     private struct HubFiles: Decodable { var files: [HubFile] }
     /// Every file in a repository, with sizes.
     public func hubFiles(repo: String) async throws -> [HubFile] {
         try await call("/hub/files?repo=\(repo)", timeout: 30, as: HubFiles.self).files
+    }
+    private struct HubSizes: Decodable { var sizes: [String: HubSize] }
+    /// What the downloads of up to 50 repositories take; any that could not be read are left out.
+    public func hubSizes(repos: [String]) async throws -> [String: HubSize] {
+        try await call("/hub/sizes?repos=\(repos.joined(separator: ","))", timeout: 60, as: HubSizes.self).sizes
+    }
+    /// Copies of a repository that Ghost State can run.
+    public func hubCopies(repo: String) async throws -> [HubModel] {
+        try await call("/hub/copies?repo=\(repo)", timeout: 40, as: HubModels.self).models
+    }
+    /// The models `user` has liked, with facts for the newest `limit` that match `query`.
+    public func hubLikes(user: String, query: String = "", limit: Int = 100, refresh: Bool = false) async throws -> HubLikes {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return try await call("/hub/likes?user=\(user)&q=\(q)&limit=\(limit)\(refresh ? "&refresh=1" : "")", timeout: 90, as: HubLikes.self)
     }
     public func hubModel(repo: String) async throws -> HubModel {
         try await call("/hub/model?repo=\(repo)", timeout: 30, as: HubModel.self)
@@ -208,13 +222,15 @@ public struct GhostClient: Sendable {
         try await call("/requests?after=\(after.timeIntervalSince1970)", as: RequestsBody.self).requests
     }
     /// Tokens generated, bucketed, filtered to some models and tools (nil: all).
-    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil) async throws -> UsageReport {
+    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil, since: Date? = nil, until: Date? = nil) async throws -> UsageReport {
         func list(_ s: Set<String>) -> String {
             s.sorted().map { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0 }.joined(separator: ",")
         }
         var path = "/usage?hours=\(hours)&buckets=\(buckets)"
         if let models { path += "&models=" + list(models) }
         if let tools { path += "&tools=" + list(tools) }
+        if let since { path += "&since=\(since.timeIntervalSince1970)" }
+        if let until { path += "&until=\(until.timeIntervalSince1970)" }
         return try await call(path, as: UsageReport.self)
     }
     public func update(_ settings: GhostSettings) async throws -> GhostSettings {

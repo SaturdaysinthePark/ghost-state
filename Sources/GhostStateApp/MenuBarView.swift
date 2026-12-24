@@ -21,7 +21,7 @@ struct MenuBarView: View {
                         Spacer()
                         Text("\(Fmt.memory((app.memory ?? s.system).availableBytes)) free of \(ByteFormat.macMemory((app.memory ?? s.system).totalBytes))").monospacedDigit()
                     }
-                    MemoryBar(memory: app.memory ?? s.system, height: 8)
+                    if let p = app.memoryParts { MemoryBar(parts: p, height: 8) }
                     if (app.memory ?? s.system).swapUsedGB > 0.5 || (app.memory ?? s.system).pressure != .normal {
                         Text("Swap \(Fmt.memory((app.memory ?? s.system).swapUsedBytes)) · pressure \((app.memory ?? s.system).pressure.label.lowercased())")
                             .font(.caption).foregroundStyle((app.memory ?? s.system).pressure.color)
@@ -43,10 +43,11 @@ struct MenuBarView: View {
                         Button("Cancel") { app.stop(e.id) }.controlSize(.small)
                             .help("Stops \(e.name) and frees what it has loaded so far")
                     }
-                } else if let e = app.runningEngine, let run = e.run {
+                } else if !app.runningEngines.isEmpty {
+                    ForEach(app.runningEngines) { e in if let run = e.run {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            StatusPill(text: e.status.label, color: e.status.color, pulsing: e.status != .running)
+                            StatusPill(text: e.statusLabel, color: e.status.color, pulsing: e.status != .running)
                             Text(e.name).foregroundStyle(.secondary)
                         }
                         Text(ModelNames.title(name: run.modelName)).font(.callout.weight(.medium)).lineLimit(2).help(run.modelName)
@@ -69,6 +70,7 @@ struct MenuBarView: View {
                         }
                         .controlSize(.small)
                     }
+                    } }
                 } else {
                     Text("No model running").foregroundStyle(.secondary).font(.callout)
                     // Favorites, then recent, then the smallest; each with whether it fits now (UX B1).
@@ -113,17 +115,6 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 320)
-    }
-}
-
-/// The menu bar icon: a filled glyph while a model is loaded.
-struct MenuBarIcon: View {
-    @Environment(AppModel.self) private var app
-    var body: some View {
-        let running = app.runningEngine != nil
-        Image(systemName: running ? "brain.head.profile.fill" : "brain.head.profile")
-            .symbolEffect(.pulse, isActive: app.isBusy)
-            .accessibilityLabel(running ? "Ghost State: model running" : "Ghost State")
     }
 }
 

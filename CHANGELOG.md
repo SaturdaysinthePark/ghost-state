@@ -2,7 +2,122 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## Unreleased (0.3.5)
+
+- **OpenCode**'s model list gets a new model as soon as its download finishes; it waited for a rescan.
+- A tool's request starts a model without its picture part when the engine can't read that part yet, rather than failing.
+- **Activity** shows the last 15 minutes, 1 hour or 6 hours too, or any start and end you pick; drag across the chart to zoom in.
+- The title bar always has **Start a Model**. What is running is in the sidebar's card only.
+- **Overview**: the model cards say "Fits" or "Stops 1 model", where a long name was cut off.
+- **Activity**: models used around the same time no longer share a colour.
+- **Models** names who published each model Ghost State downloaded, where it said "Folder", and the selected row is readable throughout.
+- **Discover**: a model opens on one list of its versions, the best for this Mac first and already chosen, each with its
+  quality, download and whether it fits in memory. The download button says which version it gets.
+- **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`),
+  and Loyal's small Puli files on a second one (`scripts/build-loyal-llamacpp.sh puli`).
+- **Discover** shows real download sizes, read from Hugging Face, lists only engines that can load the model,
+  and says why a small version won't run when the bigger ones do.
+- **New app icon**: a ghost with a solid head that breaks into dots at the hem, in violet and dark.
+
+## 0.3.0-beta.1 (sent to testers)
+
+- **Transcribe** no longer pushes the window's contents, the sidebar included, out of place before a speech model is downloaded.
+- **Updates**: a later beta counts as newer than an earlier one.
+- **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
+  started and stopped, and shows where a model would land before you start it. Models to start are tiles.
+- **The sidebar** is redrawn: each screen has its colour and says what is happening there (memory free, engine updates,
+  tokens today, the tools using your models). It stays where it is, and ends with the running model, its speed and Stop.
+- With a model loaded, Overview uses about a fifth of the processor time it did.
+- **Discover** has Family and Published columns, and every column sorts. The Sort menu now decides the order (it was
+  overruled by downloads), headings for dates, downloads and likes ask Hugging Face too, "Most downloaded" means it, and Load More goes past the first hundred.
+- **Discover** can list the models you've liked on Hugging Face (sign in, or give your username), with the date you liked each.
+  Liked models carry a heart in every list. A model published for GPU servers now shows copies of it that run on your Mac.
+- Fixed: Discover worked out what some models are from their tags alone, and could offer ones made for other tools.
+- **Engines** lists what is running first, then updates, with Update All. Each engine shows the speed of every answer in the
+  last week and how fast each of your models runs on it, with Start.
+- **Activity** shows when each model was loaded, under the tokens it wrote, and joins a start and what ended it into one line: how
+  long the model ran, what it answered, and why it stopped.
+- **The first run** checks your Mac (memory, models, engines, Homebrew) and offers the one step that makes sense: start a model you have, install
+  the engine it needs, or download one that fits. It shows each step, then opens Chat, which has three things to try.
+- **llama.cpp** installs without Homebrew too: Ghost State gets the build its makers publish (17 MB).
+- Fixed: on a new Mac, the app could be locked out of its own helper when the command line started one at the same moment.
+- **Connect** lists your tools: which are connected, the model each last used, and its last seven days. Setup for the one you click is
+  underneath, with the steps beside the code.
+- **Models** has two new columns that sort: how fast each model has been, on its fastest engine, and when you last used it.
+- Stopping an engine that isn't running no longer leaves a failure in Activity.
+
+**Pictures**
+- A new Images screen: describe a picture, or start from one of yours, and watch it being drawn. Pictures
+  are kept on your Mac with their words, settings and seed.
+- The sidebar has a **Playground** section for Chat, Images, Transcribe and Compare. Connect is now under System.
+- A new engine, stable-diffusion.cpp, makes pictures on your Mac with FLUX.2 klein 4B (which also changes
+  pictures you give it) and Z-Image Turbo. Installed from its GitHub release, checked against its checksum.
+- A second engine, mflux, runs image models in Apple's MLX format: Ideogram 4.6 and Qwen-Image 2.1 Turbo, and
+  mflux versions of the two above. Each model's licence is shown where some uses aren't allowed.
+- The model router answers OpenAI's images API: `/v1/images/generations` and `/v1/images/edits`, with early
+  views while it draws when a tool asks for them. Hanging up stops the drawing.
+
+**Speech to text**
+- A new Transcribe screen in Playground: drop in a recording or a video, or press Record and talk. Read it a sentence
+  at a time, click a line to hear it, then copy the text or save it as text or subtitles (SRT or VTT). Recordings
+  are kept on your Mac with their words, and are saved before anything else is done with them.
+- Hanging up on `/v1/audio/transcriptions` stops the transcribing.
+- whisper.cpp runs Whisper models as single files, downloaded in Discover (search "whisper"). It writes text or
+  subtitles, tells which language it hears, and translates into English at `/v1/audio/translations` (not with the turbo models, which only transcribe).
+- M4A recordings (iPhone, Voice Memos) work: macOS converts them.
+- `ghoststate transcribe FILE`, with `--srt`, `--vtt` or `--english`.
+
+**Engines**
+- Splash is the default for the MLX models it runs, such as Qwen 4 35B, which plain MLX ran out of memory on. Ghost State asks
+  Splash itself which those are, so it no longer offers it for sizes Splash refuses.
+- Qwen 4's memory estimate counts its big lookup table only on engines that keep it in memory.
+- Splash starts MLX models that come without their picture settings (text-only versions), which it refused before.
+- oMLX can draft with the part some MLX models carry for it (Models › Draft): the same answers, often faster. A model
+  whose settings leave out how that part is stored still loads.
+- Rapid-MLX runs MLX models, when you choose it. Its usage reports are always off, and Qwen 4's big table stays on the SSD on Macs without room for it.
+
+**Discover**
+- Image models are marked "Makes pictures" and shown with the engines that really run them. One that comes in
+  separate files brings the others it needs; one nothing here runs says so, and lists versions that do run.
+
+**Memory**
+- The GPU memory limit, the most macOS lets models hold, is shown on Overview and counted in every "fits".
+  Settings can change it until the next restart (macOS asks for your password).
+
+**Menu bar**
+- The app icon's ghost, in colour: violet while nothing runs, whole and turning mint while a model does.
+
+**Faster**
+- A model file's details are read again only when the file changes, so a request no longer waits about a
+  second for the model list.
+
+## Unreleased (0.2)
+
+**Several models at once**
+- A model you start stays beside the ones running when they fit together; Overview shows a card for each,
+  and says what starting another would stop. Mark one **Keep loaded** so it is never stopped to make room.
+- llama.cpp, MLX and MLX Vision can each run several models.
+
+**Settings per model**
+- Temperature, Top P, Top K, the longest answer, requests at once and when it stops for being idle, in the
+  model's panel. They fill in what a tool doesn't send itself.
+
+**Chat**
+- Pictures: add, drop or paste them, for models that can see. They are made smaller and lose their
+  metadata (such as where a photo was taken) before they are sent, and are kept in the chat's own file.
+
+**Engines**
+- oMLX: MLX models with prompts remembered on the SSD, so long coding sessions don't reread them.
+- MLX Vision (mlx-vlm): MLX models that read images or sound.
+
+**Discover**
+- Sign in to Hugging Face from Ghost State (Settings, or a gated model's card), and see whether you have
+  access to a gated model before downloading it.
+
+**Updates**
+- Settings › Updates installs a new version and reopens Ghost State (signed releases only); models keep running.
+
+## 0.1.0 (not released yet)
 
 Getting ready for the first release, after a full review of the app.
 

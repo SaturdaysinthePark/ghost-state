@@ -14,13 +14,108 @@ import SwiftUI
             for _ in 0..<100 where app.state == nil || app.models.isEmpty || app.library == nil {
                 try? await Task.sleep(for: .milliseconds(200))
             }
+            // GHOSTSTATE_SNAPSHOT_SCREENS=images,chat: only those, whole pages rather than a window's worth, dark and light.
+            if let repos = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_CARDS"]?.split(separator: ",").map(String.init) {
+                for repo in repos {
+                    guard let m = await app.hubModel(repo) else { print("no \(repo)"); continue }
+                    await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 380, height: 860), to: "\(dir)/card-\(repo.replacingOccurrences(of: "/", with: "_")).png", light: true, settle: 7)
+                }
+                NSApp.terminate(nil)
+            }
+            // GHOSTSTATE_SNAPSHOT_FIRST_RUN: the guide as this Mac would see it, then what its button does, for real, and the Chat it opens.
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_FIRST_RUN"] != nil {
+                let size = NSSize(width: 620, height: 720)
+                let step = app.firstRunPlan().step
+                print("step: \(String(describing: step).prefix(160))")
+                for light in [true, false] { await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-1\(light ? "" : "-dark").png", light: light) }
+                app.setUp(step)
+                var stage: FirstRunSetup.Stage?
+                let began = Date()
+                while let s = app.setup, s.stage != .ready, s.problem == nil, Date().timeIntervalSince(began) < 90 {
+                    s.watched = true   // each picture closes the guide again
+                    if s.stage != stage || (s.stage == .download && Int(Date().timeIntervalSince(began)) % 4 == 0) {
+                        stage = s.stage
+                        print("\(Int(Date().timeIntervalSince(began))) s: \(s.stage)")
+                        await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-2-\(s.stage).png", light: true, settle: 0.4)
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                print("ended at \(app.setup.map { "\($0.stage)" } ?? "nothing"), problem: \(app.setup?.problem ?? app.alert ?? "none")")
+                if app.setup?.problem != nil { await render(WelcomeView().environment(app).background(Spectral.canvas), size: size, to: "\(dir)/first-problem.png", light: true) }
+                app.setup = nil
+                await render(MainView(initial: .chat).environment(app), size: NSSize(width: 1180, height: 760), to: "\(dir)/first-3.png", light: true)
+                NSApp.terminate(nil)
+            }
+            // GHOSTSTATE_SNAPSHOT_PANEL=name: the model's panel, light and dark.
+            if let name = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PANEL"], let m = app.models.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
+                for light in [true, false] { await render(ModelInspector(model: m, onTrash: {}).environment(app).background(Spectral.surface), size: NSSize(width: 340, height: 1300), to: "\(dir)/panel\(light ? "-light" : "").png", light: light) }
+                NSApp.terminate(nil)
+            }
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
+            if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
+                for item in only {
+                    for light in [false, true] {
+                        // The narrowest the window gets, too: where things run out of room.
+                        if light { await render(MainView(initial: item).environment(app), size: NSSize(width: 1000, height: 1400), to: "\(dir)/\(item.rawValue)-narrow.png", light: true) }
+                        await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/\(item.rawValue)-page\(light ? "-light" : "").png", light: light, settle: item == .discover ? 8 : 2.5)
+                    }
+                }
+                // GHOSTSTATE_SNAPSHOT_TRY=names: the Memory card with each of those models tried, and with the pointer on it.
+                if let names = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_TRY"]?.split(separator: ",").map(String.init) {
+                    await render(VStack(spacing: 16) {
+                        MemoryTimelineCard(pointer: 420)
+                        ForEach(names, id: \.self) { MemoryTimelineCard(trying: $0) }
+                    }.padding(20).environment(app).background(Spectral.canvas), size: NSSize(width: 940, height: CGFloat(names.count + 1) * 460), to: "\(dir)/memory-try.png", light: true)
+                }
+                // GHOSTSTATE_SNAPSHOT_LIKED=username: Discover's Liked filter before a name is known, then with that account's likes.
+                if let name = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_LIKED"] {
+                    let page = MainView(initial: .discover).environment(app), window = NSSize(width: 1180, height: 760)
+                    app.liked.on = true
+                    if app.liked.user == nil { await render(page, size: window, to: "\(dir)/liked-who.png", light: true, settle: 2) }
+                    let began = Date()
+                    await app.liked.use(name, keep: false, client: app.client)
+                    print("likes: \(app.liked.dates.count) models, \(app.liked.models.count) read, \(app.liked.gone) gone, \(app.liked.problem ?? "no problem"), \(String(format: "%.1f", Date().timeIntervalSince(began))) s")
+                    for light in [true, false] { await render(page, size: window, to: "\(dir)/liked\(light ? "-light" : "").png", light: light, settle: 5) }
+                    await render(page, size: NSSize(width: 1000, height: 600), to: "\(dir)/liked-narrow.png", light: true, settle: 4)
+                    app.liked.on = false
+                    await render(page, size: NSSize(width: 1180, height: 3000), to: "\(dir)/liked-off.png", light: true, settle: 5)
+                }
+                // GHOSTSTATE_SNAPSHOT_AUDIO=file: has it transcribed for real, shown on the way, done and played into; then a recording (made-up levels).
+                if let file = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_AUDIO"] {
+                    let studio = app.transcribe, page = MainView(initial: .transcribe).environment(app), window = NSSize(width: 1180, height: 760)
+                    await render(page, size: window, to: "\(dir)/transcribe-before.png", light: true)
+                    if let m = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_MODEL"] { studio.model = m }
+                    studio.add([URL(fileURLWithPath: file)], port: app.routerPort)
+                    for _ in 0..<100 where studio.working == nil && studio.problems.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                    await render(page, size: window, to: "\(dir)/transcribe-working.png", light: true, settle: 0.8)
+                    while studio.working != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                    print("problems: \(studio.problems)")
+                    if let t = studio.shown { print("\(t.length) s, \(t.lines.count) lines, \(t.language), took \(t.took)"); studio.player.seek(t.length * 0.4) }
+                    for light in [false, true] { await render(page, size: window, to: "\(dir)/transcribe-done\(light ? "-light" : "").png", light: light) }
+                    await render(page, size: NSSize(width: 1000, height: 700), to: "\(dir)/transcribe-done-narrow.png", light: true)
+                    for i in 0..<230 { studio.recorder.heard(abs(sin(Double(i) * 0.5) * sin(Double(i) * 0.11)), at: Double(i) / 10) }
+                    await render(page, size: window, to: "\(dir)/transcribe-recording.png", light: true)
+                }
+                // GHOSTSTATE_SNAPSHOT_PROMPT: also makes a real picture through the Images screen, and shows it on the way and done.
+                if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PROMPT"], let m = app.models.first(where: { !ImageModelSet.engines.isDisjoint(with: $0.engines) && $0.name.localizedCaseInsensitiveContains(ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_MODEL"] ?? "") }), let set = ImageModelSet.of(m) {
+                    app.images.model = m.name; app.images.prompt = words; app.images.count = 2
+                    app.images.draw(set: set, port: app.routerPort)
+                    for i in 1...40 where app.images.drawing {
+                        await render(MainView(initial: .images).environment(app), size: NSSize(width: 1180, height: 760), to: "\(dir)/images-drawing-\(i).png", settle: 1.5)
+                    }
+                    await render(MainView(initial: .images).environment(app), size: NSSize(width: 1180, height: 1400), to: "\(dir)/images-done.png")
+                    if let p = app.images.problem { print("problem: \(p)") }
+                }
+                NSApp.terminate(nil)
+            }
             for item in SidebarItem.allCases {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                        to: "\(dir)/\(item.rawValue).png")
             }
+            await menuBarIcons(to: "\(dir)/menubar-icon.png")
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
             await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
-            await render(WelcomeView().environment(app), size: NSSize(width: 580, height: 480), to: "\(dir)/welcome.png")
+            await render(WelcomeView().environment(app), size: NSSize(width: 620, height: 700), to: "\(dir)/welcome.png")
             for item in [SidebarItem.overview, .activity, .discover] {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
                              to: "\(dir)/\(item.rawValue)-light.png", light: true)
@@ -51,6 +146,22 @@ import SwiftUI
             }
             NSApp.terminate(nil)
         }
+    }
+
+    /// The menu bar ghost at real size among ordinary symbols, on a dark bar, a light one and a mid-tone one, and enlarged.
+    static func menuBarIcons(to path: String) async {
+        let looks = [(false, false), (false, true), (true, false), (true, true)]
+        // Drawn twice: the ghost picks its colours by the appearance it is drawn in.
+        for light in [false, true] { await render(VStack(spacing: 0) {
+            ForEach([(Color(white: 0.16), Color.white), (Color(white: 0.95), .black), (Color(red: 0.45, green: 0.5, blue: 0.62), .white)], id: \.0) { bar, ink in
+                HStack(spacing: 14) {
+                    ForEach(["wifi", "battery.75percent"], id: \.self) { Image(systemName: $0).foregroundStyle(ink) }
+                    ForEach(looks.indices, id: \.self) { Image(nsImage: MenuBarGhost.image(running: looks[$0].0, moved: looks[$0].1)) }
+                    ForEach(looks.indices, id: \.self) { Image(nsImage: MenuBarGhost.image(running: looks[$0].0, moved: looks[$0].1)).resizable().interpolation(.none).frame(width: 60, height: 72) }
+                }
+                .frame(maxWidth: .infinity).frame(height: 90).background(bar)
+            }
+        }, size: NSSize(width: 520, height: 270), to: light ? path.replacingOccurrences(of: ".png", with: "-light.png") : path, light: light, settle: 0.5) }
     }
 
     /// `Ghost State --perf`: shows each screen for a while, as if someone were watching it, and
@@ -96,14 +207,20 @@ import SwiftUI
         app.start()
         Task { @MainActor in
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
-            var failures: [String] = []
+            var failures = await sidebarClicks(app)
+            failures += await versionClicks()
+            failures += await chartClicks()
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
+                failures.forEach { print("  ✗ " + $0) }
+                exit(failures.isEmpty ? 0 : 1)
+            }
             var controlsSeen = 0
             var screens: [(String, AnyView, NSSize)] = SidebarItem.allCases.map {
                 ($0.rawValue, AnyView(MainView(initial: $0).environment(app)), NSSize(width: 1180, height: 760))
             }
             screens += [("menubar", AnyView(MenuBarView().environment(app)), NSSize(width: 320, height: 420)),
                         ("settings", AnyView(SettingsView().environment(app)), NSSize(width: 560, height: 680)),
-                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 580, height: 480))]
+                        ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 620, height: 700))]
             for (name, view, size) in screens {
                 for light in [false, true] {
                     let path = "\(dir)/\(name)\(light ? "-light" : "").png"
@@ -118,6 +235,7 @@ import SwiftUI
                                  r.distinctColours, r.controls, r.unlabelled.count))
                 }
             }
+            if !FixedSidebar.applied { failures.append("the sidebar can be dragged shut: its split view was not found") }
             if controlsSeen == 0 {
                 print("Note: macOS built no accessibility tree here (nothing on this machine asked for one), so labels were not checked; only rendering was.")
             }
@@ -125,6 +243,134 @@ import SwiftUI
             else { print("\nProblems:"); for f in failures { print("  ✗ " + f) } }
             exit(failures.isEmpty ? 0 : 1)
         }
+    }
+
+    /// Clicks each row of the sidebar where it is drawn, and sees that row become the selected one: macOS once
+    /// drew the menu a title bar's height below where it took clicks, which no picture shows.
+    private static func sidebarClicks(_ app: AppModel) async -> [String] {
+        var failures: [String] = []
+        for size in [NSSize(width: 1180, height: 760), NSSize(width: 1000, height: 480)]   // roomy, and so short the rows close up
+        {
+            func open(_ item: SidebarItem) async -> NSWindow {
+                let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
+                                 styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                w.isReleasedWhenClosed = false
+                w.contentView = NSHostingView(rootView: MainView(initial: item).environment(app).frame(width: size.width, height: size.height))
+                w.orderFrontRegardless()
+                try? await Task.sleep(for: .milliseconds(500))
+                return w
+            }
+            // Where each row is drawn, from a window that opened on it.
+            var drawn: [(SidebarItem, CGFloat)] = []
+            for item in SidebarItem.allCases {
+                let w = await open(item)
+                if let y = selectedRow(w) { drawn.append((item, y)) }
+                else { failures.append("sidebar at \(Int(size.height)): \(item.title) is not drawn as selected") }
+                w.close()
+            }
+            for (a, b) in zip(drawn, drawn.dropFirst()) where b.1 <= a.1 { failures.append("sidebar at \(Int(size.height)): opening \(b.0.title) moves the menu out of place") }
+            let w = await open(.overview)
+            for (item, y) in drawn.reversed() {
+                // From the view, as the toolbar makes the window taller than it was asked to be.
+                guard let v = w.contentView else { break }
+                let at = v.convert(NSPoint(x: 80, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+                try? await Task.sleep(for: .milliseconds(350))
+                let now = selectedRow(w)
+                if now.map({ abs($0 - y) > 3 }) ?? true {
+                    let got = now.flatMap { n in drawn.first { abs($0.1 - n) <= 3 }?.0.title } ?? "nothing"
+                    failures.append("sidebar at \(Int(size.height)): clicking \(item.title) opened \(got)")
+                }
+            }
+            print("sidebar at \(Int(size.height)): clicked \(drawn.count) rows, the first drawn at \(Int(drawn.first?.1 ?? -1)); window \(Int(w.frame.height)), view \(Int(w.contentView?.bounds.height ?? 0))")
+            w.close()
+        }
+        return failures
+    }
+
+    /// Clicks versions in Discover's list, short and long, where they are drawn, and checks each click chooses that one.
+    private static func versionClicks() async -> [String] {
+        final class Chosen { var index = 0 }
+        var failures: [String] = []
+        for count in [4, 12] {
+            let choices = (0..<count).map { i -> HubChoice in
+                let v = HubVariant(name: "M-Q\(i)", quant: "Q\(i)_K", files: [HubFile(path: "M-Q\(i).gguf", size: Int64(i + 1) << 28)])
+                return HubChoice(variant: v, fit: HubChoice.judge(v, memory: SystemStats.memory(), freedByStopping: 0), downloaded: false)
+            }
+            let chosen = Chosen(), best = 2
+            let size = NSSize(width: 316, height: 420)
+            let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+                VersionList(choices: choices, repo: "o/M-GGUF", recommended: best, engines: { _ in "" }, selection: Binding { chosen.index } set: { chosen.index = $0 })
+                Spacer(minLength: 0)
+            }.frame(width: size.width, height: size.height))
+            w.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(400))
+            // From the top: the headings, the best one (three lines), then the rest in order (two lines each).
+            var hit: [Int] = []
+            for y in stride(from: 30.0, to: 250.0, by: 6) {
+                guard let v = w.contentView else { break }
+                chosen.index = -1
+                let at = v.convert(NSPoint(x: 150, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+                if chosen.index >= 0, hit.last != chosen.index { hit.append(chosen.index) }
+            }
+            w.close()
+            if Array(hit.prefix(4)) != [2, 0, 1, 3] { failures.append("versions (\(count)): clicks from the top chose \(hit)") }
+            print("versions (\(count)): clicks from the top chose \(hit)")
+        }
+        return failures
+    }
+
+    /// Clicks along the Activity chart's windows: each must choose its own. (SwiftUI takes no made-up drags, so zooming is tried by hand.)
+    private static func chartClicks() async -> [String] {
+        let key = "activityWindow", d = UserDefaults.standard, before = d.string(forKey: key)
+        defer { before.map { d.set($0, forKey: key) } ?? d.removeObject(forKey: key) }
+        let size = NSSize(width: 800, height: 420)
+        let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: VStack(spacing: 0) { TokensChart(runs: [], colors: [:], busiest: []); Spacer(minLength: 0) }
+            .frame(width: size.width, height: size.height).environment(AppModel()))
+        w.orderFrontRegardless()
+        defer { w.close() }
+        try? await Task.sleep(for: .milliseconds(400))
+        func send(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
+            guard let v = w.contentView else { return }
+            let at = v.convert(NSPoint(x: x, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+            if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+        }
+        var hit: [String] = []
+        for x in stride(from: 340.0, to: 790, by: 14) {
+            send(.leftMouseDown, x, 30); send(.leftMouseUp, x, 30)
+            try? await Task.sleep(for: .milliseconds(30))
+            if let now = d.string(forKey: key), hit.last != now { hit.append(now) }
+        }
+        print("activity windows: clicks chose \(hit)")
+        var failures: [String] = []
+        if Array(hit.suffix(7)) != ["15 min", "1 hour", "6 hours", "24 hours", "7 days", "30 days", "Custom"] { failures.append("activity windows: clicks chose \(hit)") }
+        return failures
+    }
+
+    /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.
+    private static func selectedRow(_ window: NSWindow) -> CGFloat? {
+        guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsHigh) / v.bounds.height
+        let blue = (0..<rep.pixelsHigh).filter { y in
+            guard let c = rep.colorAt(x: Int(14 * scale), y: y)?.usingColorSpace(.sRGB) else { return false }
+            return c.blueComponent > 0.6 && c.redComponent < 0.45 && c.greenComponent < 0.5
+        }
+        guard let a = blue.first, let b = blue.last else { return nil }
+        return CGFloat(a + b) / 2 / scale
     }
 
     struct RenderCheck {
@@ -182,15 +428,12 @@ import SwiftUI
 
     private static func lowerCards(_ app: AppModel) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if let s = app.state {
-                HStack(alignment: .top, spacing: 16) {
-                    MemoryCard(memory: app.memory ?? s.system)
-                    LibraryCard()
-                }
-                .fixedSize(horizontal: false, vertical: true)
+            if app.state != nil {
+                MemoryTimelineCard()
+                LibraryCard()
                 AppsMemoryCard()
                 // A model that does not fit right now, to show the quit suggestion.
-                if let m = app.textModels.filter({ app.shortfall(app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768))!) != nil })
+                if let m = app.textModels.filter({ app.fit($0, context: 32768, options: LaunchOptions(contextTokens: 32768)).flatMap { app.shortfall($0) } != nil })
                     .max(by: { $0.sizeBytes < $1.sizeBytes }), let fit = app.fit(m, context: 32768, options: LaunchOptions(contextTokens: 32768)) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Example: starting \(m.name)").font(.headline)

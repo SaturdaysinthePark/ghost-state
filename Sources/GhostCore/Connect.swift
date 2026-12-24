@@ -363,8 +363,19 @@ public enum RouterChat {
     public struct Message: Codable, Sendable, Hashable {
         public var role: String
         public var content: String
-        public init(role: String, content: String) { self.role = role; self.content = content }
+        /// Pictures shown with the text, as JPEG (see ChatImage.prepared).
+        public var images: [Data] = []
+        public init(role: String, content: String, images: [Data] = []) { self.role = role; self.content = content; self.images = images }
+
+        public var json: JSONValue {
+            guard !images.isEmpty else { return ["role": .string(role), "content": .string(content)] }
+            let text: [JSONValue] = content.isEmpty ? [] : [["type": "text", "text": .string(content)]]
+            return ["role": .string(role), "content": .array(images.map(ChatImage.part) + text)]
+        }
     }
+
+    /// How Ghost State's own Chat names itself to the router.
+    public static let clientName = "Ghost State Chat"
 
     public enum Event: Sendable, Hashable {
         case thinking(String)
@@ -389,11 +400,11 @@ public enum RouterChat {
     public static let answerTokenLimit = 32768
 
     public static func stream(model: String, messages: [Message], maxTokens: Int = answerTokenLimit, temperature: Double? = nil,
-                              port: Int = ModelRouter.defaultPort, client: String = "Ghost State Chat") -> AsyncThrowingStream<Event, Error> {
+                              port: Int = ModelRouter.defaultPort, client: String = clientName) -> AsyncThrowingStream<Event, Error> {
         var body: [String: JSONValue] = [
             "model": .string(model), "stream": true, "max_tokens": .number(Double(maxTokens)),
             "stream_options": ["include_usage": true],
-            "messages": .array(messages.map { ["role": .string($0.role), "content": .string($0.content)] }),
+            "messages": .array(messages.map(\.json)),
         ]
         if let temperature { body["temperature"] = .number(temperature) }
         let request = JSONValue.object(body)

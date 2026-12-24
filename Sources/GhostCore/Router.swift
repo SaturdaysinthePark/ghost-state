@@ -59,9 +59,12 @@ public actor ModelRouter {
         let path = req.path.hasPrefix("/v1/") ? String(req.path.dropFirst(3)) : req.path
         let contentType = req.headers["content-type"] ?? ""
         // Transcription uploads a file as a form; everything else is JSON.
-        if req.method == "POST", path == "/audio/transcriptions" {
+        if req.method == "POST", path == "/audio/transcriptions" || path == "/audio/translations" {
             guard contentType.contains("multipart/form-data") else { return openAIError(415, "Send the audio as multipart/form-data") }
-            return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool)
+            return await AudioRoutes.transcribe(path: path, body: req.body, contentType: contentType, router: self, tool: tool, translate: path == "/audio/translations")
+        }
+        if req.method == "POST", path == "/images/edits", contentType.contains("multipart/form-data") {
+            return await ImageRoutes.edit(form: req.body, contentType: contentType, router: self, tool: tool)
         }
         if req.method == "POST", !Self.isJSON(req) {
             return openAIError(415, "Send JSON with Content-Type: application/json")
@@ -77,6 +80,8 @@ public actor ModelRouter {
             return await AnthropicBridge.handle(body: req.body, router: self, tool: tool)
         case ("POST", "/responses"):
             return await ResponsesBridge.handle(body: req.body, router: self, tool: tool)
+        case ("POST", "/images/generations"), ("POST", "/images/edits"):
+            return await ImageRoutes.generate(body: req.body, router: self, tool: tool)
         case ("POST", "/audio/speech"):
             return await AudioRoutes.speak(body: req.body, router: self, tool: tool)
         case ("POST", "/messages/count_tokens"):
@@ -111,7 +116,8 @@ public actor ModelRouter {
     /// engine serves it under. Names no model matches (a tool's own default, such as
     /// "claude-sonnet-…") go to the running model, else the default model.
     public func resolve(_ requested: String, tool: String? = nil, kinds: Set<ModelKind> = [.text]) async -> ModelRecord? {
-        let models = await service.modelList().filter { kinds.contains($0.kind) && !$0.engines.isEmpty }
+        // The images API is answered by stable-diffusion.cpp and mflux; ComfyUI's models have a page of their own.
+        let models = await service.modelList().filter { kinds.contains($0.kind) && !$0.engines.isEmpty && ($0.kind != .image || !ImageModelSet.engines.isDisjoint(with: $0.engines)) }
         let cfg = await service.currentConfig()
         let runs = await service.engines.currentRuns()
         var name = requested
@@ -122,9 +128,10 @@ public actor ModelRouter {
         // A name Ghost State does not have: the tool's own choice first, then the running model, then the default.
         if let tool, let id = cfg.routerToolModels?[tool], let m = models.first(where: { $0.id == id }) { return m }
         // "The running model": the one in memory, not Apple's (which runs alongside).
-        if let r = runs.first(where: { $0.engineID != "apple" }) ?? runs.first, let m = models.first(where: { $0.id == r.modelID }) { return m }
+        // With several, the one used last that can answer this kind of request.
+        for r in runs.filter({ $0.engineID != "apple" }) + runs { if let m = models.first(where: { $0.id == r.modelID }) { return m } }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
-        // Audio: tools ask for "whisper-1" or "tts-1"; any model of that kind will do.
+        // Audio and images: tools ask for "whisper-1" or "gpt-image-1"; any model of that kind will do.
         if !kinds.contains(.text) { return models.first }
         return nil
     }
@@ -155,6 +162,11 @@ public actor ModelRouter {
                    : "\(named), and there is no model on this Mac to answer with. Download one in Ghost State's Discover."
     }
 
+    /// The person's settings for this model, where the request has none of its own.
+    func tune(_ request: inout [String: JSONValue], for model: ModelRecord, tool: String) async {
+        await service.currentConfig().modelTuning?[model.id]?.fill(&request, tool: tool)
+    }
+
     private func recordRefused(model: String, engine: String, tool: String?, status: Int, error: Error) async {
         let why = error.localizedDescription.split(separator: "\n").first.map(String.init) ?? ""
         await service.recordRequest(RequestRecord(time: Date(), model: model, engine: engine, tool: tool ?? "Unknown", api: "",
@@ -167,7 +179,7 @@ public actor ModelRouter {
     /// A meter that stores the request in the history when it ends.
     nonisolated func meter(model: ModelRecord, run: EngineRun, tool: String, api: String) -> RequestMeter {
         let service = self.service
-        return RequestMeter(model: model.name, engine: run.engineID, tool: tool, api: api, contextTokens: run.options.contextTokens) { record in
+        return RequestMeter(model: model.name, engine: EngineCopy.base(run.engineID), tool: tool, api: api, contextTokens: run.options.contextTokens) { record in
             Task { await service.recordRequest(record) }
         }
     }
@@ -185,6 +197,7 @@ public actor ModelRouter {
                                                : await unknownModelMessage(requested))
         } catch { return openAIError(503, error.localizedDescription) }
         json["model"] = .string(target.run.servedModelName)
+        if !embeddings { await tune(&json, for: target.model, tool: tool) }
         let url = URL(string: target.run.baseURL + path)!
         let stream = json["stream"]?.boolValue == true
         let meter = embeddings ? nil : meter(model: target.model, run: target.run, tool: tool, api: "openai")
@@ -198,14 +211,15 @@ public actor ModelRouter {
             await self?.learnEfforts(key, levels)
             return moved
         }
-        return await send(url: url, body: body, stream: stream, engineID: target.run.engineID, meter: meter, retry: retry)
+        return await send(url: url, body: body, stream: stream, engineID: target.run.engineID, meter: meter, credit: ModelCredit.of(target.model.name), retry: retry)
     }
 
     /// Sends a request to an engine and returns its answer, streamed through when asked.
     /// `retry`, given the engine's refusal, may return a corrected body to send once more.
-    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil,
+    func send(url: URL, body: JSONValue, stream: Bool, engineID: String, meter: RequestMeter? = nil, credit: String? = nil,
               retry: (@Sendable (String) async -> JSONValue?)? = nil) async -> HTTPResponse {
         let engines = service.engines
+        let credited = credit.map { [ModelCredit.header: $0] } ?? [:]
         await engines.routedRequest(engineID: engineID, started: true)
         if !stream {
             defer { Task { await engines.routedRequest(engineID: engineID, started: false) } }
@@ -215,7 +229,7 @@ public actor ModelRouter {
                     r = try await HTTPClient.request(url, method: "POST", json: again, timeout: 3600)
                 }
                 if let meter { if let j = r.json { meter.observe(j) }; meter.finish(status: r.status) }
-                return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"], body: .data(r.body))
+                return HTTPResponse(status: r.status, headers: ["Content-Type": "application/json"].merging(credited) { $1 }, body: .data(r.body))
             } catch {
                 meter?.finish(status: 0)
                 return openAIError(502, "The engine did not answer: \(error.localizedDescription)")
@@ -224,7 +238,7 @@ public actor ModelRouter {
         let chunks = Self.rawStream(url: url, body: body, meter: meter, retry: retry) {
             Task { await engines.routedRequest(engineID: engineID, started: false) }
         }
-        return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"],
+        return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream", "X-Accel-Buffering": "no"].merging(credited) { $1 },
                             body: .stream(chunks))
     }
 
