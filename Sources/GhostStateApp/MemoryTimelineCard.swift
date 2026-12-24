@@ -33,7 +33,7 @@ struct MemoryTimelineCard: View {
         if let m = app.memory ?? app.state?.system {
             let parts = MemoryParts(memory: m, engines: app.engines)
             let model = app.models.first { $0.name == trying && !app.isRunning($0) }
-            let landing = model.flatMap { landing($0, parts) }
+            let landing = model.flatMap { whereItLands($0, parts) }
             VStack(alignment: .leading, spacing: 14) {
                 header(m, model: model, landing: landing)
                 MemoryTimelineChart(samples: stored + recent, seconds: Double(minutes) * 60, total: m.totalBytes, landing: landing?.shape, pointer: pointer)
@@ -63,7 +63,7 @@ struct MemoryTimelineCard: View {
 
     struct Landing { var impact: StartImpact; var engine: String; var shape: MemoryTimelineChart.Landing }
 
-    private func landing(_ model: ModelRecord, _ p: MemoryParts) -> Landing? {
+    private func whereItLands(_ model: ModelRecord, _ p: MemoryParts) -> Landing? {
         let context = app.router.routerModelContext?[model.id] ?? app.router.routerContextTokens ?? 32768
         guard let engine = app.preferredEngine(model),
               let i = app.impact(model, engineID: engine, options: LaunchOptions(contextTokens: context)) else { return nil }
