@@ -67,6 +67,19 @@ import SwiftUI
                         ForEach(names, id: \.self) { MemoryTimelineCard(trying: $0) }
                     }.padding(20).environment(app).background(Spectral.canvas), size: NSSize(width: 940, height: CGFloat(names.count + 1) * 460), to: "\(dir)/memory-try.png", light: true)
                 }
+                // GHOSTSTATE_SNAPSHOT_LIKED=username: Discover's Liked filter before a name is known, then with that account's likes.
+                if let name = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_LIKED"] {
+                    let page = MainView(initial: .discover).environment(app), window = NSSize(width: 1180, height: 760)
+                    app.liked.on = true
+                    if app.liked.user == nil { await render(page, size: window, to: "\(dir)/liked-who.png", light: true, settle: 2) }
+                    let began = Date()
+                    await app.liked.use(name, keep: false, client: app.client)
+                    print("likes: \(app.liked.dates.count) models, \(app.liked.models.count) read, \(app.liked.gone) gone, \(app.liked.problem ?? "no problem"), \(String(format: "%.1f", Date().timeIntervalSince(began))) s")
+                    for light in [true, false] { await render(page, size: window, to: "\(dir)/liked\(light ? "-light" : "").png", light: light, settle: 5) }
+                    await render(page, size: NSSize(width: 1000, height: 600), to: "\(dir)/liked-narrow.png", light: true, settle: 4)
+                    app.liked.on = false
+                    await render(page, size: NSSize(width: 1180, height: 3000), to: "\(dir)/liked-off.png", light: true, settle: 5)
+                }
                 // GHOSTSTATE_SNAPSHOT_AUDIO=file: has it transcribed for real, shown on the way, done and played into; then a recording (made-up levels).
                 if let file = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_AUDIO"] {
                     let studio = app.transcribe, page = MainView(initial: .transcribe).environment(app), window = NSSize(width: 1180, height: 760)

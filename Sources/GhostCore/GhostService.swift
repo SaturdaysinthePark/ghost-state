@@ -272,6 +272,7 @@ public actor GhostService {
                 trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
                 hubBase: URL = Hub.defaultBase) throws {
         self.hubBase = hubBase
+        self.likes = HubLikesReader(base: hubBase)
         self.stateDirectory = stateDirectory
         self.trashMover = trash
         try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true,
@@ -343,6 +344,7 @@ public actor GhostService {
     private let trashMover: @Sendable (URL) throws -> URL?
     /// Hugging Face (or a stand-in, in checks).
     public let hubBase: URL
+    private let likes: HubLikesReader
 
     public func configuredPort() -> Int { config.port }
     public func setBoundPort(_ p: Int) { port = p }
@@ -789,6 +791,18 @@ public actor GhostService {
             do { return .json(try await Hub.model(repo: repo, base: hubBase)) }
             catch HubError.http(404, _) { return .error(404, "Hugging Face has no model \(repo)") }
             catch { return .error(502, "Could not read \(repo): \(error.localizedDescription)") }
+        case ("GET", ["hub", "copies"]):
+            guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
+            do { return .json(["models": try await Hub.copies(of: repo, base: hubBase)]) }
+            catch { return .error(502, "Could not list copies of \(repo): \(error.localizedDescription)") }
+        case ("GET", ["hub", "likes"]):
+            guard let user = req.query["user"], HubLikes.validUser(user) else { return .error(400, "Give a Hugging Face username with ?user=") }
+            do {
+                return .json(try await likes.read(user: user, query: req.query["q"] ?? "", limit: min(1000, max(0, Int(req.query["limit"] ?? "100") ?? 100)),
+                                                  refresh: req.query["refresh"] == "1"))
+            }
+            catch HubError.http(404, _) { return .error(404, "Hugging Face has no user named \(user).") }
+            catch { return .error(502, "Could not read \(user)'s likes: \(error.localizedDescription)") }
         case ("GET", ["hub", "variants"]):
             guard let repo = req.query["repo"], Self.validRepo(repo) else { return .error(400, "Give a repository with ?repo=OWNER/NAME") }
             do { return .json(["variants": try await hubVariants(repo: repo, check: req.query["check"] != "0")]) }

@@ -59,7 +59,7 @@ every tool one address.
 - **Duplicates**: the same model file kept by several apps (the Hugging Face cache, LM Studio, a
   downloads folder) is found byte for byte, with how much removing the extra copies frees.
 - **Discover** finds GGUF and MLX models (MLX is Apple's own format, usually fastest on Apple silicon). It opens on what is trending and fits this Mac, with sort and filters (size, coding,
-  vision, reasoning, publisher). Each model's card has a Faster ↔ Smarter slider over its
+  vision, reasoning, publisher), and can list just the models you've liked on Hugging Face. Each model's card has a Faster ↔ Smarter slider over its
   quantizations with the right one for this Mac preselected.
 - Downloads queue (drag to reorder, pause, resume), pick up after interruptions, are checked
   against Hugging Face's checksums, and can start the model when they finish.
@@ -251,7 +251,7 @@ account and never uploads anything. It does contact the internet in these cases,
 |---|---|---|
 | Once a day, on launch | `api.github.com` | A request for Ghost State's latest release |
 | Every 6 hours, or when you refresh Engines | `formulae.brew.sh`, `pypi.org`, `raw.githubusercontent.com`, `api.github.com`, `git ls-remote` | Requests for each installed engine's latest version |
-| When you use Discover or download | `huggingface.co` | Your searches and the repositories you open; your Hugging Face token if you have signed in with `hf auth login` or set `HF_TOKEN` (for gated models) |
+| When you use Discover or download | `huggingface.co` | Your searches and the repositories you open; your Hugging Face username, to read your public likes, if you have signed in or typed it; your Hugging Face token if you have signed in with `hf auth login` or set `HF_TOKEN` (for gated models) |
 | When you install or update an engine (after you confirm) | Homebrew, `uv` (PyPI) or GitHub | What that tool downloads |
 
 Both update checks can be turned off in **Settings › Updates**; then nothing is checked until you ask.

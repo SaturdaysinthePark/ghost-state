@@ -12,6 +12,10 @@ struct DiscoverRow: Identifiable {
     let fitsNow: Bool
     /// Already downloaded (a model in the library came from this repository).
     let inLibrary: Bool
+    /// When this person liked it on Hugging Face.
+    let liked: Date?
+    /// Published for GPU servers: Macs run copies of it.
+    let original: Bool
     var id: String { model.id }
     var name: String { model.id.split(separator: "/").last.map(String.init) ?? model.id }
     var publisher: String { model.facts.publisher }
@@ -24,6 +28,8 @@ struct DiscoverRow: Identifiable {
     var likes: Int { model.likes ?? 0 }
     var published: Date { model.createdAt ?? .distantPast }
     let family: String
+    /// What the date column shows: when it was updated, or liked.
+    let when: Date
     var updated: Date { model.lastModified ?? .distantPast }
     /// Fits first, unknown next, too big last.
     var fitRank: Int { fits == true ? (fitsNow ? 0 : 1) : fits == nil ? 2 : 3 }
@@ -39,12 +45,15 @@ struct DiscoverTable: View {
     @Binding var selection: String?
     let memoryBytes: UInt64
     /// What Hugging Face is asked for: the Sort menu and the headings for dates, downloads and likes both set it.
-    @Binding var sort: HubSort
+    /// Nil: the order the models came in, or for likes, the newest like first.
+    @Binding var sort: HubSort?
+    /// Listing likes: the date column says when each was liked.
+    let showsLikes: Bool
     @State private var sortOrder: [KeyPathComparator<DiscoverRow>]
 
-    init(models: [HubModel], selection: Binding<String?>, memoryBytes: UInt64, sort: Binding<HubSort>) {
-        self.models = models; _selection = selection; self.memoryBytes = memoryBytes; _sort = sort
-        _sortOrder = State(initialValue: Self.order(for: sort.wrappedValue))
+    init(models: [HubModel], selection: Binding<String?>, memoryBytes: UInt64, sort: Binding<HubSort?>, showsLikes: Bool = false) {
+        self.models = models; _selection = selection; self.memoryBytes = memoryBytes; _sort = sort; self.showsLikes = showsLikes
+        _sortOrder = State(initialValue: Self.order(for: sort.wrappedValue, likes: showsLikes))
     }
 
     private var rows: [DiscoverRow] {
@@ -54,7 +63,8 @@ struct DiscoverTable: View {
             }
             let fits = app.likelyFits(m, memoryBytes: memoryBytes)
             return DiscoverRow(model: m, engines: engines, fits: fits, fitsNow: fits == true && app.fitsNow(m),
-                               inLibrary: have.contains(m.id.lowercased()), family: ModelFamily.of(m))
+                               inLibrary: have.contains(m.id.lowercased()), liked: app.liked.dates[m.id], original: m.isOriginal, family: ModelFamily.of(m),
+                               when: (showsLikes ? app.liked.dates[m.id] : m.lastModified) ?? .distantPast)
         }
     }
 
@@ -76,12 +86,12 @@ struct DiscoverTable: View {
             guard let first = new.first else { return }
             if first.order == .forward, first.keyPath != old.first?.keyPath, Self.biggestFirst.contains(first.keyPath) {
                 sortOrder[0].order = .reverse
-            } else if first.order == .reverse, let asked = HubSort.allCases.first(where: { Self.order(for: $0).first?.keyPath == first.keyPath }), asked != sort {
+            } else if first.order == .reverse, let asked = HubSort.allCases.first(where: { Self.order(for: $0, likes: showsLikes).first?.keyPath == first.keyPath }), asked != sort {
                 sort = asked   // the newest of all of Hugging Face, not of the rows already here
             }
         }
         .onChange(of: sort) {
-            let order = Self.order(for: sort)
+            let order = Self.order(for: sort, likes: showsLikes)
             if order != sortOrder { sortOrder = order }
         }
     }
@@ -93,10 +103,14 @@ struct DiscoverTable: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(r.name).lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(r.format == nil ? Spectral.inkTertiary : Spectral.ink)
+                        .foregroundStyle(r.format == nil && !showsLikes ? Spectral.inkTertiary : Spectral.ink)
                     if r.inLibrary {
                         Image(systemName: "checkmark.seal.fill").foregroundStyle(Spectral.ok).imageScale(.small)
                             .help("You already have a version of this")
+                    }
+                    if let d = r.liked {
+                        Image(systemName: "heart.fill").foregroundStyle(Spectral.rose).imageScale(.small)
+                            .help("You liked it on Hugging Face on " + d.formatted(date: .long, time: .omitted)).accessibilityLabel("Liked")
                     }
                 }
                 Text(r.publisher).font(.caption2).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
@@ -105,7 +119,7 @@ struct DiscoverTable: View {
         .width(min: 150, ideal: 166)
         TableColumn("Family", value: \.family) { r in Text(r.family).lineLimit(1).help(r.family) }
             .width(min: 70, ideal: 112)
-        TableColumn("Updated", value: \.updated) { r in date(r.model.lastModified) }
+        TableColumn(showsLikes ? "Liked" : "Updated", value: \.when) { r in date(r.when == .distantPast ? nil : r.when) }
             .width(min: 58, ideal: 74)
         TableColumn("Download", value: \.bytes) { r in
             if r.bytes > 0 {
@@ -155,6 +169,8 @@ struct DiscoverTable: View {
         TableColumn("Format", value: \.formatRank) { r in
             if let f = r.format {
                 Text(f.title).font(.caption.weight(.semibold)).foregroundStyle(f == .gguf ? Spectral.mint : Spectral.cobalt)
+            } else if r.original {
+                Text("Original").font(.caption).foregroundStyle(Spectral.inkSecondary).help("As its makers published it. Open it for copies that run on a Mac.")
             } else {
                 Text("–").foregroundStyle(Spectral.inkTertiary)
             }
@@ -171,16 +187,17 @@ struct DiscoverTable: View {
         .width(min: 44, ideal: 56, max: 90)
     }
 
-    private static let biggestFirst: Set<PartialKeyPath<DiscoverRow>> = [\.updated, \.published, \.downloads, \.likes, \.bytes, \.billions, \.engineRank]
+    private static let biggestFirst: Set<PartialKeyPath<DiscoverRow>> = [\.when, \.updated, \.published, \.downloads, \.likes, \.bytes, \.billions, \.engineRank]
 
     /// The column the Sort menu's choice stands for. Trending has none: those stay in Hugging Face's order.
-    private static func order(for sort: HubSort) -> [KeyPathComparator<DiscoverRow>] {
+    private static func order(for sort: HubSort?, likes: Bool) -> [KeyPathComparator<DiscoverRow>] {
         switch sort {
         case .downloads: [KeyPathComparator(\.downloads, order: .reverse)]
         case .likes: [KeyPathComparator(\.likes, order: .reverse)]
-        case .updated: [KeyPathComparator(\.updated, order: .reverse)]
+        case .updated: [KeyPathComparator(likes ? \.updated : \.when, order: .reverse)]
         case .created: [KeyPathComparator(\.published, order: .reverse)]
         case .trending: []
+        case nil: likes ? [KeyPathComparator(\.when, order: .reverse)] : []
         }
     }
 
@@ -196,7 +213,7 @@ struct DiscoverTable: View {
     /// The engines that run it: installed ones in full, others dimmed (they install from the Engines screen).
     @ViewBuilder private func enginesCell(_ r: DiscoverRow) -> some View {
         if r.engines.isEmpty {
-            Text("Nothing here runs it").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            Text(r.original ? "Copies of it may run" : "Nothing here runs it").font(.caption).foregroundStyle(Spectral.inkTertiary)
         } else {
             HStack(spacing: 6) {
                 ForEach(r.engines.prefix(3), id: \.id) { e in

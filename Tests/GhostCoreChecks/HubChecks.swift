@@ -154,6 +154,57 @@ func makeHubChecks() -> [Check] { [
         try HubAccount.signOut(environment: [:], home: home)
         expectEqual(await HubAccount.status(environment: [:], home: home, base: base), .signedOut)
     }),
+    ("hub: likes are models only, newest first, over every page; renamed ones keep their date and gone ones are counted", {
+        let asked = LockedBox(0), port = LockedBox(0)
+        let server = HTTPServer(port: 0) { r in
+            func like(_ n: String, _ t: String, _ day: Int) -> JSONValue { ["createdAt": .string("2026-12-\(day)T10:00:00.000Z"), "repo": ["name": .string(n), "type": .string(t)]] }
+            switch r.path {
+            case "/api/users/pat/likes" where r.query["cursor"] == nil:
+                var a = HTTPResponse.json([like("a/New-8B", "model", 20), like("a/data", "dataset", 19), like("a/Old-Name", "model", 18)] as JSONValue)
+                a.headers["Link"] = "<http://127.0.0.1:\(port.get())/api/users/pat/likes?limit=1000&cursor=2>; rel=\"next\""
+                return a
+            case "/api/users/pat/likes": return .json([like("b/Gone", "model", 12), like("b/Flaky", "model", 11)] as JSONValue)
+            case "/api/models/a/New-8B": asked.update { $0 += 1 }; return .json(["id": "a/New-8B", "library_name": "transformers", "tags": ["transformers", "safetensors"]] as JSONValue)
+            case "/api/models/a/Old-Name": return .json(["id": "a/New-Name", "tags": ["gguf"]] as JSONValue)
+            case "/api/models/b/Flaky": return .error(500, "later")
+            default: return .error(404, "no")
+            }
+        }
+        let p = Int(try server.start()); port.update { $0 = p }; defer { server.stop() }
+        let reader = HubLikesReader(base: URL(string: "http://127.0.0.1:\(p)")!)
+        let all = try await reader.read(user: "pat")
+        expectEqual(all.likes.map(\.repo), ["a/New-8B", "a/New-Name", "b/Gone", "b/Flaky"])
+        expectEqual(all.models.map(\.id), ["a/New-8B", "a/New-Name", "b/Flaky"])
+        expectEqual(all.gone, ["b/Gone"])
+        expect(all.models[0].isOriginal && !all.models[1].isOriginal, "the original is told from a copy")
+        let some = try await reader.read(user: "pat", query: "new 8b", limit: 1)
+        expectEqual(some.matching, 1); expectEqual(some.models.map(\.id), ["a/New-8B"])
+        expectEqual(asked.get(), 1)   // remembered
+        expectEqual(try await reader.read(user: "pat", limit: 0).models.count, 0)
+        do { _ = try await reader.read(user: "nobody"); expect(false, "no such user") } catch { expectEqual(error as? HubError, .http(404, "/api/users/nobody/likes")) }
+        for (typed, user) in [("pat", "pat"), (" @pat ", "pat"), ("https://huggingface.co/pat/", "pat"), ("pat/model", nil), ("", nil), ("a b", nil), ("..", nil)] as [(String, String?)] {
+            expectEqual(HubLikes.user(fromInput: typed), user)
+        }
+    }),
+    ("hub: a model says the same in the app as in the helper that read it", {
+        var m = HubModel(id: "u/trellis-thing", pipelineTag: "image-to-3d", tags: ["mlx"], gated: true)
+        m.libraryName = "trellis"; m.lastModified = Date(timeIntervalSince1970: 1_790_000_000); m.createdAt = m.lastModified
+        expectEqual(try GhostJSON.decoder().decode(HubModel.self, from: GhostJSON.encoder().encode(m)), m)
+        m.pipelineTag = "text-generation"
+        for (library, runs) in [("trellis", false), ("omlx", true), ("mlx", true)] { m.libraryName = library; expectEqual(m.runnable == .mlx, runs) }
+    }),
+    ("hub: copies of an original are the ones that run here, uncensored repacks last", {
+        let server = HTTPServer(port: 0) { r in
+            guard r.path == "/api/models" else { return .error(404, "no") }
+            func m(_ id: String, _ lib: String, _ tag: String, _ n: Int) -> JSONValue { ["id": .string(id), "library_name": .string(lib), "tags": [.string(tag), "safetensors"], "downloads": .number(Double(n)), "pipeline_tag": "image-text-to-text"] }
+            let library = r.query["filter"]   // the last of the two
+            if library == "gguf" { return .json([m("z/Q-8B-Uncensored-GGUF", "gguf", "gguf", 900), m("u/Q-8B-GGUF", "gguf", "gguf", 500), m("q/Q-8B-GGUF", "gguf", "gguf", 5)] as JSONValue) }
+            if library == "mlx" { return .json([m("lmstudio-community/Q-8B-MLX-4bit", "transformers", "mlx", 700), m("t/Q-8B-odd", "trellis", "mlx", 800)] as JSONValue) }
+            return .json([] as JSONValue)
+        }
+        let base = URL(string: "http://127.0.0.1:\(Int(try server.start()))")!; defer { server.stop() }
+        expectEqual(try await Hub.copies(of: "q/Q-8B", base: base).map(\.id), ["q/Q-8B-GGUF", "lmstudio-community/Q-8B-MLX-4bit", "u/Q-8B-GGUF", "z/Q-8B-Uncensored-GGUF"])
+    }),
     ("hub: an original Transformers release says so, and its base name finds its GGUF and MLX versions", {
         var orig = HubModel(id: "meta-models/Muse-Glimmer-1.5-30B", pipelineTag: "image-text-to-text", tags: ["transformers", "safetensors"])
         orig.libraryName = "transformers"

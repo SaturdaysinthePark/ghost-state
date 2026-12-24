@@ -26,6 +26,8 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt }
 
+    private enum OwnKeys: String, CodingKey { case pipelineTag, libraryName }
+
     /// What Ghost State can do with this repository.
     public enum Runnable: Equatable, Sendable {
         /// GGUF files: downloadable here, runs on llama.cpp and friends.
@@ -60,8 +62,10 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         // MLX only when the repository is for MLX itself: other tools also tag their files "mlx"
         // (trellis, rapid-mlx, mlx-serve…) in formats the MLX engine cannot load.
         let audioTasks = ["text-to-speech", "automatic-speech-recognition"]
-        if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == nil && t.contains("mlx")))
+        if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == "omlx" && t.contains("mlx")) || (libraryName == nil && t.contains("mlx")))
             && (textTasks.contains(task) || audioTasks.contains(task) || task.isEmpty) { return .mlx }
+        // Some publishers (LM Studio's community) name the library their MLX copies came from: the name says MLX.
+        if libraryName == "transformers", t.contains("mlx"), id.lowercased().contains("mlx"), textTasks.contains(task) || task.isEmpty { return .mlx }
         // A model's original release, in the format GPU servers load (Transformers safetensors).
         if (libraryName == "transformers" || t.contains("transformers")) && t.contains("safetensors")
             && (textTasks.contains(task) || task.isEmpty) {
@@ -71,6 +75,15 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         let lib = libraryName.map { " for the \($0) library" } ?? ""
         if task.isEmpty { return .no("This repository has no GGUF or MLX model\(lib).") }
         return .no("This is \(what)\(lib).")
+    }
+
+    /// A model as its makers published it, for GPU servers: Macs run copies of it.
+    public var isOriginal: Bool {
+        guard case .no = runnable else { return false }
+        // Trained further from another model it is still an original; made smaller or added on, it is not.
+        let t = tags ?? []
+        return !t.contains { $0.hasPrefix("base_model:quantized:") || $0.hasPrefix("base_model:adapter:") }
+            && (["transformers", "diffusers"].contains(libraryName ?? "") || t.contains("transformers") || t.contains("diffusers"))
     }
 
     /// The kind of download this repository is, when Ghost State has an engine for it.
@@ -150,7 +163,9 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         downloads = try c.decodeIfPresent(Int.self, forKey: .downloads)
         likes = try c.decodeIfPresent(Int.self, forKey: .likes)
-        pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag)
+        // Ghost State's own JSON turns "pipeline_tag" into "pipelineTag" before the keys are looked up.
+        let own = try decoder.container(keyedBy: OwnKeys.self)
+        pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag) ?? own.decodeIfPresent(String.self, forKey: .pipelineTag)
         tags = try c.decodeIfPresent([String].self, forKey: .tags)
         func date(_ key: CodingKeys) -> Date? {
             if let s = try? c.decodeIfPresent(String.self, forKey: key) {
@@ -162,7 +177,7 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         lastModified = date(.lastModified)
         createdAt = date(.createdAt)
         trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
-        libraryName = try? c.decodeIfPresent(String.self, forKey: .libraryName)
+        libraryName = (try? c.decodeIfPresent(String.self, forKey: .libraryName)) ?? (try? own.decodeIfPresent(String.self, forKey: .libraryName))
         // "gated" is false, or a string such as "auto" / "manual".
         if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
         else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }

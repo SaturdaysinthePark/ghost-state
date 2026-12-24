@@ -26,6 +26,7 @@ final class AppModel {
     /// The Images screen's work: kept here, so a picture being drawn goes on while another screen is open.
     let images = ImageStudio()
     let transcribe = TranscribeStudio()
+    let liked = LikedModels()
     /// The ⌘K command palette is open.
     var showPalette = false
     /// A start waiting on the "Start model?" preview.
@@ -580,6 +581,11 @@ final class AppModel {
     func hubModel(_ repo: String) async -> HubModel? {
         guard let client else { return nil }
         do { return try await client.hubModel(repo: repo) } catch { report(error); return nil }
+    }
+    /// Copies of a repository that Ghost State can run (quietly none when Hugging Face can't be reached).
+    func hubCopies(_ repo: String) async -> [HubModel] {
+        guard let client else { return [] }
+        return (try? await client.hubCopies(repo: repo)) ?? []
     }
     func hubReadme(_ repo: String) async -> String {
         guard let client else { return "" }

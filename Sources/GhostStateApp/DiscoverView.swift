@@ -36,6 +36,15 @@ struct DiscoverView: View {
     @State private var addingURL = false
     /// "" any engine, "installed" one that is installed, or an engine's id.
     @State private var engine = ""
+    /// The Liked filter's own order (nil: newest like first), how many to read up, and whether only what fits is listed.
+    @State private var likedSort: HubSort?
+    @State private var likedWanted = 100
+    @State private var likedFitsOnly = false
+    /// A copy opened from a liked model's card: read in the panel, so the list of likes stays put.
+    @State private var opened: HubModel?
+    private var likedOn: Bool { app.liked.on }
+    private var fits: Bool { likedOn ? likedFitsOnly : fitsOnly }
+    private func setFits(_ on: Bool) { if likedOn { likedFitsOnly = on } else { fitsOnly = on } }
 
     enum SizeFilter: String, CaseIterable, Identifiable {
         case any = "Any size", small = "Under 8B", medium = "8–20B", large = "20–40B", huge = "Over 40B"
@@ -75,7 +84,8 @@ struct DiscoverView: View {
     private func passes(_ m: HubModel) -> Bool {
         let f = m.facts
         // The one open in the panel stays listed even once it turns out too big, so it does not vanish while read.
-        if fitsOnly, m.id != selected, app.likelyFits(m, memoryBytes: memoryBytes) == false { return false }
+        if likedOn, format != "both", m.hubFormat?.rawValue != format { return false }
+        if fits, m.id != selected, app.likelyFits(m, memoryBytes: memoryBytes) == false { return false }
         if !size.contains(f.billions) { return false }
         if !download.contains(f.typicalBytes) { return false }
         if !capabilities.isSubset(of: Set(f.capabilities)) { return false }
@@ -105,12 +115,13 @@ struct DiscoverView: View {
         }.map { HubModel(id: $0.huggingFace) }
     }
 
-    private var shown: [HubModel] { (isBrowsing ? trending : results).filter(passes) }
+    private var listed: [HubModel] { likedOn ? app.liked.models : isBrowsing ? trending : results }
+    private var shown: [HubModel] { listed.filter(passes) }
     /// The publishers worth filtering by: the ten with the most downloads among these results, leaving
     /// out one-off uploaders (one model, few downloads). The chosen one stays listed.
     private var publishers: [String] {
         var totals: [String: (count: Int, downloads: Int)] = [:]
-        for m in isBrowsing ? trending : results {
+        for m in listed {
             let p = m.facts.publisher
             totals[p, default: (0, 0)].count += 1
             totals[p, default: (0, 0)].downloads += m.downloads ?? 0
@@ -129,16 +140,33 @@ struct DiscoverView: View {
                 Divider().opacity(0.5)
                 // One view of the results: the table (it sorts by any column). What Ghost State can't run is
                 // listed too, dimmed ("Nothing here runs it").
-                DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes, sort: $sort)
-                    .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
-                countBar
+                if likedOn, app.liked.user == nil {
+                    LikedWho { loadLiked() }
+                } else if likedOn {
+                    DiscoverTable(models: shown, selection: $selected, memoryBytes: memoryBytes, sort: $likedSort, showsLikes: true).id("liked")
+                        .overlay { if shown.isEmpty { likedEmpty } }
+                    likedBar
+                } else {
+                    DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes,
+                                  sort: Binding(get: { sort }, set: { if let s = $0 { sort = s } }))
+                        .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
+                    countBar
+                }
                 DownloadQueue()
             }
             .frame(minWidth: 400, idealWidth: 760, maxWidth: .infinity)
             Divider()
             Group {
-                if let repo = selected, let model = (results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
-                    ModelCard(model: model, onOpen: { id in query = id; Task { await search() } }).id(repo)
+                if likedOn, let opened {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button { self.opened = nil } label: { Label("Back to " + (selected?.split(separator: "/").last.map(String.init) ?? "Liked"), systemImage: "chevron.left").lineLimit(1) }
+                            .buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt).padding(.horizontal, 20).padding(.top, 14)
+                        ModelCard(model: opened).id(opened.id)
+                    }
+                } else if let repo = selected, let model = ((likedOn ? app.liked.models : []) + results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
+                    ModelCard(model: model, onOpen: { m in
+                        if likedOn { opened = m } else { query = m.id; Task { await search() } }
+                    }, onShowAll: { name in app.liked.on = false; query = name }).id(repo)
                 } else {
                     EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
                                message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
@@ -148,19 +176,32 @@ struct DiscoverView: View {
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
+        .task {
+            await app.liked.findUser()
+            if likedOn { await readLiked() } else { await app.liked.load(limit: 0, client: app.client) }   // which rows get a heart
+        }
+        .onChange(of: selected) { opened = nil }
         .task(id: app.discoverRequest?.repo ?? app.discoverRequest?.query) { await followLink() }
         // Search as you type: after a short pause, so each keystroke doesn't send a request.
         // A new keystroke cancels the wait; Enter searches at once.
         .task(id: query) {
             wanted = 100
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if likedOn {
+                guard app.liked.checkedAt != nil else { return }   // the first read is on its way
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                likedWanted = 100
+                await readLiked()
+                return
+            }
             guard !q.isEmpty else { results = []; others = []; return }
             try? await Task.sleep(for: .milliseconds(q.count < 3 ? 700 : 350))
             guard !Task.isCancelled else { return }
             await search()
         }
         .onChange(of: sort) { wanted = 100; Task { if isBrowsing { await loadTrending() } else { await search() } } }
-        .onChange(of: format) { wanted = 100; Task { if isBrowsing { await loadTrending() } else { await search() } } }
+        .onChange(of: format) { wanted = 100; if likedOn { return }; Task { if isBrowsing { await loadTrending() } else { await search() } } }
     }
 
     // MARK: search and filters
@@ -168,12 +209,12 @@ struct DiscoverView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search Hugging Face", text: $query)
+            TextField(likedOn ? "Search your likes" : "Search Hugging Face", text: $query)
                 .focused($searchFocused)
                 .textFieldStyle(.plain)
-                .onSubmit { Task { await search() } }
+                .onSubmit { if !likedOn { Task { await search() } } }
                 .background(Button("") { searchFocused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true))
-            if searching { ProgressView().controlSize(.small) }
+            if searching || (likedOn && app.liked.loading) { ProgressView().controlSize(.small) }
             if !query.isEmpty {
                 Button { query = ""; results = []; others = [] } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Clear the search")
@@ -184,23 +225,37 @@ struct DiscoverView: View {
         .padding(.horizontal, Spectral.pageInset).padding(.top, 12)
     }
 
+    /// Sort, Filters, Liked and Add by URL on one line; `tight` for a small window.
+    private func controls(tight: Bool) -> some View {
+        HStack(spacing: 6) {
+            if likedOn {
+                Dropdown([(HubSort?.none, "Recently liked")] + [HubSort.updated, .created, .downloads, .likes].map { (Optional($0), $0.title) }, selection: $likedSort, compact: true)
+                    .help("How your likes are ordered")
+            } else {
+                Dropdown(HubSort.allCases.map { ($0, $0.title) }, selection: $sort, compact: true)
+                    .help("How results are ordered")
+            }
+            MenuButton(title: "Filters", systemImage: "line.3.horizontal.decrease", badge: activeFilters.count) { filterMenu }
+                .help("Format, size, what it does, publisher, and whether it fits this Mac")
+            likedButton(count: !tight)
+            Spacer(minLength: 0)
+            if activeFilters.count > 1 {
+                Button("Clear") { clearFilters() }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
+            }
+            Button { withAnimation(Spectral.quick) { showAddURL.toggle(); addURLProblem = nil } } label: {
+                if tight { Image(systemName: "link").accessibilityLabel("Add by URL") } else { Label("Add by URL", systemImage: "link") }
+            }
+            .controlSize(.small)
+            .help("Open a model from its Hugging Face link")
+        }
+    }
+
     /// Sort and Filters, each one menu; the filters that are on show below as chips, each removable.
     private var filters: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Dropdown(HubSort.allCases.map { ($0, $0.title) }, selection: $sort, compact: true)
-                    .help("How results are ordered")
-                MenuButton(title: "Filters", systemImage: "line.3.horizontal.decrease", badge: activeFilters.count) { filterMenu }
-                    .help("Format, size, what it does, publisher, and whether it fits this Mac")
-                Spacer(minLength: 0)
-                if activeFilters.count > 1 {
-                    Button("Clear") { clearFilters() }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
-                }
-                Button { withAnimation(Spectral.quick) { showAddURL.toggle(); addURLProblem = nil } } label: {
-                    Label("Add by URL", systemImage: "link")
-                }
-                .controlSize(.small)
-                .help("Open a model from its Hugging Face link")
+            ViewThatFits(in: .horizontal) {
+                controls(tight: false)
+                controls(tight: true)
             }
             if showAddURL { addByURL }
             if !activeFilters.isEmpty {
@@ -231,7 +286,7 @@ struct DiscoverView: View {
     /// The filters that narrow the results (format "GGUF and MLX", any size and any publisher are the defaults).
     private var activeFilters: [ActiveFilter] {
         var a: [ActiveFilter] = []
-        if fitsOnly { a.append(ActiveFilter(title: "Fits my Mac") { fitsOnly = false }) }
+        if fits { a.append(ActiveFilter(title: "Fits my Mac") { setFits(false) }) }
         if format != "both" { a.append(ActiveFilter(title: formatTitle) { format = "both" }) }
         if !engine.isEmpty { a.append(ActiveFilter(title: "Runs on " + engineTitle) { engine = "" }) }
         if size != .any { a.append(ActiveFilter(title: size.rawValue) { size = .any }) }
@@ -243,7 +298,7 @@ struct DiscoverView: View {
         return a
     }
 
-    private func clearFilters() { fitsOnly = false; format = "both"; size = .any; download = .any; capabilities = []; publisher = ""; engine = "" }
+    private func clearFilters() { setFits(false); format = "both"; size = .any; download = .any; capabilities = []; publisher = ""; engine = "" }
 
     private var engineTitle: String {
         engine == "installed" ? "an installed engine" : app.adapters.first { $0.id == engine }?.displayName ?? engine
@@ -270,7 +325,7 @@ struct DiscoverView: View {
             }
         }
         var m: [MenuEntry] = [
-            .item("Fits my Mac", checked: fitsOnly) { fitsOnly.toggle() },
+            .item("Fits my Mac", checked: fits) { setFits(!fits) },
             .divider,
             .submenu(label("Format", format == "both" ? nil : formatTitle), formats),
             .submenu(label("Runs on", engine.isEmpty ? nil : engineTitle), engines),
@@ -340,6 +395,7 @@ struct DiscoverView: View {
     private func followLink() async {
         guard let req = app.discoverRequest else { return }
         app.discoverRequest = nil
+        app.liked.on = false
         if let repo = req.repo {
             query = repo
             results = await app.hubSearch(repo, sort: .downloads, limit: 10)
@@ -428,6 +484,7 @@ struct DiscoverView: View {
             addURLProblem = "Couldn't find \(repo) on Hugging Face. Check the link, or whether the model is private."
             return
         }
+        app.liked.on = false
         // Its name goes in the search box, so the table lists it (with no search, the table shows trending).
         query = m.id
         if !isUnrunnable(m) || AppRecipes.forRepo(m.id) != nil { results = [m]; others = [] } else { results = []; others = [m] }
@@ -483,6 +540,81 @@ struct DiscoverView: View {
         loadingMore = true
         defer { loadingMore = false }
         if isBrowsing { await loadTrending() } else { await search() }
+    }
+
+    // MARK: likes
+
+    private func likedButton(count: Bool) -> some View {
+        Button { toggleLiked() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: likedOn ? "heart.fill" : "heart").imageScale(.small)
+                Text("Liked")
+                if count, likedOn, !app.liked.dates.isEmpty { Text("\(app.liked.dates.count)").fontWeight(.bold).monospacedDigit() }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .foregroundStyle(likedOn ? Color.white : Spectral.ink)
+            .background(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).fill(likedOn ? Color(red: 0.753, green: 0.188, blue: 0.416) : Spectral.inset))
+            .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.control, style: .continuous).strokeBorder(Spectral.hairline))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).fixedSize()
+        .help(likedOn ? "Back to all of Hugging Face" : "Only the models you've liked on Hugging Face")
+        .accessibilityAddTraits(likedOn ? .isSelected : [])
+    }
+
+    private func toggleLiked() {
+        app.liked.on.toggle()
+        opened = nil
+        // The search box means the other list now: start it afresh.
+        if !query.isEmpty { query = "" }
+        if likedOn { selected = nil; loadLiked() } else { selected = HubOpening.firstChoice(HubOpening.picks(shown)) }
+    }
+
+    private func loadLiked(refresh: Bool = false) { Task { await readLiked(refresh: refresh) } }
+
+    private func readLiked(refresh: Bool = false) async {
+        await app.liked.load(query: query.trimmingCharacters(in: .whitespacesAndNewlines), limit: likedWanted, refresh: refresh, client: app.client)
+        if likedOn, !shown.contains(where: { $0.id == selected }) { selected = shown.max { (app.liked.dates[$0.id] ?? .distantPast) < (app.liked.dates[$1.id] ?? .distantPast) }?.id }
+    }
+
+    /// Why the table of likes is empty.
+    @ViewBuilder private var likedEmpty: some View {
+        let l = app.liked
+        VStack(spacing: 8) {
+            if let p = l.problem {
+                Text(p).multilineTextAlignment(.center)
+                Button("Try Again") { loadLiked(refresh: true) }
+            } else if l.loading || l.checkedAt == nil { Text("Reading your likes…")
+            } else if l.dates.isEmpty { Text("\(l.user ?? "This account") hasn't liked any models on Hugging Face yet")
+            } else if l.models.isEmpty && l.matching == 0 { Text("None of your likes match that search")
+            } else { Text("No results match these filters") }
+        }
+        .foregroundStyle(.secondary).padding(24)
+    }
+
+    /// Under the likes: how many, and whose.
+    private var likedBar: some View {
+        let l = app.liked, hidden = l.models.count - shown.count
+        return HStack(spacing: 8) {
+            let more = l.models.count + l.gone < l.matching
+            Text(more ? "\(shown.count) of \(l.matching) liked" : shown.count == 1 ? "1 liked model" : "\(shown.count) liked models").monospacedDigit().lineLimit(1).fixedSize()
+            Group {
+                if hidden > 0 { Text("· \(hidden) hidden by filters") }
+                if l.gone > 0 { Text("· \(l.gone) no longer there").help("Removed from Hugging Face since you liked them, or made private") }
+                if let user = l.user {
+                    Text("· from \(user)").truncationMode(.middle)
+                        .help("Your likes on Hugging Face" + (l.checkedAt.map { ", read " + $0.formatted(.relative(presentation: .named)) } ?? ""))
+                }
+            }
+            .foregroundStyle(Spectral.inkTertiary).monospacedDigit().lineLimit(1)
+            if !l.signedIn { Button("Change") { l.change() }.buttonStyle(.plain).fixedSize().foregroundStyle(Spectral.cobalt).help("Show another username's likes") }
+            Spacer()
+            if more { Button("Load More") { likedWanted += 100; loadLiked() }.controlSize(.small).fixedSize().disabled(l.loading) }
+            Button("Refresh") { loadLiked(refresh: true) }.controlSize(.small).fixedSize().disabled(l.loading).help("Read your likes from Hugging Face again")
+        }
+        .font(.callout).foregroundStyle(Spectral.inkSecondary)
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .overlay(alignment: .top) { Divider().opacity(0.5) }
     }
 
     /// Under the table: how many are listed, and more of them.
@@ -614,34 +746,33 @@ struct ModelCard: View {
     @Environment(AppModel.self) private var app
     let model: HubModel
     /// Opens another repository in Discover (a runnable version of this one).
-    var onOpen: (String) -> Void = { _ in }
+    var onOpen: (HubModel) -> Void = { _ in }
+    /// Lists every copy of this model in the table, by its name.
+    var onShowAll: ((String) -> Void)? = nil
     @State private var copies: [HubModel] = []
     @State private var lookingForCopies = false
 
-    /// GGUF and MLX versions of a model this Mac can't run as published: same base name, the
-    /// publisher's own first, then the most downloaded.
+    /// GGUF and MLX versions of a model this Mac can't run as published: those that say they were made
+    /// from it, else those with its name. The publisher's own first, then the most downloaded.
     private func findCopies() async {
         lookingForCopies = true
         defer { lookingForCopies = false }
+        var made = await app.hubCopies(model.id)
+        // whisper.cpp keeps every size in one repository, which names no original.
+        if model.id.lowercased().hasPrefix("openai/whisper"), let w = await app.hubModel(WhisperCppAdapter.repo) { made.insert(w, at: 0) }
+        if !made.isEmpty { copies = made; return }
         let base = model.baseName
         // Speech and voice models: look among MLX models of the same kind (MLX search keeps to text otherwise).
         let task = ["automatic-speech-recognition", "text-to-speech"].contains(model.pipelineTag ?? "") ? model.pipelineTag
             : AudioKinds.isSpeech(model.id) ? "automatic-speech-recognition" : AudioKinds.isVoice(model.id) ? "text-to-speech" : nil
         async let gguf = task == nil ? app.hubSearch(base, limit: 12) : []
         async let mlx = app.hubSearch(base, limit: 8, mlx: true, task: task)
-        let owner = model.id.split(separator: "/").first.map(String.init)
         async let mflux = model.isImage ? app.hubSearch(base, limit: 8, mflux: true) : []
         let found = (await gguf + mlx + mflux).filter { c in
             c.id != model.id && [.gguf, .mlx, .mflux, .whisper].contains(c.runnable)
                 && (c.id.split(separator: "/").last.map(String.init) ?? "").lowercased().hasPrefix(base.lowercased())
         }
-        var seen = Set<String>()
-        copies = found.filter { seen.insert($0.id).inserted }
-            .sorted { a, b in
-                let ao = a.id.hasPrefix((owner ?? "") + "/"), bo = b.id.hasPrefix((owner ?? "") + "/")
-                return ao != bo ? ao : (a.downloads ?? 0) > (b.downloads ?? 0)
-            }
-            .prefix(6).map { $0 }
+        copies = Hub.ordered(found, of: model.id)
     }
     @State private var choices: [HubChoice] = []
     @State private var loading = true
@@ -747,6 +878,8 @@ struct ModelCard: View {
         let name = model.id.split(separator: "/").last.map(String.init) ?? model.id
         return VStack(alignment: .leading, spacing: 10) {
             switch model.runnable {
+            case .no where !copies.isEmpty:
+                EmptyView()   // the copies say it all
             case .mlx:
                 Label("Nothing here that Ghost State can load", systemImage: "info.circle")
                     .font(.callout.weight(.semibold))
@@ -760,24 +893,11 @@ struct ModelCard: View {
                 EmptyView()
             }
             if !copies.isEmpty {
-                Divider().overlay(Spectral.hairline).padding(.vertical, 2)
-                Text("Versions Ghost State can run").font(.callout.weight(.semibold))
-                ForEach(copies) { c in
-                    HStack(spacing: 10) {
-                        Tag(text: c.hubFormat?.title ?? "", color: c.runnable == .gguf ? Spectral.mint : Spectral.cobalt)
-                        Text(c.id).font(.callout).lineLimit(1).truncationMode(.middle)
-                        if c.id.split(separator: "/").first == model.id.split(separator: "/").first {
-                            Text("same publisher").font(.caption).foregroundStyle(Spectral.inkTertiary)
-                        }
-                        Spacer()
-                        if let d = c.downloads, d > 0 { Text(DiscoverView.count(d) + " downloads").font(.caption).foregroundStyle(Spectral.inkTertiary) }
-                        Button("Open") { onOpen(c.id) }
-                    }
-                }
+                copyList
             } else if lookingForCopies {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking for GGUF and MLX versions…").font(.caption).foregroundStyle(Spectral.inkTertiary) }
             }
-            if let url = URL(string: "https://huggingface.co/\(model.id)") {
+            if copies.isEmpty, let url = URL(string: "https://huggingface.co/\(model.id)") {
                 Link(destination: url) { Label("Open on Hugging Face", systemImage: "arrow.up.right.square") }.font(.callout)
             }
         }
@@ -785,6 +905,44 @@ struct ModelCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+    }
+
+    /// The copies, those this Mac can hold first; when none is, they are listed all the same, marked.
+    @ViewBuilder private var copyList: some View {
+        let memory = UInt64(app.totalMemoryGB * 1_073_741_824)
+        let fitting = copies.filter { app.likelyFits($0, memoryBytes: memory) != false }
+        Text(fitting.isEmpty ? "Copies, all too big for this Mac" : "Copies that run on this Mac").font(.headline)
+        if case .no(let why) = model.runnable {
+            Text(model.isOriginal ? "This is the original, made for GPU servers. These are the same model, made smaller." : "Ghost State can't run this one as it is. These are made from it.")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true).help(why)
+        }
+        ForEach((fitting.isEmpty ? copies : fitting).prefix(6)) { c in
+            Divider().overlay(Spectral.hairline)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(c.id.split(separator: "/").last.map(String.init) ?? c.id).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle).help(c.id)
+                    Text(c.facts.publisher + (c.downloads.map { $0 == 0 ? "" : " · " + DiscoverView.count($0) + ($0 == 1 ? " download" : " downloads") } ?? ""))
+                        .font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(c.hubFormat?.title ?? "").font(.caption.weight(.semibold)).foregroundStyle(c.runnable == .gguf ? Spectral.mint : Spectral.cobalt)
+                    switch app.likelyFits(c, memoryBytes: memory) {
+                    case true? where app.fitsNow(c): Text("Fits").foregroundStyle(Spectral.ok)
+                    case true?: Text("Close apps").foregroundStyle(Spectral.amber).help("Fits this Mac if you close apps")
+                    case false?: Text("Too big").foregroundStyle(Spectral.danger)
+                    case nil: EmptyView()
+                    }
+                }
+                .font(.caption).fixedSize()
+                Button("Open") { onOpen(c) }.accessibilityLabel("Open \(c.id)")
+            }
+        }
+        if let onShowAll {
+            Divider().overlay(Spectral.hairline)
+            Button("Show All Copies in the Table") { onShowAll(model.baseName) }.buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt)
+                .help("Searches Hugging Face for \(model.baseName)")
+        }
     }
 
     private var header: some View {
@@ -801,6 +959,9 @@ struct ModelCard: View {
                 if let b = f.billions { Tag(text: ResultRow.params(b, active: f.activeBillions)) }
                 ForEach(f.capabilities, id: \.self) { Tag(text: $0.title, systemImage: $0.symbol) }
                 if let d = model.downloads { Tag(text: DiscoverView.count(d) + " downloads", systemImage: "arrow.down") }
+                if let d = app.liked.dates[model.id] {
+                    Tag(text: "You liked it " + d.formatted(.dateTime.day().month(.abbreviated)), systemImage: "heart.fill", color: Spectral.rose)
+                }
                 if let l = model.likes { Tag(text: DiscoverView.count(l), systemImage: "heart") }
                 if let m = model.lastModified { Tag(text: "Updated " + m.formatted(.relative(presentation: .named)), systemImage: "clock") }
                 if model.gated == true { Tag(text: "Needs access", systemImage: "lock", color: Spectral.amber) }

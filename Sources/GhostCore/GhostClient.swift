@@ -136,6 +136,15 @@ public struct GhostClient: Sendable {
     public func hubFiles(repo: String) async throws -> [HubFile] {
         try await call("/hub/files?repo=\(repo)", timeout: 30, as: HubFiles.self).files
     }
+    /// Copies of a repository that Ghost State can run.
+    public func hubCopies(repo: String) async throws -> [HubModel] {
+        try await call("/hub/copies?repo=\(repo)", timeout: 40, as: HubModels.self).models
+    }
+    /// The models `user` has liked, with facts for the newest `limit` that match `query`.
+    public func hubLikes(user: String, query: String = "", limit: Int = 100, refresh: Bool = false) async throws -> HubLikes {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return try await call("/hub/likes?user=\(user)&q=\(q)&limit=\(limit)\(refresh ? "&refresh=1" : "")", timeout: 90, as: HubLikes.self)
+    }
     public func hubModel(repo: String) async throws -> HubModel {
         try await call("/hub/model?repo=\(repo)", timeout: 30, as: HubModel.self)
     }
