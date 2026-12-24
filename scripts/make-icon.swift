@@ -1,10 +1,9 @@
 // Draws a Ghost State app icon and writes an .iconset folder.
 // Usage: swift scripts/make-icon.swift OUTPUT.iconset [violet|dark]   (then: iconutil -c icns OUTPUT.iconset)
 //
-// A ghost made of the square dots the app's charts use: solid at the head, thinning out by ordered
-// dither toward the hem. Few, large dots on a grid lined up with the ghost, so it reads in the Dock
-// and its two sides match. Two looks, chosen in Settings: violet (the default) and dark.
-// At 32 px and below dots turn to mush, so the ghost is drawn solid there.
+// A ghost with a smooth, solid head that breaks into the square dots the app's charts use at its hem,
+// the same on both sides. Two looks, chosen in Settings: violet (the default) and dark.
+// At 32 px and below the dots turn to mush, so the hem is three plain scallops there.
 import AppKit
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -23,12 +22,8 @@ let dark = style == "dark"
 let tileTop = dark ? rgb(0x34325A) : rgb(0x6E7BFF), tileBottom = dark ? rgb(0x15161F) : rgb(0x5A2FC4)
 let head = dark ? rgb(0xD9CCFF) : rgb(0xFFFFFF), hem = dark ? rgb(0x8FF5D6) : rgb(0xC9FBEA)
 
-let bayer: [[CGFloat]] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-/// A steady pseudo-random number per dot: which ones are brighter.
-func hash(_ x: Int, _ y: Int) -> CGFloat {
-    let h = sin(Double(x) * 12.9898 + Double(y) * 78.233) * 43758.5453
-    return CGFloat(h - floor(h))
-}
+/// The hem, a row at a time, and how much of its cell each row's dots fill.
+let hemRows: [(cells: String, fill: CGFloat)] = [("XXX.XXXX.XXX", 1), ("X.XXX..XXX.X", 1), ("XX.X.XX.X.XX", 0.92), (".X..X..X..X.", 0.78), ("X..X....X..X", 0.62)]
 
 func draw(pixels: Int) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
@@ -71,24 +66,33 @@ func draw(pixels: Int) -> NSBitmapImageRep {
         return rep
     }
 
-    let columns = 14, rows = 16, drift = 2
-    let step = width / CGFloat(columns), dot = step * 0.8
-    let top = 512 - CGFloat(rows + drift - 1) * step / 2
-    let solidRows = 9
-    func isEye(_ c: Int, _ r: Int) -> Bool { (5..<8).contains(r) && ((3..<5).contains(c) || (9..<11).contains(c)) }
-    for r in 0..<(rows + drift) {
-        for c in 0..<columns where !isEye(c, r) {
-            let x = left + (CGFloat(c) + 0.5) * step, y = top + (CGFloat(r) + 0.5) * step
-            if y < top + radius, hypot(x - 512, y - (top + radius)) > radius { continue }   // outside the dome
-            if r >= solidRows {
-                let t = CGFloat(r - solidRows) / CGFloat(rows + drift - solidRows)
-                if bayer[r % 4][c % 4] / 16 >= 1 - t * 0.92 { continue }
-            }
-            let color = mix(head, hem, CGFloat(r) / CGFloat(rows))
-            ctx.setFillColor(cg(hash(c, r) > 0.7 ? mix(color, (1, 1, 1), 0.6) : color))
-            ctx.fill(CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
+    let columns = 12, bodyWidth: CGFloat = 504, step = bodyWidth / CGFloat(columns), dome = bodyWidth / 2
+    let edge = 512 - dome, top: CGFloat = 198, eyes = top + dome, hemTop = top + 10 * step
+    let body = CGMutablePath()
+    body.move(to: CGPoint(x: edge, y: hemTop))
+    body.addLine(to: CGPoint(x: edge, y: top + dome))
+    body.addArc(center: CGPoint(x: 512, y: top + dome), radius: dome, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+    body.addLine(to: CGPoint(x: edge + bodyWidth, y: hemTop))
+    body.closeSubpath()
+    // Dots in one colour with the head, so the shade runs on through them. The first rows touch what is
+    // above and beside them, overlapping a little so no hairline shows between.
+    let dots = CGMutablePath()
+    for (r, row) in hemRows.enumerated() {
+        let size = step * row.fill, overlap: CGFloat = row.fill == 1 ? 3 : 0
+        for (c, cell) in row.cells.enumerated() where cell == "X" {
+            let x = edge + (CGFloat(c) + 0.5) * step - size / 2, y = hemTop + (CGFloat(r) + 0.5) * step - size / 2
+            let left = c > 0 ? overlap : 0
+            dots.addRect(CGRect(x: x - left, y: y - overlap, width: size + left, height: size + overlap))
         }
     }
+    let holes = CGMutablePath()
+    for x in [512 - 2.4 * step, 512 + 2.4 * step] {
+        holes.addRoundedRect(in: CGRect(x: x - step * 0.95, y: eyes - step * 1.5, width: step * 1.9, height: step * 3),
+                             cornerWidth: step * 0.85, cornerHeight: step * 0.85)
+    }
+    let shade = CGGradient(colorsSpace: nil, colors: [cg(head), cg(mix(head, hem, 0.12)), cg(hem)] as CFArray, locations: [0, 0.35, 1])!
+    ctx.addPath(body.union(dots).subtracting(holes)); ctx.clip()
+    ctx.drawLinearGradient(shade, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: top + 15 * step), options: [])
     return rep
 }
 

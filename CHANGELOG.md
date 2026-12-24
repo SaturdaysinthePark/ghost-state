@@ -4,6 +4,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased (0.3)
 
+- **New app icon**: a ghost with a solid head that breaks into dots at the hem, in violet and dark.
 - **Transcribe** no longer pushes the window's contents, the sidebar included, out of place before a speech model is downloaded.
 - **Updates**: a later beta counts as newer than an earlier one.
 - **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
