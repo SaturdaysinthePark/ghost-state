@@ -426,6 +426,18 @@ func makeMetricsChecks() -> [Check] { [
         try await store.record(HistorySample(time: now, availableBytes: GiB, swapUsedBytes: 0, compressedBytes: 0, pressure: 1, macOSBytes: 6 * GiB))
         expectEqual(try await store.samples(since: now.addingTimeInterval(-10), until: now.addingTimeInterval(1), points: 5).first?.macOSBytes, 6 * GiB)
     }),
+    ("activity: models used around the same time never share a colour", {
+        let names = (0..<14).map { "m\($0)" }
+        // Each used for three days running, a day after the one before: up to nine meet.
+        let days = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($1, Set($0...($0 + 2))) })
+        let c = ModelColors.assign(days: days, order: names.reversed(), count: 10)
+        expectEqual(c.count, 14)
+        for (i, a) in names.enumerated() { for (j, b) in names.enumerated() where i < j && j - i <= 3 { expect(c[a] != c[b], "\(a) and \(b) are both \(c[a] ?? -1)") } }
+        // Few models: all different, in order. Too many at once: shared out evenly.
+        expectEqual(ModelColors.assign(days: [:], order: ["a", "b", "c"], count: 10), ["a": 0, "b": 1, "c": 2])
+        let crowd = ModelColors.assign(days: Dictionary(uniqueKeysWithValues: names.map { ($0, Set([1])) }), order: names, count: 4)
+        expect(Dictionary(grouping: crowd.values) { $0 }.values.allSatisfy { $0.count <= 4 }, "\(crowd)")
+    }),
     ("engines screen: answers, speeds per engine, and the order of the list", {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
         func answer(_ at: Double, _ speed: Int, engine: String = "splash", tokens: Int? = nil, status: Int = 200) -> RequestRecord {

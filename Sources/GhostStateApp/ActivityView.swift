@@ -11,7 +11,9 @@ struct ActivityView: View {
     @State private var search = ""
     @State private var comparisons: [SavedComparison] = []
     @State private var runs: [ModelRun] = []
-    /// Each model's place in the colours, busiest first, for the chart and the list alike.
+    /// Models by tokens written, the most first.
+    @State private var busiest: [String] = []
+    /// Each model's colour, for the chart and the list alike.
     @State private var colors: [String: Int] = [:]
 
     enum Filter: String, CaseIterable, Identifiable {
@@ -114,7 +116,12 @@ struct ActivityView: View {
         var tokens: [String: Int] = [:]
         for r in runs { tokens[r.model, default: 0] += 0 }
         for r in app.requests { tokens[r.model, default: 0] += r.completionTokens ?? 0 }
-        colors = Dictionary(uniqueKeysWithValues: tokens.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.enumerated().map { ($1.key, $0) })
+        func day(_ d: Date) -> Int { Int((d.timeIntervalSinceReferenceDate / 86_400).rounded(.down)) }
+        var days: [String: Set<Int>] = [:]
+        for r in runs { days[r.model, default: []].formUnion(day(r.start)...max(day(r.start), day(r.end))) }
+        for r in app.requests { days[r.model, default: []].insert(day(r.time)) }
+        busiest = tokens.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map(\.key)
+        colors = ModelColors.assign(days: days, order: busiest, count: Spectral.series.count)
     }
 
     private var entries: [Entry] {
@@ -173,7 +180,7 @@ struct ActivityView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                TokensChart(runs: runs, colors: colors)
+                TokensChart(runs: runs, colors: colors, busiest: busiest)
                 VStack(alignment: .leading, spacing: 10) {
                     SegmentChips(options: Filter.allCases.map { ($0, $0.rawValue) }, selection: $filter)
                     HStack {

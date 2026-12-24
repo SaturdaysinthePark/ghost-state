@@ -44,7 +44,9 @@ enum Spectral {
     static let ok = dynamic(light: hex(0x1E8E4E), dark: hex(0x3FCF8E))
 
     /// Series colours, in order, for models and tools in charts.
-    static let series: [Color] = [cobalt, mint, lilac, amber, cyan, rose]
+    static let series: [Color] = [cobalt, mint, lilac, amber, cyan, rose,
+                                  dynamic(light: hex(0xD9572B), dark: hex(0xFF8A5C)), dynamic(light: hex(0x6B8A12), dark: hex(0xB4D44A)),
+                                  dynamic(light: hex(0x85573A), dark: hex(0xC99A78)), dynamic(light: hex(0x5B6675), dark: hex(0xA3AFBF))]
     static func series(_ i: Int) -> Color { series[((i % series.count) + series.count) % series.count] }
 
     // MARK: shape and type

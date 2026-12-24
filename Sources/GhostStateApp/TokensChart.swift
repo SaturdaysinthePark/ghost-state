@@ -9,6 +9,8 @@ struct TokensChart: View {
     let runs: [ModelRun]
     /// Each model's place in the colours, the same as in the list below.
     let colors: [String: Int]
+    /// Models by tokens written, the most first.
+    let busiest: [String]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var range: Range = .day
     @State private var tool: String = ""          // "" = all tools
@@ -34,7 +36,8 @@ struct TokensChart: View {
     /// Every model that answered or was loaded in the range, busiest first.
     private var legend: [String] {
         let names = Set(allModels).union(runs.filter { $0.end > since && $0.start < until }.map(\.model))
-        return names.sorted { (colors[$0] ?? .max, $0) < (colors[$1] ?? .max, $1) }
+        let place = Dictionary(uniqueKeysWithValues: busiest.enumerated().map { ($1, $0) })
+        return names.sorted { (place[$0] ?? .max, $0) < (place[$1] ?? .max, $1) }
     }
     private func title(_ model: String) -> String {
         let t = ModelNames.title(name: model)
