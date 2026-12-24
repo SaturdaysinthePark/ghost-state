@@ -47,7 +47,7 @@ struct GhostStateApp: App {
             }
         }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(!AppDelegate.unattended)) {
             MenuBarView().environment(app).modifier(AppearanceModifier()).onAppear { app.start() }
         } label: {
             MenuBarIcon().environment(app)
@@ -61,13 +61,20 @@ struct GhostStateApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// A test run (`--check`, `--snapshot`, `--perf`): someone may be working on this Mac, so it takes no focus
+    /// and has no Dock icon, menu bar icon or window of its own.
+    static let unattended = !Set(CommandLine.arguments).isDisjoint(with: ["--check", "--snapshot", "--perf"])
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Self.unattended { MainActor.assumeIsolated { _ = NSApp.setActivationPolicy(.accessory) } }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         // `swift run` builds are plain executables: make them behave like an app with a Dock icon.
         let show = UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true
         // Explanations live in hovers rather than on the screens, so they come up quickly (macOS waits over a second).
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
         MainActor.assumeIsolated {
-            applyDockPolicy(show)
+            if Self.unattended { for w in NSApp.windows { w.alphaValue = 0; w.orderOut(nil) } } else { applyDockPolicy(show) }
             AppIconChoice.saved.apply()
             if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
                 Snapshotter.run(into: CommandLine.arguments[i + 1])

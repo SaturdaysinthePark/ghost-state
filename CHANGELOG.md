@@ -2,7 +2,7 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased (0.3.5)
+## 0.3.5-beta.1 (for testers)
 
 - **OpenCode**'s model list gets a new model as soon as its download finishes; it waited for a rescan.
 - A tool's request starts a model without its picture part when the engine can't read that part yet, rather than failing.

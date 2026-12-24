@@ -2,6 +2,16 @@ import AppKit
 import GhostCore
 import SwiftUI
 
+/// A window for test pictures and clicks that nobody sees: macOS moves ordinary ones back onto the screen.
+final class UnseenWindow: NSWindow {
+    override init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
+        alphaValue = 0
+        ignoresMouseEvents = true
+    }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
 /// Development aid: `Ghost State --snapshot DIR` renders each screen, with live data, to PNG files
 /// and quits. Used to review layouts without screen-recording permission.
 @MainActor enum Snapshotter {
@@ -203,6 +213,9 @@ import SwiftUI
     /// comes out blank, or has a button or image VoiceOver can't name. Runs in CI with no models.
     static func check(into dir: String) {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // What VoiceOver sets on an app: SwiftUI builds its labels only once something asks for them.
+        let ask = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+        if NSApp.responds(to: ask) { NSApp.perform(ask, with: true as NSNumber, with: "AXEnhancedUserInterface" as NSString) }
         let app = AppModel()
         app.start()
         Task { @MainActor in
@@ -252,7 +265,7 @@ import SwiftUI
         for size in [NSSize(width: 1180, height: 760), NSSize(width: 1000, height: 480)]   // roomy, and so short the rows close up
         {
             func open(_ item: SidebarItem) async -> NSWindow {
-                let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
+                let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                                  styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
                 w.isReleasedWhenClosed = false
                 w.contentView = NSHostingView(rootView: MainView(initial: item).environment(app).frame(width: size.width, height: size.height))
@@ -302,7 +315,7 @@ import SwiftUI
             }
             let chosen = Chosen(), best = 2
             let size = NSSize(width: 316, height: 420)
-            let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: VStack(spacing: 0) {
                 VersionList(choices: choices, repo: "o/M-GGUF", recommended: best, engines: { _ in "" }, selection: Binding { chosen.index } set: { chosen.index = $0 })
@@ -332,13 +345,15 @@ import SwiftUI
 
     /// Clicks along the Activity chart's windows: each must choose its own. (SwiftUI takes no made-up drags, so zooming is tried by hand.)
     private static func chartClicks() async -> [String] {
-        let key = "activityWindow", d = UserDefaults.standard, before = d.string(forKey: key)
-        defer { before.map { d.set($0, forKey: key) } ?? d.removeObject(forKey: key) }
+        // Settings of its own: the app being checked may share the real ones with a copy someone is using.
+        let key = "activityWindow", suite = "ghoststate-check-\(ProcessInfo.processInfo.processIdentifier)"
+        guard let d = UserDefaults(suiteName: suite) else { return ["activity windows: no settings to test with"] }
+        defer { d.removePersistentDomain(forName: suite) }
         let size = NSSize(width: 800, height: 420)
-        let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.contentView = NSHostingView(rootView: VStack(spacing: 0) { TokensChart(runs: [], colors: [:], busiest: []); Spacer(minLength: 0) }
-            .frame(width: size.width, height: size.height).environment(AppModel()))
+            .frame(width: size.width, height: size.height).environment(AppModel()).defaultAppStorage(d))
         w.orderFrontRegardless()
         defer { w.close() }
         try? await Task.sleep(for: .milliseconds(400))
@@ -387,8 +402,9 @@ import SwiftUI
         let controlsRoles: Set<String> = [NSAccessibility.Role.button.rawValue, NSAccessibility.Role.link.rawValue,
                                           NSAccessibility.Role.popUpButton.rawValue, NSAccessibility.Role.checkBox.rawValue,
                                           NSAccessibility.Role.menuButton.rawValue, NSAccessibility.Role.slider.rawValue]
-        // The system's scroll bars name themselves to VoiceOver; their parts don't need labels.
-        if controlsRoles.contains(role), !"\(type(of: e))".contains("Scroller") {
+        // The system's scroll bars and the arrows in its date fields name themselves to VoiceOver; their parts don't need labels.
+        let kind = "\(type(of: e))"
+        if controlsRoles.contains(role), !kind.contains("Scroller"), !kind.contains("StepperArrow") {
             controls += 1
             let label = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue", "accessibilityHelp"]
                 .compactMap { get($0) as? String }.joined()
@@ -451,7 +467,7 @@ import SwiftUI
 
     @discardableResult
     private static func render<V: View>(_ view: V, size: NSSize, to path: String, light: Bool = false, settle: Double = 2.5) async -> RenderCheck? {
-        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
+        let window = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                               styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
