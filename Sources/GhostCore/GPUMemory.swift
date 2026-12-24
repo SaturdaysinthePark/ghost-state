@@ -17,14 +17,16 @@ public enum GPUMemory {
     /// Apple doesn't document it; these are the figures its Macs report.
     public static func usual(totalBytes: UInt64) -> UInt64 { totalBytes >= 36 << 30 ? totalBytes / 4 * 3 : totalBytes / 3 * 2 }
 
-    private static let device = MTLCreateSystemDefaultDevice()
+    /// Metal devices are safe to use from any thread; SDKs before macOS 26's don't say so to the compiler.
+    private struct Device: @unchecked Sendable { let metal = MTLCreateSystemDefaultDevice() }
+    private static let device = Device()
 
     /// The limit now. Metal says what macOS chose; a figure far above the usual one is a stale answer from
     /// before the setting was put back.
     static func current(totalBytes: UInt64) -> UInt64 {
         if let c = chosen() { return min(c, totalBytes) }
         let usual = usual(totalBytes: totalBytes)
-        guard let metal = device?.recommendedMaxWorkingSetSize, metal > 1 << 30, metal <= usual / 100 * 115 else { return usual }
+        guard let metal = device.metal?.recommendedMaxWorkingSetSize, metal > 1 << 30, metal <= usual / 100 * 115 else { return usual }
         return metal
     }
 
