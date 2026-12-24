@@ -18,7 +18,7 @@ import SwiftUI
             if let repos = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_CARDS"]?.split(separator: ",").map(String.init) {
                 for repo in repos {
                     guard let m = await app.hubModel(repo) else { print("no \(repo)"); continue }
-                    await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 760, height: 760), to: "\(dir)/card-\(repo.replacingOccurrences(of: "/", with: "_")).png", light: true, settle: 7)
+                    await render(ModelCard(model: m).environment(app).background(Spectral.surface), size: NSSize(width: 380, height: 860), to: "\(dir)/card-\(repo.replacingOccurrences(of: "/", with: "_")).png", light: true, settle: 7)
                 }
                 NSApp.terminate(nil)
             }
@@ -208,6 +208,7 @@ import SwiftUI
         Task { @MainActor in
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
             var failures = await sidebarClicks(app)
+            failures += await versionClicks()
             if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
                 failures.forEach { print("  ✗ " + $0) }
                 exit(failures.isEmpty ? 0 : 1)
@@ -285,6 +286,45 @@ import SwiftUI
             }
             print("sidebar at \(Int(size.height)): clicked \(drawn.count) rows, the first drawn at \(Int(drawn.first?.1 ?? -1)); window \(Int(w.frame.height)), view \(Int(w.contentView?.bounds.height ?? 0))")
             w.close()
+        }
+        return failures
+    }
+
+    /// Clicks versions in Discover's list, short and long, where they are drawn, and checks each click chooses that one.
+    private static func versionClicks() async -> [String] {
+        final class Chosen { var index = 0 }
+        var failures: [String] = []
+        for count in [4, 12] {
+            let choices = (0..<count).map { i -> HubChoice in
+                let v = HubVariant(name: "M-Q\(i)", quant: "Q\(i)_K", files: [HubFile(path: "M-Q\(i).gguf", size: Int64(i + 1) << 28)])
+                return HubChoice(variant: v, fit: HubChoice.judge(v, memory: SystemStats.memory(), freedByStopping: 0), downloaded: false)
+            }
+            let chosen = Chosen(), best = 2
+            let size = NSSize(width: 316, height: 420)
+            let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+                VersionList(choices: choices, repo: "o/M-GGUF", recommended: best, engines: { _ in "" }, selection: Binding { chosen.index } set: { chosen.index = $0 })
+                Spacer(minLength: 0)
+            }.frame(width: size.width, height: size.height))
+            w.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(400))
+            // From the top: the headings, the best one (three lines), then the rest in order (two lines each).
+            var hit: [Int] = []
+            for y in stride(from: 30.0, to: 250.0, by: 6) {
+                guard let v = w.contentView else { break }
+                chosen.index = -1
+                let at = v.convert(NSPoint(x: 150, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+                try? await Task.sleep(for: .milliseconds(30))
+                if chosen.index >= 0, hit.last != chosen.index { hit.append(chosen.index) }
+            }
+            w.close()
+            if Array(hit.prefix(4)) != [2, 0, 1, 3] { failures.append("versions (\(count)): clicks from the top chose \(hit)") }
+            print("versions (\(count)): clicks from the top chose \(hit)")
         }
         return failures
     }

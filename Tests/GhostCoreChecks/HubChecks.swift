@@ -527,6 +527,9 @@ func makeHubChecks() -> [Check] { [
         expectEqual(Hub.recommended([choice("Q3", "Q3_K_M", 3, .fits), choice("Q4", "Q4_K_M", 4, .tight), choice("F16", "F16", 16, .tooBig)]), "Q3")
         expectEqual(Hub.recommended([choice("Q4", "Q4_K_M", 4, .tight), choice("Q8", "Q8_0", 8, .tooBig)]), "Q4")
         expectEqual(Hub.recommended([choice("Q8", "Q8_0", 8, .tooBig)]), nil)
+        for (name, repo, want) in [("Loyal-Puli-1.5-30B-TQ1_G", "LoyalAI/Loyal-Puli-1.5-30B-GGUF", "TQ1_G"), ("loyal-6gb", "LoyalAI/loyal-6gb", "loyal-6gb"), ("Other-X", "a/B-GGUF", "Other-X")] {
+            expectEqual(HubVariant(name: name, quant: "", files: []).shortLabel(repo: repo), want)
+        }
         // The maker's own small format, once its engine is here, before a bigger unpacked copy.
         for v in [FitEstimate.Verdict.fits, .tight] {
             var own = choice("Own", "", 7, v); own.onlyEngine = "puli"
@@ -756,6 +759,7 @@ func makeHubChecks() -> [Check] { [
         expect(!UpdateCheck.isNewer("v0.1.0", than: "0.1.0"), "same")
         expect(UpdateCheck.isNewer("1.0", than: "0.99.99"), "major")
         expect(UpdateCheck.isNewer("v0.3.0-beta.10", than: "0.3.0-beta.9") && !UpdateCheck.isNewer("0.3.0-beta.1", than: "0.3.0-beta.1"), "a later beta")
+        expect(UpdateCheck.isNewer("0.3.5-beta.1", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.4.0", than: "0.3.5"), "0.3.5 sits between 0.3.0 and 0.4")
         expect(UpdateCheck.isNewer("0.4.0", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.3.0", than: "0.3.0-beta.2"), "a release after a beta")
     }),
 ] }

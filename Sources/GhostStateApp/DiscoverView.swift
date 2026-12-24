@@ -741,8 +741,8 @@ struct ResultRow: View {
     }
 }
 
-/// The repository's card: facts, a summary from its README, the quality slider over its
-/// quantizations (recommended one preselected), and download.
+/// The repository's card: facts, a summary from its README, the list of its
+/// versions (the best for this Mac already chosen), and download.
 struct ModelCard: View {
     @Environment(AppModel.self) private var app
     let model: HubModel
@@ -792,10 +792,6 @@ struct ModelCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spectral.Space.l) {
                 header
-                if !summary.isEmpty {
-                    Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if model.gated == true { GatedAccessRow(model: model) }
                 let isAudio = ["text-to-speech", "automatic-speech-recognition"].contains(model.pipelineTag ?? "")
                     || AudioKinds.isVoice(model.id) || AudioKinds.isSpeech(model.id)
@@ -832,8 +828,11 @@ struct ModelCard: View {
                 } else if choices.isEmpty {
                     cannotRun   // says why, and lists versions that do work
                 } else {
-                    picker
-                    allChoices
+                    versions
+                }
+                if !summary.isEmpty {
+                    Text(summary).font(.callout).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(20)
@@ -972,24 +971,22 @@ struct ModelCard: View {
         }
     }
 
-    private var picker: some View {
+    /// Every version, the best for this Mac first and already chosen, then what the chosen one needs and its download.
+    private var versions: some View {
         let ch = choices[min(index, choices.count - 1)]
         return VStack(alignment: .leading, spacing: Spectral.Space.m) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Quality").font(.headline).help("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(choices.count == 1 ? "Version" : "Choose a version").font(.headline)
+                    .help("Downloads go to ~/.ghoststate/models, resume if interrupted, and are checked against Hugging Face's checksums.")
+                if choices.count > 1 { Text("\(choices.count)").font(.callout).foregroundStyle(Spectral.inkTertiary) }
                 TermHelp(.quantization, .gguf, .mlx)
-                let tier = QuantTier.label(ch.variant.label)
-                if !tier.isEmpty { Text(tier).font(.headline).foregroundStyle(Spectral.cobalt).lineLimit(1).fixedSize() }
-                Text(ch.variant.label).font(tier.isEmpty ? .headline : .callout)
-                    .foregroundStyle(tier.isEmpty ? Spectral.cobalt : Spectral.inkSecondary)
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer()
-                Text(Fmt.disk(ch.variant.totalBytes)).font(Spectral.number(17)).lineLimit(1).fixedSize()
             }
-            if index == recommended { Tag(text: "Recommended for this Mac", color: Spectral.mint) }
-            QualitySlider(stops: choices.map(\.variant.label),
-                          selection: Binding { index } set: { index = $0; picked = true }, recommended: recommended,
-                          tint: { i in choices[i].unsupported != nil ? Spectral.danger : color(choices[i].fit.verdict) })
+            VersionList(choices: choices, repo: model.id, recommended: recommended,
+                        engines: { c in engineNames(c).joined(separator: ", ") },
+                        selection: Binding { index } set: { index = $0; picked = true })
+            // Right under the list, so it is in view without scrolling; the details follow.
+            action(for: ch)
+            if !ch.downloaded, ch.unsupported == nil { startToggle }
             if verifying {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -1021,6 +1018,7 @@ struct ModelCard: View {
                 Label(why, systemImage: "xmark.octagon.fill")
                     .font(.callout).foregroundStyle(Spectral.danger).fixedSize(horizontal: false, vertical: true)
             } else {
+                if let line = runsOn(ch) { Label(line, systemImage: "gearshape.2").font(.caption).foregroundStyle(Spectral.inkSecondary) }
                 FitLine(fit: ch.fit)
             }
             if !ch.downloaded, let drive = app.downloadDrive {
@@ -1028,13 +1026,25 @@ struct ModelCard: View {
                     .padding(12)
                     .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
             }
-            HStack {
-                Toggle("Start when done", isOn: $startWhenDone).toggleStyle(.checkbox)
-                Spacer()
-                action(for: ch)
-            }
         }
-        .spectralCard(padding: 18)
+        .spectralCard(padding: 14)
+    }
+
+    private var startToggle: some View { Toggle("Start when done", isOn: $startWhenDone).toggleStyle(.checkbox).fixedSize() }
+
+    /// The engines that run one version: the only one that reads its format, or those that run ordinary files.
+    private func engineNames(_ c: HubChoice) -> [String] {
+        if let only = c.onlyEngine { return [app.engineName(only)] }
+        if c.unsupported != nil { return [] }
+        let special = Set(choices.compactMap(\.onlyEngine))
+        let all = app.adapters.filter { !special.contains($0.id) && app.runs($0, model) }
+        let here = all.filter { a in app.engines.first { $0.id == a.id }?.installed == true }
+        return (here.isEmpty ? all : here).map(\.displayName)
+    }
+    private func runsOn(_ c: HubChoice) -> String? {
+        let names = engineNames(c)
+        guard !names.isEmpty, c.needsEngine == nil else { return nil }
+        return "Runs on " + names.formatted(.list(type: .or))
     }
 
     @ViewBuilder private func action(for ch: HubChoice) -> some View {
@@ -1055,9 +1065,10 @@ struct ModelCard: View {
                 Button {
                     app.download(repo: model.id, variant: ch.variant.name, startWhenDone: startWhenDone)
                 } label: {
-                    Text(failed != nil ? "Try Again" : ch.fit.verdict == .tooBig ? "Download Anyway" : "Download").frame(minWidth: 90)
+                    Text(failed != nil ? "Try Again" : (ch.fit.verdict == .tooBig ? "Download Anyway" : "Download \(ch.variant.shortLabel(repo: model.id))") + " · " + Fmt.disk(ch.variant.totalBytes))
+                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.borderedProminent).controlSize(.large)
                 .tint(ch.fit.verdict == .tooBig ? Spectral.danger : Spectral.cobalt)
                 .help(failed != nil ? "Downloads again from where it stopped: what has arrived is kept." : "")
                 if let failed {
@@ -1068,45 +1079,6 @@ struct ModelCard: View {
                 }
             }
         }
-    }
-
-    /// Every size, listed under the slider that picks one.
-    private var allChoices: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("All sizes (\(choices.count))").font(.headline)
-            choiceRows
-        }
-    }
-
-    private var choiceRows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(choices.enumerated()), id: \.element.variant.name) { i, ch in
-                Button { withAnimation(Spectral.quick) { index = i; picked = true } } label: {
-                    HStack(spacing: 10) {
-                        Circle().fill(ch.unsupported != nil ? Spectral.danger : color(ch.fit.verdict)).frame(width: 7, height: 7)
-                        Text(ch.variant.label).lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(ch.unsupported != nil ? Color.secondary : Color.primary)
-                            .help(ch.variant.name)
-                        let tier = QuantTier.label(ch.variant.label)
-                        if !tier.isEmpty { Text(tier).font(.caption).foregroundStyle(Spectral.inkTertiary) }
-                        if ch.unsupported != nil { Text("Won't run").font(.caption).foregroundStyle(Spectral.danger) }
-                        if i == recommended { Text("Recommended").font(.caption).foregroundStyle(Spectral.mint) }
-                        Spacer()
-                        if ch.downloaded { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.ok) }
-                        Text(Fmt.disk(ch.variant.totalBytes) + (ch.variant.files.count > 1 ? " · \(ch.variant.files.count) files" : ""))
-                            .foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    .padding(.vertical, 7).padding(.horizontal, 10)
-                    .background(i == index ? Spectral.inset : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func color(_ v: FitEstimate.Verdict) -> Color {
-        switch v { case .fits: Spectral.ok; case .tight: Spectral.amber; case .tooBig: Spectral.danger }
     }
 }
 

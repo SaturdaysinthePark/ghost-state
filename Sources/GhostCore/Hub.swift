@@ -249,6 +249,13 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
         guard let top = folder?.split(separator: "/").first else { return base }
         return base + " · " + top
     }
+    /// `label` without the model's own name in front, for a list under that name: "TQ1_G", not "Loyal-Puli-1.5-30B-TQ1_G".
+    public func shortLabel(repo: String) -> String {
+        var base = (repo as NSString).lastPathComponent
+        for end in ["-GGUF", "-gguf"] where base.hasSuffix(end) { base = String(base.dropLast(end.count)) }
+        guard label.lowercased().hasPrefix(base.lowercased() + "-"), label.count > base.count + 1 else { return label }
+        return String(label.dropFirst(base.count + 1))
+    }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
     /// Where this choice's files go: the model's folder, or the copy's own folder inside it.
     public func directory(in modelFolder: String) -> String {

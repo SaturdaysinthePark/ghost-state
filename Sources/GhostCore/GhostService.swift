@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-public let ghostStateVersion = "0.3.0-beta.1"
+public let ghostStateVersion = "0.3.5-beta.1"
 
 /// User settings, stored as config.json in the state directory.
 public struct GhostConfig: Codable, Sendable, Hashable {
@@ -269,10 +269,14 @@ public actor GhostService {
     private let token: String
     private var port: Int
 
+    /// The Mac's memory when deciding what can stay loaded; checks give a fixed amount.
+    private let memoryNow: @Sendable () -> MemoryInfo
+
     public init(stateDirectory: URL, adapters: [any EngineAdapter] = EngineManager.standardAdapters(),
                 roots: ScanRoots? = nil, healthInterval: Double = 0.5,
                 trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
-                hubBase: URL = Hub.defaultBase) throws {
+                hubBase: URL = Hub.defaultBase, memory: @escaping @Sendable () -> MemoryInfo = { SystemStats.memory() }) throws {
+        memoryNow = memory
         self.hubBase = hubBase
         self.likes = HubLikesReader(base: hubBase)
         sizes = HubSizesReader(base: hubBase)
@@ -1304,7 +1308,7 @@ public actor GhostService {
         if engine.runsAlongside {
             return states.compactMap { e in e.id == engineID ? e.run.map { RunPlan.Running(id: e.id, modelID: $0.modelID, modelName: $0.modelName, bytes: 0, lastUsed: Date()) } : nil }
         }
-        let memory = SystemStats.memory()
+        let memory = memoryNow()
         let need = FitEstimate.estimate(model: model, contextTokens: options.contextTokens ?? LaunchDefaults.choose(for: model, config: config, benchmarks: []).contextTokens,
                                         options: options, memory: memory, freedByStopping: 0, measured: measurements, engineID: engineID, streamsWeights: engineID == "splash")
         let running = RunPlan.running(states, tuning: config.modelTuning, alongside: alongside)

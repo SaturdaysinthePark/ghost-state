@@ -2,13 +2,18 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased (0.3)
+## Unreleased (0.3.5)
 
+- **Discover**: a model opens on one list of its versions, the best for this Mac first and already chosen, each with its
+  quality, download and whether it fits in memory. The download button says which version it gets.
 - **Loyal 6GB** runs, on a build of llama.cpp with Loyal AI's change (`scripts/build-loyal-llamacpp.sh`),
   and Loyal's small Puli files on a second one (`scripts/build-loyal-llamacpp.sh puli`).
 - **Discover** shows real download sizes, read from Hugging Face, lists only engines that can load the model,
   and says why a small version won't run when the bigger ones do.
 - **New app icon**: a ghost with a solid head that breaks into dots at the hem, in violet and dark.
+
+## 0.3.0-beta.1 (sent to testers)
+
 - **Transcribe** no longer pushes the window's contents, the sidebar included, out of place before a speech model is downloaded.
 - **Updates**: a later beta counts as newer than an earlier one.
 - **Overview**: memory over time replaces the flow chart. It moves as your Mac's memory does, marks where models
