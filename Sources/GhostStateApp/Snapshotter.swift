@@ -67,7 +67,7 @@ final class UnseenWindow: NSWindow {
                 let wh = a[4].split(separator: "x").compactMap { Double($0) }
                 if let m = app.textModels.filter({ $0.engines.contains(a[0]) && $0.engines.contains(a[1]) }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
                     let view = CompareView(auto: (CompareSide(model: m.name, engine: a[0]), CompareSide(model: m.name, engine: a[1]), Int(a[2]) ?? 1))
-                    await render(view.environment(app).background(Spectral.canvas), size: NSSize(width: wh[0], height: wh[1]), to: "\(dir)/compare.png", light: true, settle: Double(a[3]) ?? 5)
+                    await render(view.environment(app).background(Spectral.canvas), size: NSSize(width: wh[0], height: wh[1]), to: "\(dir)/compare.png", light: ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_DARK"] == nil, settle: Double(a[3]) ?? 5)
                 } else { print("no model runs on both") }
                 NSApp.terminate(nil)
             }

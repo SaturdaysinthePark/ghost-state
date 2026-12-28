@@ -238,6 +238,40 @@ func makeRouterChecks() -> [Check] { [
         let s2 = await stopped.value
         expectEqual([s2.finished, s2.failed], [0, 0])
     }),
+    ("compare: the verdict says who won, by how much, and what the other does better", {
+        func side(_ name: String, _ speed: Double? = nil, gb: Double = 4, levels: [(Int, Double)] = []) -> CompareFigures {
+            var f = CompareFigures(name: name); f.tokensPerSecond = speed; f.memoryBytes = UInt64(gb * 1_073_741_824)
+            f.levels = levels.map { n, t in var l = LoadLevel(requests: n); l.finished = n; l.tokensPerSecond = t; l.together = n; return l }
+            return f
+        }
+        // One request.
+        var v = CompareVerdict.of(side("A", 100), side("B", 130, gb: 6))
+        expectEqual(v?.winner, 1); expectEqual(v?.sentence, "B answered 1.3× as fast"); expectEqual(v?.note, "A uses 2.0 GB less memory."); expectEqual(v?.short, "B 1.3×")
+        v = CompareVerdict.of(side("A", 100), side("B", 103))
+        expectEqual(v?.winner, nil); expectEqual(v?.sentence, "A and B are about equally fast"); expectEqual(v?.note, "")
+        var cut = side("A", 200); cut.cutOff = true
+        expectEqual(CompareVerdict.of(cut, side("B", 100))?.note, "A’s answer was cut off at its length limit.")
+        expect(CompareVerdict.of(side("A", 100), side("B")) == nil, "one side hasn't answered")
+        // Several: the owner's own run of llama.blood against llama.cpp.
+        let blood = side("llama.blood", gb: 7.8, levels: [(1, 220), (2, 358), (4, 712), (8, 1408), (12, 1772)])
+        let cpp = side("llama.cpp", gb: 4.3, levels: [(1, 277), (2, 472), (4, 712), (8, 984), (12, 1065)])
+        v = CompareVerdict.of(blood, cpp)
+        expectEqual(v?.sentence, "llama.blood got 1.7× as much done with 12 requests at once")
+        expectEqual(v?.note, "llama.cpp is faster with 1 or 2, and uses 3.5 GB less memory.")
+        // It queued: that comes first.
+        var slow = side("Q", levels: [(12, 239)]); slow.levels[0].together = 1
+        expectEqual(CompareVerdict.of(slow, side("B", levels: [(12, 943)]))?.note, "Q answered 1 at a time, so the others waited their turn.")
+        // One stopped early, and one that never ran.
+        var short = cpp; short.levels = Array(cpp.levels.prefix(2))
+        expectEqual(CompareVerdict.of(blood, short)?.sentence, "Only llama.blood answered all 12 requests at once")
+        expect(CompareVerdict.of(blood, side("B")) == nil, "nothing to compare with")
+        // Coding tests.
+        func tests(_ n: String, _ p: Int, _ s: Double) -> CompareFigures { var f = side(n); f.passed = p; f.testSeconds = s; return f }
+        v = CompareVerdict.of(tests("A", 6, 10), tests("B", 8, 30), tests: 8)
+        expectEqual(v?.sentence, "B passed 8 of 8 coding tests; A passed 6"); expectEqual(v?.note, "A finished sooner."); expectEqual(v?.short, "B 8 to 6")
+        v = CompareVerdict.of(tests("A", 8, 10), tests("B", 8, 30), tests: 8)
+        expectEqual(v?.sentence, "Both passed 8 of 8 coding tests"); expectEqual(v?.note, "A finished them 3.0× as fast.")
+    }),
     ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
         for tool in ConnectGuide.Tool.allCases {
             let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)
