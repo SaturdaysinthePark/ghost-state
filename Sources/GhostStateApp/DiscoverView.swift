@@ -132,47 +132,75 @@ struct DiscoverView: View {
         return top
     }
 
+    // In pieces: the Xcode on GitHub gives up on one long expression.
+
+    /// What matches, then the rest, each once.
+    private var rows: [HubModel] {
+        let matching = shown, seen = Set(matching.map(\.id))
+        let rest: [HubModel] = others.filter { !seen.contains($0.id) }
+        return matching + rest
+    }
+
+    private func model(_ repo: String) -> HubModel? {
+        let lists: [[HubModel]] = [likedOn ? app.liked.models : [], results, others, trending, audio, appModels]
+        for list in lists { if let m = list.first(where: { $0.id == repo }) { return m } }
+        return nil
+    }
+
+    private var backTitle: String {
+        let name = selected?.split(separator: "/").last.map { String($0) }
+        return "Back to " + (name ?? "Liked")
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            searchBar
+            filters
+            Divider().opacity(0.5)
+            // One view of the results: the table (it sorts by any column). What Ghost State can't run is
+            // listed too, dimmed ("Nothing here runs it").
+            if likedOn, app.liked.user == nil {
+                LikedWho { loadLiked() }
+            } else if likedOn {
+                DiscoverTable(models: shown, selection: $selected, memoryBytes: memoryBytes, sort: $likedSort, showsLikes: true).id("liked")
+                    .overlay { if shown.isEmpty { likedEmpty } }
+                likedBar
+            } else {
+                DiscoverTable(models: rows, selection: $selected, memoryBytes: memoryBytes,
+                              sort: Binding(get: { sort }, set: { if let s = $0 { sort = s } }))
+                    .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
+                countBar
+            }
+            DownloadQueue()
+        }
+        .frame(minWidth: 400, idealWidth: 760, maxWidth: .infinity)
+    }
+
+    private var panel: some View {
+        Group {
+            if likedOn, let opened {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { self.opened = nil } label: { Label(backTitle, systemImage: "chevron.left").lineLimit(1) }
+                        .buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt).padding(.horizontal, 20).padding(.top, 14)
+                    ModelCard(model: opened).id(opened.id)
+                }
+            } else if let repo = selected, let model = model(repo) {
+                ModelCard(model: model, onOpen: { m in
+                    if likedOn { opened = m } else { query = m.id; Task { await search() } }
+                }, onShowAll: { name in app.liked.on = false; query = name }).id(repo)
+            } else {
+                EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
+                           message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
+            }
+        }
+        .frame(minWidth: 320, idealWidth: 360, maxWidth: 380, maxHeight: .infinity)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                searchBar
-                filters
-                Divider().opacity(0.5)
-                // One view of the results: the table (it sorts by any column). What Ghost State can't run is
-                // listed too, dimmed ("Nothing here runs it").
-                if likedOn, app.liked.user == nil {
-                    LikedWho { loadLiked() }
-                } else if likedOn {
-                    DiscoverTable(models: shown, selection: $selected, memoryBytes: memoryBytes, sort: $likedSort, showsLikes: true).id("liked")
-                        .overlay { if shown.isEmpty { likedEmpty } }
-                    likedBar
-                } else {
-                    DiscoverTable(models: shown + others.filter { o in !shown.contains { $0.id == o.id } }, selection: $selected, memoryBytes: memoryBytes,
-                                  sort: Binding(get: { sort }, set: { if let s = $0 { sort = s } }))
-                        .overlay { if shown.isEmpty && others.isEmpty && !searching { Text("No results match these filters").foregroundStyle(.secondary) } }
-                    countBar
-                }
-                DownloadQueue()
-            }
-            .frame(minWidth: 400, idealWidth: 760, maxWidth: .infinity)
+            list
             Divider()
-            Group {
-                if likedOn, let opened {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Button { self.opened = nil } label: { Label("Back to " + (selected?.split(separator: "/").last.map(String.init) ?? "Liked"), systemImage: "chevron.left").lineLimit(1) }
-                            .buttonStyle(.plain).font(.callout).foregroundStyle(Spectral.cobalt).padding(.horizontal, 20).padding(.top, 14)
-                        ModelCard(model: opened).id(opened.id)
-                    }
-                } else if let repo = selected, let model = ((likedOn ? app.liked.models : []) + results + others + trending + audio + appModels).first(where: { $0.id == repo }) {
-                    ModelCard(model: model, onOpen: { m in
-                        if likedOn { opened = m } else { query = m.id; Task { await search() } }
-                    }, onShowAll: { name in app.liked.on = false; query = name }).id(repo)
-                } else {
-                    EmptyState(title: "Choose a model", systemImage: "square.and.arrow.down",
-                               message: "Pick one on the left to see its sizes, what fits this Mac, and what it is for.")
-                }
-            }
-            .frame(minWidth: 320, idealWidth: 360, maxWidth: 380, maxHeight: .infinity)
+            panel
         }
         .navigationTitle("Discover")
         .task { if trending.isEmpty { await loadTrending() } }
