@@ -26,6 +26,8 @@ public struct CompareVerdict: Sendable, Hashable {
     public var note = ""
     /// For a list: "llama.cpp 1.3×".
     public var short = ""
+    /// The figure alone, to stand beside the winner's name: "1.3×".
+    public var figure = ""
     /// How far apart they are: 1 is the same, 2 is twice.
     public var difference = 1.0
     public var sentence: String { lead + emphasis + tail }
@@ -49,7 +51,7 @@ public struct CompareVerdict: Sendable, Hashable {
             v.lead = "\(s[0].name) and \(s[1].name) are "; v.emphasis = "about equally fast"; v.short = "About the same"
         } else {
             v.winner = w
-            v.lead = "\(s[w].name) answered "; v.emphasis = "\(times(v.difference)) as fast"; v.short = "\(s[w].name) \(times(v.difference))"
+            v.lead = "\(s[w].name) answered "; v.emphasis = "\(times(v.difference)) as fast"; v.figure = times(v.difference); v.short = "\(s[w].name) \(v.figure)"
             if let mine = s[w].firstToken, let other = s[l].firstToken {
                 if other < mine * 0.8, mine - other >= 0.1 { good.append("starts answering sooner") }
                 if mine < other * 0.8, other - mine >= 0.1 { also.append("starts answering sooner") }
@@ -71,7 +73,7 @@ public struct CompareVerdict: Sendable, Hashable {
             let w = whole[0] ? 0 : 1
             guard !s[1 - w].levels.isEmpty else { return nil }   // still to run, or never started
             v.winner = w; v.lead = "Only \(s[w].name) "; v.emphasis = "answered all \(asked) requests"; v.tail = " at once"
-            v.short = "Only \(s[w].name)"; v.difference = Double(asked)
+            v.figure = "finished"; v.short = "Only \(s[w].name)"; v.difference = Double(asked)
             return v
         }
         guard let n = both.last, let x = total(s[0], n), let y = total(s[1], n), x > 0, y > 0 else { return nil }
@@ -83,7 +85,7 @@ public struct CompareVerdict: Sendable, Hashable {
             v.lead = "\(s[0].name) and \(s[1].name) got "; v.emphasis = "about the same done"; v.short = "About the same"
         } else {
             v.winner = w
-            v.lead = "\(s[w].name) got "; v.emphasis = "\(times(v.difference)) as much done"; v.short = "\(s[w].name) \(times(v.difference))"
+            v.lead = "\(s[w].name) got "; v.emphasis = "\(times(v.difference)) as much done"; v.figure = times(v.difference); v.short = "\(s[w].name) \(v.figure)"
             let better = both.filter { (total(s[1 - w], $0) ?? 0) > (total(s[w], $0) ?? 0) * same }
             if !better.isEmpty { good.append("is faster with " + list(better)) }
         }
@@ -105,7 +107,7 @@ public struct CompareVerdict: Sendable, Hashable {
         let w = x > y ? 0 : 1
         v.winner = w; v.difference = Double(max(x, y) + 1) / Double(min(x, y) + 1)
         v.lead = "\(s[w].name) passed "; v.emphasis = "\(max(x, y)) of \(tests)"; v.tail = " coding tests; \(s[1 - w].name) passed \(min(x, y))"
-        v.short = "\(s[w].name) \(max(x, y)) to \(min(x, y))"
+        v.figure = "\(max(x, y)) to \(min(x, y))"; v.short = "\(s[w].name) \(v.figure)"
         if faster == 1 - w { good.append("finished sooner") }
         v.note = note(s, winner: w, good: good, also: faster == w ? ["finished sooner"] : [], warnings: [])
         return v

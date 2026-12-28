@@ -279,7 +279,7 @@ func makeRouterChecks() -> [Check] { [
     }),
     ("compare: the list can be searched, filtered and sorted", {
         func e(_ name: String, _ kind: CompareKind, _ day: Double, _ by: Double?) -> CompareEntry {
-            CompareEntry(id: UUID(), kind: kind, date: Date(timeIntervalSince1970: day * 86400), names: ["llama.cpp", "oMLX"], subject: name, words: "llama.cpp oMLX " + name, difference: by)
+            CompareEntry(id: UUID(), kind: kind, date: Date(timeIntervalSince1970: day * 86400), names: ["llama.cpp", "oMLX"], subject: name, models: [name], engines: kind == .tests ? ["Splash"] : ["llama.cpp", "oMLX"], words: "llama.cpp oMLX " + name, difference: by)
         }
         let all = [e("Qwen3-4B", .one, 1, 1.2), e("Gemma", .several, 2, 3), e("Qwen3-0.6B", .several, 3, nil), e("Qwen3-4B", .tests, 4, 1.2)]
         func days(_ kind: CompareKind? = nil, _ search: String = "", _ sort: CompareEntry.Sort = .newest) -> [Int] {
@@ -287,6 +287,8 @@ func makeRouterChecks() -> [Check] { [
         }
         expectEqual(days(), [4, 3, 2, 1]); expectEqual(days(nil, "", .oldest), [1, 2, 3, 4])
         expectEqual(days(.several), [3, 2]); expectEqual(days(nil, "  QWEN3 omlx "), [4, 3, 1]); expectEqual(days(.several, "4b"), [])
+        func only(_ kind: CompareKind?, _ model: String?, _ engine: String?) -> Int { CompareEntry.shown(all, kind: kind, model: model, engine: engine, search: "", sort: .newest).count }
+        expectEqual([only(nil, "Qwen3-4B", nil), only(nil, nil, "oMLX"), only(nil, "Qwen3-4B", "oMLX"), only(.several, "Qwen3-4B", nil), only(nil, "Qwen3", nil)], [2, 3, 1, 0, 0])
         expectEqual(days(nil, "", .model), [2, 3, 4, 1])   // by name, newest first when it is the same
         expectEqual(days(nil, "", .difference), [2, 4, 1, 3])   // no result goes last
     }),

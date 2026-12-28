@@ -255,22 +255,22 @@ struct SavedRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 side(0)
-                Text("vs").foregroundStyle(Spectral.inkTertiary)
+                Text(verdict != nil && verdict?.winner == nil ? "≈" : "vs").foregroundStyle(Spectral.inkTertiary)
                 side(1)
             }
-            Text(verdict?.short ?? "No result").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(verdict?.winner.map { CompareColumn.colors[$0] } ?? Spectral.inkSecondary)
-            if !entry.subject.isEmpty { Text(entry.subject).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle) }
+            .font(.callout)
             HStack(spacing: 4) {
-                Text(type)
-                if comparison.queued { Label("queued", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(Spectral.amber) }
+                Text([entry.models.first == entry.models.last ? entry.models.first : nil, type, verdict == nil ? "no result" : nil].compactMap { $0 }.joined(separator: " · ")).truncationMode(.middle)
+                if comparison.queued {
+                    HStack(spacing: 2) { Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true); Text("queued") }.foregroundStyle(Spectral.amber).fixedSize()
+                }
                 Spacer(minLength: 2)
-                Text(when)
+                Text(when).fixedSize()
             }
             .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
         }
-        .padding(.vertical, 4)
-        .help(comparison.kind == .tests ? "" : comparison.prompt)
+        .padding(.vertical, 3)
+        .help([verdict?.sentence, entry.subject, comparison.kind == .tests ? nil : comparison.prompt].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
     }
 
@@ -290,7 +290,10 @@ struct SavedRow: View {
     @ViewBuilder private func side(_ i: Int) -> some View {
         if entry.names.indices.contains(i) {
             Circle().fill(CompareColumn.colors[i]).frame(width: 7, height: 7).accessibilityHidden(true)
-            Text(entry.names[i]).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+            let won = verdict?.winner == i
+            Text(entry.names[i]).fontWeight(won ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(won ? CompareColumn.colors[i] : Spectral.ink)
+            if won, let f = verdict?.figure { Text(f).fontWeight(.semibold).foregroundStyle(CompareColumn.colors[i]).fixedSize() }
         }
     }
 }

@@ -116,7 +116,7 @@ extension AppModel {
     func compareEntry(_ c: SavedComparison) -> CompareEntry {
         let measures = c.measures ?? [:], names = compareNames(c.columns, measures), subject = compareSubject(c.columns, measures)
         let engines = c.columns.map { s in compareEngine(measures[s.key]?.engine ?? s.engine, measures[s.key]) }
-        return CompareEntry(id: c.id, kind: c.kind, date: c.updated, names: names, subject: subject,
+        return CompareEntry(id: c.id, kind: c.kind, date: c.updated, names: names, subject: subject, models: c.columns.map { ModelNames.title(name: $0.model) }, engines: engines.filter { !$0.isEmpty },
                             words: (names + [subject, c.prompt] + engines + c.models).joined(separator: " "), difference: compareVerdict(c)?.difference)
     }
 

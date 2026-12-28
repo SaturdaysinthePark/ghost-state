@@ -10,20 +10,24 @@ public struct CompareEntry: Identifiable, Sendable, Hashable {
     public var date: Date
     public var names: [String]
     public var subject: String
+    /// What ran, by name, for the filters.
+    public var models: [String]
+    public var engines: [String]
     /// Everything a search looks through.
     public var words: String
     /// How far apart the sides were; nil when there was no result.
     public var difference: Double?
-    public init(id: UUID, kind: CompareKind, date: Date, names: [String], subject: String, words: String, difference: Double?) {
-        self.id = id; self.kind = kind; self.date = date; self.names = names; self.subject = subject; self.words = words; self.difference = difference
+    public init(id: UUID, kind: CompareKind, date: Date, names: [String], subject: String, models: [String] = [], engines: [String] = [], words: String, difference: Double?) {
+        self.id = id; self.kind = kind; self.date = date; self.names = names; self.subject = subject; self.models = models; self.engines = engines; self.words = words; self.difference = difference
     }
 
     public enum Sort: String, CaseIterable, Sendable { case newest, oldest, model, difference }
 
     /// Those that match every word of the search and the type, in the order asked for.
-    public static func shown(_ all: [CompareEntry], kind: CompareKind?, search: String, sort: Sort) -> [CompareEntry] {
+    public static func shown(_ all: [CompareEntry], kind: CompareKind?, model: String? = nil, engine: String? = nil, search: String, sort: Sort) -> [CompareEntry] {
         let wanted = search.split(whereSeparator: \.isWhitespace)
-        let found = all.filter { e in (kind == nil || e.kind == kind) && wanted.allSatisfy { e.words.localizedCaseInsensitiveContains($0) } }
+        let found = all.filter { e in 
+            (kind == nil || e.kind == kind) && (model.map(e.models.contains) ?? true) && (engine.map(e.engines.contains) ?? true) && wanted.allSatisfy { e.words.localizedCaseInsensitiveContains($0) } }
         // Ties always go newest first.
         return found.sorted { a, b in
             switch sort {

@@ -47,6 +47,9 @@ struct CompareView: View {
     @State private var search = ""
     /// nil shows every type.
     @State private var only: CompareKind?
+    /// "" shows every one.
+    @State private var onlyModel = ""
+    @State private var onlyEngine = ""
     @AppStorage("compareSort") private var sort = CompareEntry.Sort.newest
 
     private var leftSide: CompareSide { CompareSide(model: left, engine: leftEngine, context: leftContext == 0 ? nil : leftContext) }
@@ -68,7 +71,7 @@ struct CompareView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            savedList.frame(width: tight ? 210 : 250)
+            savedList.frame(width: tight ? 236 : 276)
             Divider()
             comparison
                 // Never taller or wider than the window: the answers scroll inside their columns.
@@ -146,21 +149,27 @@ struct CompareView: View {
                 Label("New Comparison", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
             }
             .padding([.horizontal, .top], 12)
-            let entries = saved.map(app.compareEntry), shown = CompareEntry.shown(entries, kind: only, search: search, sort: sort)
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Model or engine", text: $search).textFieldStyle(.roundedBorder)
-                FlowRow(spacing: 5) {
-                    typeChip(nil, "All", entries.count)
-                    typeChip(.one, "One request", entries.filter { $0.kind == .one }.count)
-                    typeChip(.several, "Several at once", entries.filter { $0.kind == .several }.count)
-                    typeChip(.tests, "Coding tests", entries.filter { $0.kind == .tests }.count)
-                }
+            let entries = saved.map(app.compareEntry)
+            let models = Self.choices(entries.map(\.models)), engines = Self.choices(entries.map(\.engines))
+            // One whose last comparison was deleted no longer filters.
+            let model = models.contains { $0.0 == onlyModel } ? onlyModel : "", engine = engines.contains { $0.0 == onlyEngine } ? onlyEngine : ""
+            let shown = CompareEntry.shown(entries, kind: only, model: model.isEmpty ? nil : model, engine: engine.isEmpty ? nil : engine, search: search, sort: sort)
+            VStack(spacing: 6) {
+                TextField("Search", text: $search).textFieldStyle(.roundedBorder)
                 HStack(spacing: 6) {
-                    Text("Sort").font(.callout).foregroundStyle(Spectral.inkSecondary)
-                    Dropdown([(CompareEntry.Sort.newest, "Newest first"), (.oldest, "Oldest first"), (.model, "Model name"), (.difference, "Biggest difference")], selection: $sort)
+                    Dropdown([(nil, "All types")] + [(CompareKind.one, "One request"), (.several, "Several at once"), (.tests, "Coding tests")].map { k, title in
+                        (CompareKind?.some(k), "\(title) (\(entries.filter { $0.kind == k }.count))")
+                    }, selection: $only)
+                        .accessibilityLabel("Type")
+                    Dropdown([(CompareEntry.Sort.newest, "Newest"), (.oldest, "Oldest"), (.model, "By model"), (.difference, "Biggest gap")], selection: $sort)
                         .accessibilityLabel("Sort by")
                 }
+                HStack(spacing: 6) {
+                    Dropdown([("", "All models")] + models, selection: Binding { model } set: { onlyModel = $0 }).accessibilityLabel("Model")
+                    Dropdown([("", "All engines")] + engines, selection: Binding { engine } set: { onlyEngine = $0 }).accessibilityLabel("Engine")
+                }
             }
+            .font(.callout)
             .padding(12)
             List(selection: $selection) {
                 ForEach(shown) { e in
@@ -182,20 +191,11 @@ struct CompareView: View {
         }
     }
 
-    private func typeChip(_ k: CompareKind?, _ title: String, _ count: Int) -> some View {
-        Button { only = k } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                Text("\(count)").foregroundStyle(only == k ? Color.white.opacity(0.8) : Spectral.inkTertiary)
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(only == k ? Color.white : Spectral.ink)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(only == k ? CompareColumn.chosen : Spectral.inset, in: Capsule())
-            .overlay(Capsule().strokeBorder(Spectral.hairline))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(only == k ? .isSelected : [])
+    /// Each name once, with how many comparisons it is in.
+    private static func choices(_ lists: [[String]]) -> [(String, String)] {
+        var count: [String: Int] = [:]
+        for l in lists { for n in Set(l) { count[n, default: 0] += 1 } }
+        return count.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { ($0, "\($0) (\(count[$0] ?? 0))") }
     }
 
     private func open(_ c: SavedComparison) {
