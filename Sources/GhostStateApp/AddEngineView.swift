@@ -41,6 +41,8 @@ struct AddEngineView: View {
         }
         .solidHeader()
         .onAppear { kinds = draft.kinds.joined(separator: ", ") }
+        // Ticked for a program in Downloads, which people clear out.
+        .onChange(of: draft.program) { if !EngineFolder().keeps(draft) { draft.copied = EngineFolder.isPassing(draft.program) ? true : nil } }
         .onChange(of: kinds) {
             draft.kinds = kinds.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map { $0.lowercased() }
         }
@@ -55,7 +57,14 @@ struct AddEngineView: View {
                     TextField("Program", text: $draft.program, prompt: Text("/path/to/my-engine")).font(.callout.monospaced())
                     Button("Choose…") { choose() }
                 }
-                Text(programNote).font(.caption).foregroundStyle(Spectral.inkTertiary)
+                Text(programNote).font(.caption).foregroundStyle(programWrong ? Spectral.amber : Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                if EngineFolder().keeps(draft) {
+                    Label("Ghost State's own copy, in its engines folder", systemImage: "checkmark.circle").font(.caption).foregroundStyle(Spectral.inkSecondary)
+                } else {
+                    Toggle("Copy it to Ghost State's engines folder", isOn: Binding(get: { draft.copied == true }, set: { draft.copied = $0 ? true : nil }))
+                        .toggleStyle(.checkbox)
+                        .help("Ghost State runs its own copy, so you can delete the download. Leave this off for a program that needs the files beside it, or one that updates itself, such as from Homebrew.")
+                }
             }
             Divider()
             row("Name") { TextField("Name", text: $draft.name, prompt: Text("My engine")) }
@@ -108,12 +117,15 @@ struct AddEngineView: View {
         })).toggleStyle(.checkbox)
     }
 
+    private var programWrong: Bool { !draft.program.isEmpty && draft.programProblem != nil }
+
     private var programNote: String {
         guard !draft.program.isEmpty else { return "The engine's server program, not a Terminal-only one." }
-        if let size = try? FileManager.default.attributesOfItem(atPath: (draft.program as NSString).resolvingSymlinksInPath)[.size] as? Int64, draft.problem?.contains("folder") != true {
+        if let why = draft.programProblem { return why }
+        if let size = try? FileManager.default.attributesOfItem(atPath: (draft.program as NSString).resolvingSymlinksInPath)[.size] as? Int64 {
             return "\((draft.program as NSString).lastPathComponent) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
         }
-        return draft.problem ?? ""
+        return ""
     }
 
     /// The command as it will run, with what Ghost State fills in coloured.
@@ -140,7 +152,7 @@ struct AddEngineView: View {
 
     /// The last try, when it was of what the form says now.
     private var result: EngineTest? {
-        guard let t = app.engineTest, t.engine.program == draft.program, t.engine.arguments == draft.arguments.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        guard let t = app.engineTest, t.engine.program == draft.program, t.engine.copied == draft.copied, t.engine.arguments == draft.arguments.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         return t
     }
 

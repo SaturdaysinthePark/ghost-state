@@ -15,10 +15,12 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     /// The only kinds of model it reads, as model files name them ("qwen3"); empty for any.
     public var kinds: [String]
     public var port: Int
+    /// Run a copy kept in Ghost State's engines folder, not the file that was chosen.
+    public var copied: Bool?
 
-    public init(id: String = "", name: String = "", program: String = "", arguments: String = "", formats: [String] = ["gguf"], kinds: [String] = [], port: Int = 0) {
+    public init(id: String = "", name: String = "", program: String = "", arguments: String = "", formats: [String] = ["gguf"], kinds: [String] = [], port: Int = 0, copied: Bool? = nil) {
         self.id = id; self.name = name; self.program = program; self.arguments = arguments
-        self.formats = formats; self.kinds = kinds; self.port = port
+        self.formats = formats; self.kinds = kinds; self.port = port; self.copied = copied
     }
 
     public static let prefix = "my-"
@@ -69,11 +71,21 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
         return nil
     }
 
-    var programProblem: String? {
+    /// What is wrong with the program itself.
+    public var programProblem: String? {
         guard program.hasPrefix("/") else { return "Give the program's full path." }
         var folder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: program, isDirectory: &folder) else { return "There is no program at \(program)." }
-        return folder.boolValue ? "That is a folder or an app. Choose the engine's program inside it." : nil
+        if folder.boolValue { return "That is a folder or an app. Choose the engine's program inside it." }
+        return Self.isProgram(program) ? nil : "\((program as NSString).lastPathComponent) isn't a program this Mac can run. If it's source code, look for a Mac download on the project's releases page."
+    }
+
+    /// A Mac program, or a script that names what runs it. One that can't be read is left for macOS to judge.
+    static func isProgram(_ path: String) -> Bool {
+        guard let file = FileHandle(forReadingAtPath: path) else { return true }
+        defer { try? file.close() }
+        let b = [UInt8]((try? file.read(upToCount: 4)) ?? Data())
+        return b.starts(with: [0x23, 0x21]) || b == [0xCF, 0xFA, 0xED, 0xFE] || b == [0xCA, 0xFE, 0xBA, 0xBE] || b == [0xCA, 0xFE, 0xBA, 0xBF]
     }
 
     /// As it is saved: tidied, with an id and a port no other engine has.

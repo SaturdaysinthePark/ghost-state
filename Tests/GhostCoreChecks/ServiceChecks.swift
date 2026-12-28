@@ -27,7 +27,8 @@ struct ServiceHarness {
                                        healthInterval: 0.1,
                                        trash: trash,
                                        // Room for several whatever else this Mac is running.
-                                       memory: { several ? MemoryInfo(totalBytes: 64 << 30, availableBytes: 40 << 30) : SystemStats.memory() })
+                                       memory: { several ? MemoryInfo(totalBytes: 64 << 30, availableBytes: 40 << 30) : SystemStats.memory() },
+                                       engineFolder: EngineFolder(root: dir.path + "/engines"))
         let server = HTTPServer(port: 0) { await service.handle($0) }
         let port = Int(try server.start())
         let token = await service.authToken()

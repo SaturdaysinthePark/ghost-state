@@ -74,6 +74,56 @@ func makeCustomEngineChecks() -> [Check] { [
         let r = await t.finish()
         expect(r?.passed == true && r?.steps.first?.detail.contains("marked") == true, "\(marks(r))")
     }),
+    ("own engine: source code and other files are not taken for a program", {
+        let dir = tempDir()
+        func problem(_ name: String, _ bytes: Data) -> String? {
+            FileManager.default.createFile(atPath: dir + "/" + name, contents: bytes)
+            return mine("", program: dir + "/" + name).programProblem
+        }
+        expect(problem("main.blood", Data("fn main() {}".utf8))?.contains("source code") == true, "source")
+        expect(problem("linux", Data([0x7F, 0x45, 0x4C, 0x46]))?.contains("isn't a program") == true, "for Linux")
+        expectEqual(problem("run.sh", Data("#!/bin/sh".utf8)), nil)
+    }),
+    ("own engine: a program can be copied to the engines folder, and the copy goes to the Trash when it is removed", {
+        let bin = tempDir(), h = try await ServiceHarness.make(adapters: [], trash: { url in
+            let to = URL(fileURLWithPath: bin + "/" + UUID().uuidString)
+            try FileManager.default.moveItem(at: url, to: to)
+            return to
+        })
+        defer { h.server.stop() }
+        let download = tempDir() + "/my-server", root = h.stateDir.path + "/engines", fm = FileManager.default
+        try fm.copyItem(atPath: FakeAdapter.binary, toPath: download)
+        chmod(download, 0o644)
+        var e = mine("--lists local", program: download)
+        e.copied = true
+        guard let tiny = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        var t = try await h.client.testEngine(e, modelID: tiny.id)
+        for _ in 0..<200 where !t.finished { try await Task.sleep(nanoseconds: 50_000_000); t = try await h.client.engineTest() }
+        expect(t.passed, "\(marks(t))")
+        expect(t.engine.program == download && t.output.contains(root + "/.new/my-server"), "the copy is what was tried")
+        e = try await h.client.saveEngine(e)
+        expectEqual(e.program, root + "/my-mine/my-server")
+        expect(access(e.program, X_OK) == 0 && access(download, X_OK) != 0, "only the copy was given permission")
+        expect(!fm.fileExists(atPath: root + "/.new"), "nothing left waiting")
+        try fm.removeItem(atPath: download)
+        var job = try await h.client.start(engineID: e.id, modelID: tiny.id)
+        job = try await h.client.job(job.id, wait: true)
+        expect(job.status == .done, job.error ?? "")
+        job = try await h.client.stop(engineID: e.id)
+        _ = try await h.client.job(job.id, wait: true)
+        // A change that keeps the program keeps the copy; removing the engine puts it in the Trash.
+        e.arguments += " --tokens 5"
+        e = try await h.client.saveEngine(e)
+        expect(fm.fileExists(atPath: e.program), "still there")
+        try await h.client.removeEngine(e.id)
+        expect(!fm.fileExists(atPath: root + "/my-mine"), "gone")
+        expectEqual(try fm.contentsOfDirectory(atPath: bin).count, 1)
+        // One used where it is, is left alone.
+        let plain = try await h.client.saveEngine(mine("", name: "Plain"))
+        expectEqual(plain.program, FakeAdapter.binary)
+        try await h.client.removeEngine(plain.id)
+        expect(fm.fileExists(atPath: FakeAdapter.binary), "the original stays")
+    }),
     ("own engine: added, it runs like the others, and is there after a restart; removed, it is gone", {
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
         defer { h.server.stop() }

@@ -268,7 +268,7 @@ struct EngineDetail: View {
         .alert("Remove \(engine.name)?", isPresented: $removing) {
             Button("Remove", role: .destructive) { app.removeEngine(engine.id) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Ghost State forgets it. The program stays where it is, and your models are not touched.") }
+        } message: { Text("Ghost State forgets it. " + (engine.custom.map { EngineFolder().keeps($0) } == true ? "Its copy of the program goes to the Trash" : "The program stays where it is") + ", and your models are not touched.") }
     }
 
     /// What the engine is doing and where it lives.

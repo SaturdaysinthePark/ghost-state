@@ -65,9 +65,9 @@ final class UnseenWindow: NSWindow {
             // GHOSTSTATE_SNAPSHOT_ADD_ENGINE=program|options: the Add Engine form filled in, tried for real and added.
             if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ADD_ENGINE"]?.split(separator: "|", maxSplits: 1).map(String.init), words.count == 2 {
                 app.engineDraft = CustomEngine(); await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-empty.png", light: true)
-                let e = CustomEngine(name: "My engine", program: words[0], arguments: words[1])
+                let e = CustomEngine(name: "My engine", program: words[0], arguments: words[1], copied: EngineFolder.isPassing(words[0]) ? true : nil)
                 app.engineDraft = e
-                if let m = app.models.filter({ CustomAdapter(e).compatibility(with: $0).isCompatible }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
+                if e.problem == nil, let m = app.models.filter({ CustomAdapter(e).compatibility(with: $0).isCompatible }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
                     app.testEngine(e, modelID: m.id)
                     for _ in 0..<240 where app.engineTest?.finished != true { try? await Task.sleep(for: .milliseconds(250)) }
                 }

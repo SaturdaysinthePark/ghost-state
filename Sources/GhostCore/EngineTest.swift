@@ -47,11 +47,11 @@ public actor EngineTester {
 
     /// Begins a try, ending one that is under way.
     @discardableResult
-    public func begin(_ engine: CustomEngine, model: ModelRecord, available: Int64, startWithin: Double = 120) async -> EngineTest {
+    public func begin(_ engine: CustomEngine, copy: String? = nil, model: ModelRecord, available: Int64, startWithin: Double = 120) async -> EngineTest {
         await cancel()
         let first = EngineTest(engine: engine, modelName: model.name)
         latest = first
-        task = Task { await self.run(first, model: model, available: available, startWithin: startWithin) }
+        task = Task { await self.run(first, program: copy ?? engine.program, model: model, available: available, startWithin: startWithin) }
         return first
     }
 
@@ -65,8 +65,10 @@ public actor EngineTester {
     /// Waits for the try under way.
     public func finish() async -> EngineTest? { await task?.value; return latest }
 
-    private func run(_ start: EngineTest, model: ModelRecord, available: Int64, startWithin: Double) async {
+    private func run(_ start: EngineTest, program: String, model: ModelRecord, available: Int64, startWithin: Double) async {
         var t = start
+        var engine = start.engine
+        engine.program = program   // the copy that will be kept, when there is one
         func show() { latest = t }
         func step(_ title: String) { t.steps.append(.init(title: title, mark: .doing, detail: "")); show() }
         func mark(_ m: EngineTest.Mark, _ title: String? = nil, _ detail: String = "") {
@@ -85,11 +87,11 @@ public actor EngineTester {
         }
 
         step("Found the program")
-        if let p = start.engine.programProblem { mark(.failed, "Program not found", p); t.finished = true; show(); return }
+        if let p = engine.programProblem { mark(.failed, "Program not found", p); t.finished = true; show(); return }
         var made = ""
-        if access(start.engine.program, X_OK) != 0 {
+        if access(engine.program, X_OK) != 0 {
             // Downloads arrive without permission to run. macOS's own check of where it came from is left alone.
-            guard chmod(start.engine.program, 0o755) == 0 else {
+            guard chmod(engine.program, 0o755) == 0 else {
                 mark(.failed, "Not allowed to run it", "The file isn't marked as a program, and Ghost State can't change that."); t.finished = true; show(); return
             }
             made = "It wasn't marked as a program, so Ghost State marked it."
@@ -104,11 +106,11 @@ public actor EngineTester {
         }
 
         step("Starting")
-        let quarantined = EngineTest.isQuarantined(start.engine.program)
+        let quarantined = EngineTest.isQuarantined(engine.program)
         guard let port = (8480...8499).first(where: { !Ports.isOpen($0) }) else {
             mark(.failed, "No free port", "Ports 8480 to 8499 are all in use."); t.finished = true; show(); return
         }
-        let adapter = CustomAdapter(start.engine)
+        let adapter = CustomAdapter(engine)
         let began = Date()
         do {
             let spec = try adapter.launchSpec(for: model, port: port, options: LaunchOptions(contextTokens: 4096))
@@ -125,7 +127,8 @@ public actor EngineTester {
                     t.blockedByMac = true
                     mark(.failed, "macOS blocked it", "It was downloaded from the web and isn't from a developer Apple knows.")
                 } else {
-                    let why = EngineError.keyLine(log: log)
+                    let alone = program != start.engine.program && log.contains("Library not loaded")
+                    let why = alone ? "It needs the files that came beside it. Untick the copy under Program, keep it where it is, and test again." : EngineError.keyLine(log: log)
                     mark(.failed, "Quit while starting", why ?? "It ended with code \(code). What it printed is below.")
                 }
                 await end(); return

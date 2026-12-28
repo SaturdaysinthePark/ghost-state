@@ -265,6 +265,7 @@ public actor GhostService {
     public let stateDirectory: URL
     public let engines: EngineManager
     let tester: EngineTester
+    let engineFolder: EngineFolder
     public let jobs = JobManager(keep: 30)
     private var config: GhostConfig
     private var models: [ModelRecord] = []
@@ -279,7 +280,9 @@ public actor GhostService {
     public init(stateDirectory: URL, adapters: [any EngineAdapter] = EngineManager.standardAdapters(),
                 roots: ScanRoots? = nil, healthInterval: Double = 0.5,
                 trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
-                hubBase: URL = Hub.defaultBase, memory: @escaping @Sendable () -> MemoryInfo = { SystemStats.memory() }) throws {
+                hubBase: URL = Hub.defaultBase, memory: @escaping @Sendable () -> MemoryInfo = { SystemStats.memory() },
+                engineFolder: EngineFolder = EngineFolder()) throws {
+        self.engineFolder = engineFolder
         memoryNow = memory
         self.hubBase = hubBase
         self.likes = HubLikesReader(base: hubBase)
@@ -381,6 +384,7 @@ public actor GhostService {
             await jobs.setOnFinish { job in Task { try? await history.record(job: job) } }
         }
         await tester.clearLeftovers()
+        engineFolder.clearWaiting()
         await engines.restore()
         Task { await self.resumeSavedDownloads() }
     }
@@ -925,12 +929,16 @@ public actor GhostService {
         config = GhostConfig.load(from: stateDirectory)   // the app may have saved a folder since
         var all = config.customEngines ?? []
         if !e.id.isEmpty, !all.contains(where: { $0.id == e.id }) { throw EngineError.unknownEngine(e.name) }
-        let ready = e.ready(besides: all, taken: Set(engines.adapters.map(\.id)))
+        var ready = e.ready(besides: all, taken: Set(engines.adapters.map(\.id)))
         if let why = ready.problem { throw EngineError.requestFailed(why) }
         if all.contains(where: { $0.id != ready.id && $0.name.lowercased() == ready.name.lowercased() }) || engines.adapters.contains(where: { $0.id != ready.id && $0.displayName.lowercased() == ready.name.lowercased() }) {
             throw EngineError.requestFailed("Another engine is already called \(ready.name).")
         }
         try await refuseWhileRunning(ready.id, "Stop \(ready.name) before changing it.")
+        let old = all.first { $0.id == ready.id }
+        if engineFolder.keeps(ready) { ready.copied = true }
+        else if ready.copied == true { ready.program = try engineFolder.keep(ready.program, id: ready.id, trash: trashMover) }
+        else if let old, engineFolder.keeps(old) { try engineFolder.discard(old.id, trash: trashMover) }
         // A download has no permission to run until it is given it.
         if access(ready.program, X_OK) != 0 { _ = chmod(ready.program, 0o755) }
         if let i = all.firstIndex(where: { $0.id == ready.id }) { all[i] = ready } else { all.append(ready) }
@@ -938,11 +946,12 @@ public actor GhostService {
         return ready
     }
 
-    /// Forgets an engine the person added. Its program stays where it is.
+    /// Forgets an engine the person added. A copy Ghost State kept goes to the Trash; any other program stays where it is.
     public func removeCustomEngine(_ id: String) async throws {
         config = GhostConfig.load(from: stateDirectory)
         guard let all = config.customEngines, let e = all.first(where: { $0.id == id }) else { throw EngineError.unknownEngine(id) }
         try await refuseWhileRunning(id, "Stop \(e.name) before removing it.")
+        if engineFolder.keeps(e) { try engineFolder.discard(id, trash: trashMover) }
         config.routerEngines = config.routerEngines?.filter { $0.value != id }
         try await setCustomEngines(all.filter { $0.id != id })
     }
@@ -962,7 +971,9 @@ public actor GhostService {
         let ready = e.ready(besides: config.customEngines ?? [], taken: [])
         if let why = ready.problem { throw EngineError.requestFailed(why) }
         guard let model = await modelList().first(where: { $0.id == modelID }) else { throw EngineError.unknownModel(modelID) }
-        return await tester.begin(ready, model: model, available: Int64(memoryNow().availableBytes))
+        await tester.cancel()   // before its copy is replaced
+        let copy = ready.copied == true && !engineFolder.keeps(ready) ? try engineFolder.prepare(ready.program) : nil
+        return await tester.begin(ready, copy: copy, model: model, available: Int64(memoryNow().availableBytes))
     }
 
     /// Where the one-file copy of a model goes: Ghost State's own models folder, never another app's.
