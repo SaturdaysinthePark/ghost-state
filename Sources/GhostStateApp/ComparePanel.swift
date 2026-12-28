@@ -93,14 +93,23 @@ struct ComparePanel: View {
             ForEach(0..<2, id: \.self) { i in squares(sides[i], Self.colors[i]) }
         }
         GridRow { label("With \(requests) at once").fontWeight(.semibold).gridCellColumns(3) }
-        number("All together", { level($0)?.tokensPerSecond ?? $0.measure?.trail?.last }, .higher) { Fmt.tps($0) }
-        number("Each request", { level($0)?.eachTokensPerSecond }, .higher) { Fmt.tps($0) }
+        number("All together", { level($0)?.tokensPerSecond ?? liveSpeed($0) }, .higher) { Fmt.tps($0) }
+        // One that queued them gave each the whole engine: that is not a faster answer.
+        number("Each request", { level($0)?.eachTokensPerSecond }, sides.contains { level($0)?.queuedAt != nil } ? nil : .higher) { Fmt.tps($0) }
         number("Longest wait", { level($0)?.longestWait }, .lower) { String(format: "%.2f s", $0) }
         number("All finished in", { level($0).flatMap { $0.failed == 0 ? $0.seconds : nil } }, .lower, seconds)
         GridRow {
             label("Failed")
             ForEach(0..<2, id: \.self) { i in
                 if let l = level(sides[i]) { Text("\(l.failed) of \(l.requests)").foregroundStyle(l.failed > 0 ? Spectral.danger : Spectral.ink) } else { Text("—").foregroundStyle(.tertiary) }
+            }
+        }
+        ForEach(0..<2, id: \.self) { i in
+            if let n = level(sides[i])?.queuedAt {
+                GridRow {
+                    Label("\(sides[i].title) answered \(n) at a time, so the others waited their turn.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true).gridCellColumns(3)
+                }
             }
         }
         ForEach(0..<2, id: \.self) { i in
@@ -111,6 +120,11 @@ struct ComparePanel: View {
     }
 
     private func level(_ s: Side) -> LoadLevel? { s.measure?.levels?.last { $0.requests == requests } }
+
+    /// The speed right now, only while this very round is being answered: a smaller one says nothing about it.
+    private func liveSpeed(_ s: Side) -> Double? {
+        running && s.stages.count == requests && s.stages.contains { $0 == .waiting || $0 == .writing } ? s.measure?.trail?.last : nil
+    }
 
     private func squares(_ s: Side, _ color: Color) -> some View {
         FlowRow(spacing: 3) {

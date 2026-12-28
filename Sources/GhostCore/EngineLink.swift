@@ -139,6 +139,13 @@ public struct EngineHints: Sendable, Hashable {
     public var formats: [String] = []
     public var kinds: [String] = []
 
+    /// The program's own option for how many requests to answer at once, if its text names one.
+    public static func requestFlag(program: String) -> String? {
+        let words = read(program: program).arguments.split(separator: " ").map(String.init)
+        guard let i = words.firstIndex(of: "{requests}"), i > 0 else { return nil }
+        return words[i - 1]
+    }
+
     /// Text files of one program: itself, and its own libraries while the options haven't been seen.
     public static func read(program: String, readme: String = "", known: [String] = []) -> EngineHints {
         let path = (program as NSString).resolvingSymlinksInPath, folder = (path as NSString).deletingLastPathComponent
@@ -164,7 +171,7 @@ public struct EngineHints: Sendable, Hashable {
         if has("--host", from) { words += ["--host", "127.0.0.1"] }
         if has("--port", from) { words += ["--port", "{port}"] }
         if let c = contexts.first(where: { has($0, from) }) { words += [c, "{context}"] }
-        if let r = ["--agents", "--parallel", "--max-num-seqs", "--max-concurrent-requests"].first(where: { has($0, from) }) { words += [r, "{requests}"] }
+        if let r = CustomEngine.requestFlags.first(where: { $0.hasPrefix("--") && has($0, from) }) { words += [r, "{requests}"] }
         h.arguments = words.joined(separator: " ")
 
         let all = texts + [doc]

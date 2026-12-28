@@ -220,6 +220,15 @@ func makeRouterChecks() -> [Check] { [
         expectEqual([l.requests, l.finished, l.failed, l.tokens], [12, 11, 1, 110])
         expectEqual(most.get(), 11)   // none waited for another
         expect(l.problem != nil && (l.tokensPerSecond ?? 0) > 0 && (l.longestWait ?? 0) >= 0.05, "\(l)")
+        expectEqual(l.together, 11)
+        // One at a time: the rest queued, and it says so. Comparisons saved before this was counted are judged by their figures.
+        expectEqual(LoadLevel.overlap([(0, 1), (1, 2), (2.01, 3)]), 1); expectEqual(LoadLevel.overlap([(0, 2), (0.1, 2), (2, 4)]), 2); expectEqual(LoadLevel.overlap([]), 0)
+        func level(_ n: Int, together: Int? = nil, all: Double = 0, each: Double = 0, wait: Double = 0, seconds: Double = 0) -> Int? {
+            var v = LoadLevel(requests: n); v.finished = n; v.together = together; v.tokensPerSecond = all; v.eachTokensPerSecond = each; v.longestWait = wait; v.seconds = seconds
+            return v.queuedAt
+        }
+        expectEqual(level(12, together: 1), 1); expectEqual(level(12, together: 4), 4); expectEqual(level(12, together: 11), nil); expectEqual(level(1, together: 1), nil)
+        expectEqual(level(12, all: 239, each: 244, wait: 11.8, seconds: 12.9), 1); expectEqual(level(12, all: 943, each: 93, wait: 0.5, seconds: 3.3), nil)
         let s = meter.now
         expectEqual(s.stages[2], .failed); expectEqual(s.stages.filter { $0 == .done }.count, 11)
         expectEqual(s.pieces, 55); expectEqual(s.text, "a a a a a ")

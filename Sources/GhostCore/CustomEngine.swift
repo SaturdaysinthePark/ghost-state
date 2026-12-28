@@ -63,6 +63,33 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    /// Options by which engines are told how many requests to answer at once.
+    static let requestFlags = ["--agents", "--parallel", "--max-num-seqs", "--max-concurrent-requests", "-np"]
+
+    /// A number written after one of those options, and where it stands in the line.
+    private var fixedRequests: (number: Int, place: Range<String.Index>)? {
+        let flags = Self.requestFlags.joined(separator: "|")
+        guard let r = try? NSRegularExpression(pattern: "(?:^|\\s)(?:\(flags))(?:\\s+|=)(\\d+)(?=\\s|$)"),
+              let m = r.firstMatch(in: arguments, range: NSRange(arguments.startIndex..., in: arguments)),
+              let place = Range(m.range(at: 1), in: arguments), let n = Int(arguments[place]) else { return nil }
+        return (n, place)
+    }
+
+    /// The number its start options hold it to, however many are sent; nil when they name none.
+    public var requestLimit: Int? { fixedRequests?.number }
+    /// Whether it is told how many requests are coming.
+    public var toldRequests: Bool { arguments.contains("{requests}") }
+
+    /// The same engine told how many to expect: in place of its fixed number, or with the option its program is known to have.
+    public func tellingRequests(flag: String? = nil) -> CustomEngine? {
+        guard !toldRequests else { return nil }
+        var e = self
+        if let place = fixedRequests?.place { e.arguments.replaceSubrange(place, with: "{requests}"); return e }
+        guard let flag else { return nil }
+        e.arguments += " \(flag) {requests}"
+        return e
+    }
+
     /// What has to be put right before it can be tried or saved; nil when it is ready.
     public var problem: String? {
         if program.trimmingCharacters(in: .whitespaces).isEmpty { return "Choose the engine's program." }

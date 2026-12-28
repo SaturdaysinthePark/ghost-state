@@ -14,11 +14,31 @@ public struct LoadLevel: Codable, Sendable, Hashable, Identifiable {
     public var eachTokensPerSecond: Double?
     /// How long the unluckiest request waited for its first word.
     public var longestWait: Double?
+    /// The most requests that were being answered at the same moment.
+    public var together: Int?
     public var memoryBytes: UInt64?
     /// Why the first of the failed ones failed, or why the round was stopped.
     public var problem: String?
     public var id: Int { requests }
     public init(requests: Int) { self.requests = requests }
+
+    /// How many were really answered at a time, when that is clearly fewer than were sent: the rest queued.
+    public var queuedAt: Int? {
+        guard requests > 1, failed == 0, finished == requests else { return nil }
+        if let together { return together * 4 <= requests * 3 ? max(1, together) : nil }
+        // Saved before that was counted: only one at a time is certain.
+        guard requests >= 4, let all = tokensPerSecond, let each = eachTokensPerSecond, let wait = longestWait else { return nil }
+        return all < each * 1.3 && wait > seconds / 2 ? 1 : nil
+    }
+
+    /// The most of these spans that overlap. Each is trimmed a little: one that starts as another ends came after it.
+    public static func overlap(_ spans: [(from: Double, to: Double)]) -> Int {
+        let s = spans.map { a -> (from: Double, to: Double) in
+            let trim = max(0, a.to - a.from) * 0.1
+            return (a.from + trim, a.to - trim)
+        }
+        return s.map { a in s.filter { $0.from <= a.from && a.from <= $0.to }.count }.max() ?? 0
+    }
 }
 
 /// Follows requests while they are answered. Written by the requests, read by the screen as often as it likes.
@@ -120,6 +140,7 @@ public enum LoadTest {
         if level.tokens > 0, level.seconds > 0 { level.tokensPerSecond = Double(level.tokens) / level.seconds }
         let speeds = all.compactMap(\.tokensPerSecond).sorted()
         if !speeds.isEmpty { level.eachTokensPerSecond = speeds[speeds.count / 2] }
+        level.together = LoadLevel.overlap(all.map { ($0.timeToFirstToken ?? 0, $0.seconds) })
         level.longestWait = all.compactMap(\.timeToFirstToken).max()
         return level
     }

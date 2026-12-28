@@ -798,6 +798,13 @@ final class AppModel {
     func start(_ model: ModelRecord, on engineID: String, options: LaunchOptions = LaunchOptions()) {
         perform { try await $0.start(engineID: engineID, modelID: model.id, options: options) }
     }
+    func stopAndWait(_ engineID: String) async {
+        guard let client else { return }
+        do {
+            var job = try await client.stop(engineID: engineID)
+            while job.status == .running { job = try await client.job(job.id, wait: true) }
+        } catch { report(error) }
+    }
     func stop(_ engineID: String) { perform { try await $0.stop(engineID: engineID) } }
     func join(_ model: ModelRecord) { perform { try await $0.join(modelID: model.id) } }
     func runningJob(kind: String, about model: ModelRecord) -> JobRecord? {

@@ -8,7 +8,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - **Add an engine from a GitHub link**: paste it, and Ghost State finds the download for Apple Silicon, checks it against GitHub's checksum, and suggests the start options and the models it reads from the program and its instructions, without running it.
 - **Compare** shows the memory each side used, where it said 0 MB, and says when an answer was cut off instead of calling it faster. Thinking sent inside `<think>` tags is folded away in Chat and Compare.
 - **Compare**: the right side can be **Same model as the left**, and follows it. Each model says whether it is GGUF or MLX.
-- **Compare**: send any number of requests at once, up to 64, to see how each engine copes, stepping up to it if you like. The lower half of the screen charts speed and shows waits, memory and failures while each side runs. An engine of your own can be told the number with `{requests}` in its start options.
+- **Compare**: send any number of requests at once, up to 64, to see how each engine copes, stepping up to it if you like. The lower half of the screen charts speed and shows waits, memory and failures while each side runs. An engine of your own can be told the number with `{requests}` in its start options. Compare warns when an engine will keep requests waiting, can fix its start options, and says so on the results.
 
 ## 0.3.5-beta.1 (for testers)
 

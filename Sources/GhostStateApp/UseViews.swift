@@ -631,6 +631,9 @@ struct CompareView: View {
     /// The most sent together so far, which the figures are about.
     @State private var shown = 1
     @State private var stages: [String: [LoadMeter.Stage]] = [:]
+    /// The option each engine's program has for several requests, once looked up, and the engine being changed.
+    @State private var requestFlags: [String: String] = [:]
+    @State private var fixing: String?
     @State private var running: String?
     @State private var task: Task<Void, Never>?
     @State private var suite: [String: [CodingSuite.Result]] = [:]
@@ -822,6 +825,7 @@ struct CompareView: View {
             ComparePanel(left: panelSide(leftSide, other: rightSide), right: panelSide(rightSide, other: leftSide), requests: shown, running: running != nil)
                 .frame(minHeight: 0, maxHeight: .infinity)
             options
+            ForEach(untold) { warning($0) }
             // The prompt sits at the bottom, as in Chat, so the answers get the middle of the screen.
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask both the same thing", text: $prompt, axis: .vertical)
@@ -1053,11 +1057,52 @@ struct CompareView: View {
         return .init(title: title, measure: m, stats: r?.stats, stages: st, state: state)
     }
 
-    /// An engine of the person's own that isn't told how many requests to expect.
-    private var untold: String? {
-        guard requests > 1 else { return nil }
-        let e = sides.compactMap { s in app.engines.first { $0.id == s.engine }?.custom }.first { !$0.arguments.contains("{requests}") }
-        return e.map { "\($0.name) isn't told how many to expect. If it has an option for that, add it to its start options with {requests}." }
+    /// Engines of the person's own that will keep some requests waiting, or may.
+    private var untold: [CustomEngine] {
+        guard requests > 1 else { return [] }
+        var seen: Set<String> = []
+        return sides.compactMap { s in
+            let id = s.engine.isEmpty ? app.textModels.first { $0.name == s.model }.flatMap { app.preferredEngine($0) } : s.engine
+            return app.engines.first { $0.id == id }?.custom
+        }
+        .filter { !$0.toldRequests && ($0.requestLimit ?? 0) < requests && seen.insert($0.id).inserted }
+    }
+
+    private func warning(_ e: CustomEngine) -> some View {
+        let fixed = e.tellingRequests(flag: requestFlags[e.id])
+        let isRunning = app.engines.first { $0.id == e.id }?.run != nil
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Spectral.amber).accessibilityHidden(true)
+            Text(e.requestLimit.map { "\(e.name) is set to \($0) at a time, so the other \(requests - $0) will wait." }
+                 ?? "\(e.name) isn't told how many requests to expect, so some may wait.")
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let fixed {
+                Button(fixing == e.id ? "Fixing…" : isRunning ? "Stop It and Fix" : "Fix") { fix(fixed, stop: isRunning) }
+                    .disabled(fixing != nil)
+                    .help("Changes its start options to: \(fixed.arguments)")
+            } else {
+                Text("If it has an option for that, add it to its start options with {requests}.").foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Spectral.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .disabled(task != nil || suiteTask != nil)
+        .task(id: e.program) {
+            guard e.requestLimit == nil, requestFlags[e.id] == nil else { return }
+            let program = e.program
+            requestFlags[e.id] = await Task.detached { EngineHints.requestFlag(program: program) }.value
+        }
+    }
+
+    private func fix(_ e: CustomEngine, stop: Bool) {
+        fixing = e.id
+        Task {
+            if stop { await app.stopAndWait(e.id) }
+            _ = await app.saveEngine(e)
+            fixing = nil
+        }
     }
 
     private var options: some View {
@@ -1072,7 +1117,6 @@ struct CompareView: View {
                 .toggleStyle(.checkbox).disabled(requests == 1).frame(height: 24)
                 .help("Tries fewer first, and charts how each engine copes as more arrive.")
             if let why = notReady { Text(why).foregroundStyle(Spectral.amber) }
-            else if let untold { Text(untold).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
         }
         .font(.callout)
         .disabled(task != nil || suiteTask != nil)
