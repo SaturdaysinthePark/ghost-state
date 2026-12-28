@@ -39,7 +39,15 @@ jobs:
           kill "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['pid'])" "$RUNNER_TEMP/state/helper.json")"
       - name: Screens render (and controls have VoiceOver labels, where macOS builds the tree)
         timeout-minutes: 8
-        run: '"dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens"'
+        run: |
+          "dist/Ghost State.app/Contents/MacOS/Ghost State" --check "$RUNNER_TEMP/screens" & P=$!
+          # Still going after 6 minutes: say what it is doing, then give up.
+          ( sleep 360; kill -0 $P 2>/dev/null || exit 0
+            sample $P 3 -file "$RUNNER_TEMP/stuck.txt" >/dev/null 2>&1 || true
+            echo "Stuck. Its threads:"; head -c 40000 "$RUNNER_TEMP/stuck.txt" || true; kill -9 $P ) & W=$!
+          CODE=0; wait $P || CODE=$?
+          if [ $CODE -eq 137 ]; then wait $W || true; else kill $W 2>/dev/null || true; fi
+          exit $CODE
       - name: Crash report, if the app crashed
         if: failure()
         run: ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1 | xargs -I{} head -c 6000 {} || true

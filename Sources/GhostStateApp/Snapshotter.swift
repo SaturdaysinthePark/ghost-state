@@ -277,6 +277,10 @@ final class UnseenWindow: NSWindow {
     /// `Ghost State --check DIR`: renders every screen in dark and light, and fails (exit 1) if one
     /// comes out blank, or has a button or image VoiceOver can't name. Runs in CI with no models.
     static func check(into dir: String) {
+        setvbuf(stdout, nil, _IOLBF, 0)   // so a run that hangs has said how far it got
+        let began = Date()
+        func now(_ what: String) { print("\(Int(Date().timeIntervalSince(began))) s: \(what)") }
+        now("opening")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         // What VoiceOver sets on an app: SwiftUI builds its labels only once something asks for them.
         let ask = NSSelectorFromString("accessibilitySetValue:forAttribute:")
@@ -285,10 +289,15 @@ final class UnseenWindow: NSWindow {
         app.start()
         Task { @MainActor in
             for _ in 0..<50 where app.state == nil { try? await Task.sleep(for: .milliseconds(200)) }
+            now(app.state == nil ? "no helper; clicking the menu" : "clicking the menu")
             var failures = await sidebarClicks(app)
+            now("clicking versions")
             failures += await versionClicks()
+            now("clicking the Activity windows")
             failures += await chartClicks()
+            now("clicking inside a comparison")
             failures += await inspectClicks()
+            now("opening every screen")
             if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
                 failures.forEach { print("  ✗ " + $0) }
                 exit(failures.isEmpty ? 0 : 1)
