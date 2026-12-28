@@ -389,7 +389,7 @@ final class AppModel {
 
     /// Text models for a picker, keyed by name: what fits first (favorites and recent first within
     /// each group), each with its fit mark and size, so nothing too big is offered without a sign (UX C2, K3).
-    func modelPickerOptions() -> [Dropdown<String>.Option] {
+    func modelPickerOptions(showFormat: Bool = false) -> [Dropdown<String>.Option] {
         let rank: (FitEstimate.Verdict?) -> Int = { v in
             switch v { case .fits?: return 0; case .tight?: return 1; case nil: return 2; case .tooBig?: return 3 }
         }
@@ -403,7 +403,8 @@ final class AppModel {
             case .tooBig?: symbol = "xmark.circle.fill"; tint = .systemRed
             case nil: symbol = "circle"; tint = .tertiaryLabelColor
             }
-            return .init(value: m.name, title: ModelNames.line(m) + (m.sizeBytes > 0 ? "  ·  \(ModelNames.size(m))" : ""), symbol: symbol, tint: tint)
+            let format = !showFormat ? "" : m.format == .gguf ? "  ·  GGUF" : m.format == .safetensors ? "  ·  MLX" : ""
+            return .init(value: m.name, title: ModelNames.line(m) + (m.sizeBytes > 0 ? "  ·  \(ModelNames.size(m))" : "") + format, symbol: symbol, tint: tint)
         }
     }
 

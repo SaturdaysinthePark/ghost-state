@@ -664,7 +664,10 @@ struct SavedComparison: Identifiable, Codable, Hashable {
 struct CompareView: View {
     @Environment(AppModel.self) private var app
     @State private var left = ""
+    /// A model's name, or `sameAsLeft` to follow the left side.
     @State private var right = ""
+    static let sameAsLeft = "=left"
+    private var rightModel: String { right == Self.sameAsLeft ? left : right }
     @State private var leftEngine = ""
     @State private var rightEngine = ""
     @State private var leftContext = 0
@@ -682,9 +685,14 @@ struct CompareView: View {
     @State private var selection: UUID?
 
     private var leftSide: CompareSide { CompareSide(model: left, engine: leftEngine, context: leftContext == 0 ? nil : leftContext) }
-    private var rightSide: CompareSide { CompareSide(model: right, engine: rightEngine, context: rightContext == 0 ? nil : rightContext) }
+    private var rightSide: CompareSide { CompareSide(model: rightModel, engine: rightEngine, context: rightContext == 0 ? nil : rightContext) }
     private var sides: [CompareSide] { [leftSide, rightSide] }
-    private var ready: Bool { !left.isEmpty && !right.isEmpty && leftSide.key != rightSide.key }
+    private var ready: Bool { notReady == nil }
+    /// What to choose before it can run.
+    private var notReady: String? {
+        if left.isEmpty || rightModel.isEmpty { return "Choose a model for each side." }
+        return leftSide.key == rightSide.key ? "Both sides are the same. Change one side's engine or context." : nil
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -705,7 +713,7 @@ struct CompareView: View {
             // What only Ghost State can show: one model on two engines. Else the two smallest that fit.
             if let m = fitting.first(where: { $0.engines.count >= 2 }) {
                 left = m.name; leftEngine = m.engines[0]
-                right = m.name; rightEngine = m.engines[1]
+                right = Self.sameAsLeft; rightEngine = m.engines[1]
                 return
             }
             let rest = files.filter { m in !fitting.contains { $0.id == m.id } }.sorted { $0.sizeBytes < $1.sizeBytes }
@@ -720,8 +728,20 @@ struct CompareView: View {
         .onChange(of: leftSide) { detachIfChanged() }
         .onChange(of: rightSide) { detachIfChanged() }
         // A model change resets its engine to one that can run it.
-        .onChange(of: left) { if !engines(for: left).contains(leftEngine) { leftEngine = "" } }
-        .onChange(of: right) { if !engines(for: right).contains(rightEngine) { rightEngine = "" } }
+        .onChange(of: left) {
+            if !engines(for: left).contains(leftEngine) { leftEngine = "" }
+            if right == Self.sameAsLeft { matchRight() }
+        }
+        .onChange(of: right) { matchRight() }
+    }
+
+    /// Keeps the right side's engine to one that can run its model, and another than the left's when both run the same one.
+    private func matchRight() {
+        let can = engines(for: rightModel)
+        if !can.contains(rightEngine) { rightEngine = "" }
+        guard right == Self.sameAsLeft, leftSide.key == rightSide.key else { return }
+        let usual = app.textModels.first { $0.name == left }.flatMap { app.preferredEngine($0) }
+        rightEngine = can.first { $0 != (leftEngine.isEmpty ? usual : leftEngine) } ?? ""
     }
 
     // MARK: saved comparisons
@@ -772,7 +792,9 @@ struct CompareView: View {
         currentID = c.id   // set first, so the model changes below keep it
         let s = c.sides ?? c.models.map { CompareSide(model: $0) }
         left = s.first?.model ?? ""; leftEngine = s.first?.engine ?? ""; leftContext = s.first?.context ?? 0
-        right = s.dropFirst().first?.model ?? ""; rightEngine = s.dropFirst().first?.engine ?? ""; rightContext = s.dropFirst().first?.context ?? 0
+        right = s.dropFirst().first?.model ?? ""
+        if right == left, !right.isEmpty { right = Self.sameAsLeft }
+        rightEngine = s.dropFirst().first?.engine ?? ""; rightContext = s.dropFirst().first?.context ?? 0
         results = c.answers
         suite = c.suite
         measures = c.measures ?? [:]
@@ -794,7 +816,7 @@ struct CompareView: View {
     /// Saves what is on screen: a new record, or the open one when the prompt and models match.
     private func save() {
         guard !results.isEmpty || !suite.isEmpty else { return }
-        let models = [left, right]
+        let models = [left, rightModel]
         var record: SavedComparison
         if let id = currentID, let i = saved.firstIndex(where: { $0.id == id }), saved[i].prompt == prompt,
            (saved[i].sides ?? saved[i].models.map { CompareSide(model: $0) }) == sides {
@@ -826,7 +848,7 @@ struct CompareView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
-                column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
+                column(selection: $right, follows: true, engine: $rightEngine, context: $rightContext, side: rightSide)
             }
             .frame(minHeight: 0, maxHeight: .infinity)
             if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
@@ -873,14 +895,15 @@ struct CompareView: View {
         return parts.joined(separator: " ")
     }
 
-    private func column(selection: Binding<String>, engine: Binding<String>, context: Binding<Int>, side: CompareSide) -> some View {
+    private func column(selection: Binding<String>, follows: Bool = false, engine: Binding<String>, context: Binding<Int>, side: CompareSide) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            let gone = !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
-            Dropdown(app.modelPickerOptions() + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
+            let same: [Dropdown<String>.Option] = !follows || left.isEmpty ? [] : [.init(value: Self.sameAsLeft, title: "Same model as the left  ·  \(app.textModels.first { $0.name == left }.map(ModelNames.line) ?? left)", dividerAfter: true, symbol: "equal.circle", tint: .secondaryLabelColor)]
+            let gone = selection.wrappedValue != Self.sameAsLeft && !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
+            Dropdown(same + app.modelPickerOptions(showFormat: true) + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
                      selection: selection, placeholder: "Choose a model")
             // The same model can be raced against itself on another engine or context.
-            VStack(alignment: .leading, spacing: 6) {
-                Dropdown([("", "Engine: Ghost State picks")] + engines(for: selection.wrappedValue).map { ($0, "Engine: \(app.engineName($0))") },
+            FlowRow(spacing: 6) {
+                Dropdown([("", "Engine: Ghost State picks")] + engines(for: side.model).map { ($0, "Engine: \(app.engineName($0))") },
                          selection: engine, compact: true)
                 Dropdown([(0, "Context: default")] + [8192, 16384, 32768, 65536, 131072].map { ($0, "Context: \($0 / 1024)K") },
                          selection: context, compact: true)
