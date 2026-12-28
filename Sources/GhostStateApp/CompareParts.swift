@@ -418,41 +418,180 @@ struct SuiteGrid: View {
     let names: [String]
     let results: [String: [CodingSuite.Result]]
     let running: String?
+    /// The test being looked at.
+    @Binding var chosen: String?
+
+    private func result(_ m: String, _ task: String) -> CodingSuite.Result? { results[m]?.first { $0.taskID == task } }
+    /// The one picked, or else the first that someone failed.
+    private var task: CodingSuite.Task? {
+        let tasks = CodingSuite.tasks
+        return tasks.first { $0.id == chosen } ?? tasks.first { t in models.contains { result($0, t.id)?.passed == false } } ?? tasks.first
+    }
+
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
-            GridRow {
-                Text("Coding tests").font(.callout.weight(.semibold))
-                ForEach(Array(zip(models, names)), id: \.0) { m, name in
-                    let r = results[m] ?? []
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Coding tests").fontWeight(.semibold)
+                Text("Click one to read the code").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            }
+            VStack(spacing: 1) {
+                ForEach(CodingSuite.tasks, id: \.id) { t in row(t) }
+            }
+            if let task { detail(task) }
+        }
+        .glassCard(cornerRadius: Spectral.Radius.inner, padding: 14)
+    }
+
+    private func row(_ t: CodingSuite.Task) -> some View {
+        Button { chosen = t.id } label: {
+            HStack(spacing: 12) {
+                Text(t.title).frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(Array(models.enumerated()), id: \.offset) { i, m in
                     HStack(spacing: 6) {
-                        Text(name).lineLimit(1).truncationMode(.middle)
-                        Text("\(r.filter(\.passed).count)/\(CodingSuite.tasks.count)").font(Spectral.number(15))
-                            .foregroundStyle(Spectral.mint)
-                        if running == m { ProgressView().controlSize(.mini) }
+                        if let r = result(m, t.id) {
+                            Image(systemName: r.passed ? "checkmark.circle.fill" : "xmark.circle.fill").foregroundStyle(r.passed ? Spectral.ok : Spectral.danger)
+                                .accessibilityLabel(r.passed ? "Passed" : "Failed")
+                            Text(String(format: "%.1f s", r.seconds)).monospacedDigit()
+                        } else if running == m, results[m]?.count == CodingSuite.tasks.firstIndex(of: t) { ProgressView().controlSize(.mini) } else { Text("—").foregroundStyle(Spectral.inkTertiary) }
+                        Text(names[i]).foregroundStyle(CompareColumn.colors[i % 2]).lineLimit(1).truncationMode(.middle)
                     }
-                    .font(.callout.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            ForEach(CodingSuite.tasks, id: \.id) { t in
-                GridRow {
-                    Text(t.title).foregroundStyle(.secondary)
-                    ForEach(models, id: \.self) { m in
-                        if let r = results[m]?.first(where: { $0.taskID == t.id }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: r.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .foregroundStyle(r.passed ? Spectral.ok : Spectral.danger)
-                                Text(String(format: "%.1f s", r.seconds)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .help(r.detail)
-                        } else {
-                            Text("—").foregroundStyle(.tertiary)
+            .font(.callout)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(task?.id == t.id ? CompareColumn.chosen.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(task?.id == t.id ? .isSelected : [])
+    }
+
+    private func detail(_ t: CodingSuite.Task) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(t.prompt).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Array(models.enumerated()), id: \.offset) { i, m in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 7) {
+                            Circle().fill(CompareColumn.colors[i % 2]).frame(width: 9, height: 9).accessibilityHidden(true)
+                            Text(names[i]).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                         }
+                        if let r = result(m, t.id) {
+                            if !r.passed {
+                                Label("Why it failed", systemImage: "xmark.circle.fill").font(.callout.weight(.semibold)).foregroundStyle(Spectral.danger)
+                                if r.code == "" { Text("It wrote no code, so there was nothing to check.") }
+                                else { Text(r.detail.isEmpty ? "No reason was given." : r.detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                            }
+                            if let code = r.code, !code.isEmpty { CodeBlock(language: "python", code: code) }
+                            else if r.code == nil { Text("Its code wasn’t kept.").foregroundStyle(Spectral.inkTertiary) }
+                        } else { Text(running == nil ? "Not run." : "Not there yet.").foregroundStyle(Spectral.inkTertiary) }
                     }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
         }
-        .font(.callout)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
+        .padding(.top, 2)
+    }
+}
+
+/// When each request of a round was answered: grey while it waited, its engine's colour while it was being answered.
+struct RequestChart: View {
+    let sides: [CompareColumn]
+    @Binding var chosen: Int
+
+    private var count: Int { sides.compactMap { $0.measure?.answers?.count }.max() ?? 0 }
+    private var row: Double { count <= 16 ? 14 : count <= 32 ? 9 : 6 }
+
+    var body: some View {
+        // One time scale, so the two can be compared by eye.
+        let end = sides.flatMap { $0.measure?.answers ?? [] }.compactMap { $0.seconds ?? $0.wait }.max() ?? 1
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Every request").fontWeight(.semibold)
+                    Text("grey is waiting, colour is being answered").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+                Spacer()
+                Text("Request \(chosen + 1) of \(count)").monospacedDigit().foregroundStyle(Spectral.inkSecondary)
+                Stepper("Request", value: Binding { chosen + 1 } set: { chosen = $0 - 1 }, in: 1...max(1, count)).labelsHidden()
+            }
+            HStack(alignment: .top, spacing: 24) {
+                ForEach(0..<2, id: \.self) { i in side(sides[i], CompareColumn.colors[i], end) }
+            }
+        }
+        .glassCard(cornerRadius: Spectral.Radius.inner, padding: 14)
+    }
+
+    private func outcome(_ a: LoadAnswer) -> String {
+        if a.error != nil { return "failed" }
+        guard let wait = a.wait else { return "waiting" }
+        return "waited \(CompareFigure.seconds(wait))" + (a.seconds.map { ", done at \(CompareFigure.seconds($0))" } ?? "")
+    }
+
+    private func side(_ s: CompareColumn, _ color: Color, _ end: Double) -> some View {
+        let answers = s.measure?.answers ?? [], row = row
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(s.name).font(.callout.weight(.semibold)).foregroundStyle(color).lineLimit(1).truncationMode(.middle)
+            Canvas { c, size in
+                let left = 24.0, wide = max(1, size.width - left - 2), step = 6.0, dot = min(4.2, row - 2)
+                for (i, a) in answers.enumerated() {
+                    let y = (Double(i) + 0.5) * row
+                    if i == chosen {
+                        let band = CGRect(x: 0, y: Double(i) * row, width: size.width, height: row)
+                        c.fill(Path(roundedRect: band, cornerRadius: 4), with: .color(color.opacity(0.16)))
+                    }
+                    if count <= 16 || i == 0 || (i + 1) % 8 == 0 {
+                        c.draw(Text("\(i + 1)").font(.system(size: 9)).foregroundStyle(i == chosen ? Spectral.ink : Spectral.inkTertiary), at: CGPoint(x: left - 7, y: y), anchor: .trailing)
+                    }
+                    let stop = (a.seconds ?? a.wait ?? 0) / end * wide, begins = (a.wait ?? a.seconds ?? 0) / end * wide
+                    for x in stride(from: 0, through: max(0, stop), by: step) {
+                        let shade = a.error != nil ? Spectral.danger : x < begins ? Spectral.inkTertiary.opacity(0.45) : color
+                        c.fill(Path(ellipseIn: CGRect(x: left + x, y: y - dot / 2, width: dot, height: dot)), with: .color(shade))
+                    }
+                }
+            }
+            .frame(height: Double(max(1, count)) * row)
+            .accessibilityHidden(true)
+            .overlay {
+                VStack(spacing: 0) {
+                    ForEach(answers.indices, id: \.self) { i in
+                        Button { chosen = i } label: { Color.clear.contentShape(Rectangle()) }
+                            .buttonStyle(.plain).frame(height: row)
+                            .accessibilityLabel("\(s.name), request \(i + 1), \(outcome(answers[i]))")
+                            .accessibilityAddTraits(i == chosen ? .isSelected : [])
+                            .help("Request \(i + 1): \(outcome(answers[i]))")
+                    }
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+            HStack {
+                Text("0 s"); Spacer(); Text(CompareFigure.seconds(end))
+            }
+            .font(.caption).foregroundStyle(Spectral.inkTertiary).padding(.leading, 24)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+/// What one request of several was sent: its own ending, then the opening they all share.
+struct SentText: View {
+    let task: String
+    let index: Int
+    let count: Int
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("What request \(index + 1) was sent").fontWeight(.semibold)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(LoadTest.ending(task, agent: index + 1, of: count))
+                    Text("It came after this opening, the same for all \(count):").foregroundStyle(Spectral.inkTertiary)
+                    Text(LoadTest.opening).foregroundStyle(Spectral.inkSecondary)
+                }
+                .font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 130)
+        }
+        .glassCard(cornerRadius: Spectral.Radius.inner, padding: 14)
     }
 }

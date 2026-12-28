@@ -267,6 +267,7 @@ final class UnseenWindow: NSWindow {
             var failures = await sidebarClicks(app)
             failures += await versionClicks()
             failures += await chartClicks()
+            failures += await inspectClicks()
             if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
                 failures.forEach { print("  ✗ " + $0) }
                 exit(failures.isEmpty ? 0 : 1)
@@ -417,6 +418,43 @@ final class UnseenWindow: NSWindow {
         var failures: [String] = []
         if Array(hit.suffix(7)) != ["15 min", "1 hour", "6 hours", "24 hours", "7 days", "30 days", "Custom"] { failures.append("activity windows: clicks chose \(hit)") }
         return failures
+    }
+
+    @Observable final class Picked { var request = 0; var test: String? }
+
+    /// Compare's request chart and coding tests: a click opens the row it lands on.
+    private static func inspectClicks() async -> [String] {
+        let picked = Picked()
+        func column(_ name: String) -> CompareColumn {
+            let answers = (0..<8).map { i in var a = LoadAnswer(); a.wait = Double(i); a.seconds = Double(i) + 1; return a }
+            return CompareColumn(name: name, measure: CompareMeasure(answers: answers))
+        }
+        let size = NSSize(width: 800, height: 700)
+        let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: VStack(spacing: 0) {
+            RequestChart(sides: [column("a"), column("b")], chosen: Binding { picked.request } set: { picked.request = $0 }).frame(height: 230)
+            SuiteGrid(models: ["a", "b"], names: ["a", "b"], results: [:], running: nil, chosen: Binding { picked.test } set: { picked.test = $0 }).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }.frame(width: size.width, height: size.height))
+        w.orderFrontRegardless()
+        defer { w.close() }
+        try? await Task.sleep(for: .milliseconds(300))
+        var requests: [Int] = [], tests: [String] = []
+        for y in stride(from: 60.0, to: 560, by: 7) {
+            if let v = w.contentView {
+                let at = v.convert(NSPoint(x: 200, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+            if requests.last != picked.request { requests.append(picked.request) }
+            if let t = picked.test, tests.last != t { tests.append(t) }
+        }
+        print("compare: clicks opened requests \(requests), tests \(tests)")
+        return requests == Array(0..<8) && tests == CodingSuite.tasks.map(\.id) ? [] : ["compare: clicks opened requests \(requests), tests \(tests)"]
     }
 
     /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.

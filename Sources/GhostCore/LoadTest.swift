@@ -41,6 +41,24 @@ public struct LoadLevel: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
+extension RouterChat.Stats {
+    /// Figures kept from an answer, to be shown again.
+    public init(seconds: Double) { self.init(promptTokens: nil, completionTokens: nil, timeToFirstToken: nil, seconds: seconds) }
+}
+
+/// One request of a round: when it was answered, how fast, and what came back.
+public struct LoadAnswer: Codable, Sendable, Hashable {
+    /// Seconds from sending to the first word, and to the last (or to failing).
+    public var wait: Double?
+    public var seconds: Double?
+    public var tokensPerSecond: Double?
+    public var tokens: Int?
+    public var thinking = ""
+    public var text = ""
+    public var error: String?
+    public init() {}
+}
+
 /// Follows requests while they are answered. Written by the requests, read by the screen as often as it likes.
 public final class LoadMeter: Sendable {
     public enum Stage: String, Codable, Sendable { case waiting, writing, done, failed }
@@ -53,13 +71,29 @@ public final class LoadMeter: Sendable {
         public var text = ""
         public var stats: RouterChat.Stats?
         public var error: String?
+        /// Every request, in the order they were sent.
+        public var answers: [LoadAnswer] = []
     }
+    private let began = Date()
     private let box: LockedBox<Snapshot>
-    public init(requests: Int) { box = LockedBox(Snapshot(stages: Array(repeating: .waiting, count: requests))) }
+    public init(requests: Int) { box = LockedBox(Snapshot(stages: Array(repeating: .waiting, count: requests), answers: Array(repeating: LoadAnswer(), count: requests))) }
     public var now: Snapshot { box.get() }
 
+    /// Seconds since the round began.
+    public var elapsed: Double { Date().timeIntervalSince(began) }
+
     func hear(_ i: Int, _ e: RouterChat.Event) {
+        let t = elapsed
         box.update { s in
+            if s.answers[i].wait == nil { s.answers[i].wait = t }
+            switch e {
+            case .thinking(let t): s.answers[i].thinking += t
+            case .text(let t): s.answers[i].text += t
+            case .done(let d):
+                // Its own clock started when it was sent, so it is the better one.
+                s.answers[i].wait = d.timeToFirstToken ?? s.answers[i].wait
+                s.answers[i].seconds = d.seconds; s.answers[i].tokensPerSecond = d.tokensPerSecond; s.answers[i].tokens = d.completionTokens
+            }
             switch e {
             case .thinking(let t): s.pieces += 1; s.stages[i] = .writing; if i == 0 { s.thinking += t }
             case .text(let t): s.pieces += 1; s.stages[i] = .writing; if i == 0 { s.text += t }
@@ -67,7 +101,7 @@ public final class LoadMeter: Sendable {
             }
         }
     }
-    func fail(_ i: Int, _ why: String) { box.update { s in s.stages[i] = .failed; if i == 0 { s.error = why } } }
+    func fail(_ i: Int, _ why: String) { let t = elapsed; box.update { s in s.stages[i] = .failed; s.answers[i].error = why; s.answers[i].seconds = t; if i == 0 { s.error = why } } }
 }
 
 /// Sends a model several requests together and measures how it copes.
@@ -89,10 +123,15 @@ public enum LoadTest {
     /// agents working on one project do.
     public static func prompts(_ task: String, requests n: Int, shared: Bool = false) -> [String] {
         guard n > 1 || shared else { return [task] }
-        return (1...n).map { opening + "\n\nYou are agent \($0) of \(n). Begin with a line naming what agent \($0) looks at first.\nYour task: " + task }
+        return (1...n).map { opening + "\n\n" + ending(task, agent: $0, of: n) }
     }
 
-    static let opening: String = {
+    /// The part of a request that is its own.
+    public static func ending(_ task: String, agent i: Int, of n: Int) -> String {
+        "You are agent \(i) of \(n). Begin with a line naming what agent \(i) looks at first.\nYour task: " + task
+    }
+
+    public static let opening: String = {
         let parts = ["Accounts", "Billing", "Catalog", "Delivery", "Events", "Forms", "Gateway", "History", "Imports", "Journal", "Keys", "Ledger", "Messages", "Notices", "Orders", "Payments"]
         let rules = ["keeps its own tables and never reads another part's", "answers within 200 ms or returns what it has so far", "writes one line to the log for each change", "takes dates in UTC and shows them in the reader's own time zone"]
         let files = parts.enumerated().map { i, p in

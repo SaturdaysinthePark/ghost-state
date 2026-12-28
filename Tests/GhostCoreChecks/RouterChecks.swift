@@ -231,6 +231,11 @@ func makeRouterChecks() -> [Check] { [
         expectEqual(level(12, all: 239, each: 244, wait: 11.8, seconds: 12.9), 1); expectEqual(level(12, all: 943, each: 93, wait: 0.5, seconds: 3.3), nil)
         let s = meter.now
         expectEqual(s.stages[2], .failed); expectEqual(s.stages.filter { $0 == .done }.count, 11)
+        // Each request is kept: what it answered and when, or why it failed.
+        expectEqual(s.answers.count, 12); expectEqual(s.answers[7].text, "a a a a a "); expectEqual(s.answers[7].tokens, 10)
+        expect((s.answers[7].wait ?? 0) >= 0.05 && (s.answers[7].seconds ?? 0) > (s.answers[7].wait ?? 9), "\(s.answers[7])")
+        expect(s.answers[2].error != nil && s.answers[2].seconds != nil && s.answers[2].text.isEmpty, "\(s.answers[2])")
+        expect(ps[3].hasPrefix(LoadTest.opening) && ps[3].hasSuffix(LoadTest.ending("Write it.", agent: 4, of: 12)), "what is shown is what was sent")
         expectEqual(s.pieces, 55); expectEqual(s.text, "a a a a a ")
         // Stopped: it ends soon, and nothing counts as failed.
         let stopped = Task { await LoadTest.round(model: "m", prompts: ["x", "y"], port: port, client: "t", meter: LoadMeter(requests: 2)) }

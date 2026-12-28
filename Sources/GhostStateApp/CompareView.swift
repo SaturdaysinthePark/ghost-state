@@ -28,6 +28,9 @@ struct CompareView: View {
     /// Too narrow for the two sides and the charts in one row.
     @State private var narrow = false
     @State private var pictureCopied = false
+    /// The request, and the coding test, being looked at.
+    @State private var request = 0
+    @State private var test: String?
     /// The option each engine's program has for several requests, once looked up, and the engine being changed.
     @State private var requestFlags: [String: String] = [:]
     @State private var fixing: String?
@@ -80,6 +83,8 @@ struct CompareView: View {
             saved = SavedComparison.loadAll()
             if let auto {
                 left = auto.left.model; leftEngine = auto.left.engine; right = Self.sameAsLeft; rightEngine = auto.right.engine; requests = max(1, auto.requests)
+                if auto.requests == 99 { requests = 1; Task { try? await Task.sleep(for: .milliseconds(300)); runSuite() }; return }   // coding tests
+                if let r = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_REQUEST"].flatMap(Int.init) { Task { try? await Task.sleep(for: .seconds(2)); request = r - 1 } }
                 if auto.requests == 0 { if let c = saved.first { selection = c.id; open(c) }
                     if let to = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PICTURE"], let v = verdict, let t = picture(v).image()?.tiffRepresentation {
                         try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: to))
@@ -202,7 +207,7 @@ struct CompareView: View {
         right = s.dropFirst().first?.model ?? ""
         if right == left, !right.isEmpty { right = Self.sameAsLeft }
         rightEngine = s.dropFirst().first?.engine ?? ""; rightContext = s.dropFirst().first?.context ?? 0
-        results = c.answers
+        results = c.answers; request = 0; test = nil
         suite = c.suite
         measures = c.measures ?? [:]
         stages = [:]
@@ -229,7 +234,7 @@ struct CompareView: View {
     }
 
     private func clear() {
-        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]; stages = [:]; shown = 1
+        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]; stages = [:]; shown = 1; request = 0; test = nil
     }
 
     /// Saves what is on screen: a new record, or the open one when the prompt and models match.
@@ -278,8 +283,10 @@ struct CompareView: View {
                     if !before {
                         if kind == .one { answers }
                         charts(columns)
-                        if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), names: columns.map(\.name), results: suite, running: suiteTask != nil ? running : nil) }
+                        if kind == .several, measures.values.contains(where: { ($0.answers?.count ?? 0) > 1 }) { RequestChart(sides: columns, chosen: $request) }
+                        if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), names: columns.map(\.name), results: suite, running: suiteTask != nil ? running : nil, chosen: $test) }
                         if kind != .one, !results.isEmpty { answers }
+                        if kind == .several, shown > 1, !busy { SentText(task: sent, index: min(request, shown - 1), count: shown) }
                     }
                 }
                 .padding(16)
@@ -473,14 +480,40 @@ struct CompareView: View {
         }
     }
 
+    /// The task as it was sent: the box below may have been changed since.
+    private var sent: String { saved.first { $0.id == currentID }?.prompt ?? prompt }
+
+    private func about(_ side: CompareSide) -> String {
+        guard let a = measures[side.key]?.answers, a.indices.contains(request) else { return "the first request’s answer, kept to \(LoadTest.answerTokens) tokens" }
+        let when = [a[request].wait.map { "waited " + CompareFigure.seconds($0) }, a[request].seconds.map { "done at " + CompareFigure.seconds($0) }].compactMap { $0 }
+        return (["request \(request + 1)"] + when).joined(separator: ", ")
+    }
+
+    /// The answer to the request being looked at; the first one's until they have all been kept.
+    private func turn(_ side: CompareSide) -> ChatTurn? {
+        guard request > 0, let a = measures[side.key]?.answers, a.indices.contains(request) else { return results[side.key] }
+        let r = a[request]
+        var t = ChatTurn(role: "assistant", text: r.text, thinking: r.thinking, error: r.error)
+        if let s = r.seconds, r.error == nil {
+            t.stats = RouterChat.Stats(seconds: s)
+            t.stats?.timeToFirstToken = r.wait; t.stats?.tokensPerSecond = r.tokensPerSecond; t.stats?.completionTokens = r.tokens
+        }
+        return t
+    }
+
     private func answer(_ side: CompareSide, name: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 Circle().fill(color).frame(width: 9, height: 9)
                 Text(name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                if kind == .several { Text("the first request’s answer, kept to \(LoadTest.answerTokens) tokens").font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1) }
+                if kind == .several { Text(about(side)).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1) }
             }
-            if let r = results[side.key] { TurnView(turn: r) }
+            if let r = turn(side) {
+                TurnView(turn: r)
+                if kind == .several, r.text.isEmpty, !r.thinking.isEmpty, r.stats != nil {
+                    Text("It was still thinking when it reached \(LoadTest.answerTokens) tokens. Open its thinking to read what it wrote.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                }
+            }
             else if running == side.key { HStack { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(Spectral.inkSecondary) } }
             else { Text(busy ? "Waiting its turn." : "No answer.").foregroundStyle(Spectral.inkTertiary) }
         }
@@ -549,7 +582,7 @@ struct CompareView: View {
 
     private func runSuite() {
         suite = [:]; measures = [:]; results = [:]; stages = [:]; shown = 1; currentID = nil; selection = nil
-        kind = .tests
+        kind = .tests; test = nil
         let sides = sides, port = app.routerPort
         suiteTask = Task {
             for side in sides {
@@ -575,7 +608,7 @@ struct CompareView: View {
 
     /// Asks each side in turn, following it as it answers.
     private func run() {
-        results = [:]; measures = [:]; stages = [:]
+        results = [:]; measures = [:]; stages = [:]; request = 0
         suite = [:]; currentID = nil; selection = nil
         kind = requests > 1 ? .several : .one
         let sides = sides, text = prompt, port = app.routerPort
@@ -656,6 +689,7 @@ struct CompareView: View {
     }
 
     private func show(_ s: LoadMeter.Snapshot, _ key: String) {
+        if s.answers.count > 1 { measures[key]?.answers = s.answers }
         if stages[key] != s.stages { stages[key] = s.stages }
         guard results[key]?.text != s.text || results[key]?.thinking != s.thinking else { return }
         results[key]?.text = s.text

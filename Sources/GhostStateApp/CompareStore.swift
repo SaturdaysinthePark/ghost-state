@@ -31,6 +31,8 @@ struct CompareMeasure: Codable, Hashable {
     var version: String?
     /// Each round of several requests at once.
     var levels: [LoadLevel]?
+    /// Every request of the last round of several.
+    var answers: [LoadAnswer]?
     static let trailStep = 0.5
 }
 

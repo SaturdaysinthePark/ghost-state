@@ -19,6 +19,8 @@ public enum CodingSuite {
         public var detail: String
         public var seconds: Double
         public var completionTokens: Int?
+        /// The code it wrote, as it was run (results saved before this was kept have none).
+        public var code: String?
     }
 
     public struct Summary: Codable, Sendable, Hashable {
@@ -137,8 +139,9 @@ public enum CodingSuite {
                 results.append(r); progress(r); continue
             }
             let seconds = Date().timeIntervalSince(started)
-            let (ok, detail) = await check(code: code(in: answer), tests: task.tests)
-            let r = Result(taskID: task.id, title: task.title, passed: ok, detail: detail, seconds: seconds, completionTokens: tokens)
+            let written = code(in: answer)
+            let (ok, detail) = await check(code: written, tests: task.tests)
+            let r = Result(taskID: task.id, title: task.title, passed: ok, detail: detail, seconds: seconds, completionTokens: tokens, code: written)
             results.append(r)
             progress(r)
         }
