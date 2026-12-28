@@ -216,8 +216,15 @@ func makeServiceChecks() -> [Check] { [
         }
         func image(_ app: URL) async throws -> URL {
             let dmg = root.appendingPathComponent(UUID().uuidString + ".dmg")
-            let r = try await Exec.run("/usr/bin/hdiutil", ["create", "-srcfolder", app.deletingLastPathComponent().path, "-format", "UDRO", dmg.path], timeout: 60)
-            expectEqual(r.code, 0); return dmg
+            // hdiutil now and then fails on a busy Mac (GitHub's, mostly) and works when asked again.
+            var said = ""
+            for attempt in 1...4 {
+                let r = try await Exec.run("/usr/bin/hdiutil", ["create", "-ov", "-srcfolder", app.deletingLastPathComponent().path, "-format", "UDRO", dmg.path], timeout: 60)
+                if r.code == 0 { return dmg }
+                said = r.output
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
+            }
+            throw EngineError.requestFailed("hdiutil made no disk image: \(said)")
         }
         func version(_ app: URL) -> String? { NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"] as? String }
         let mine = try await make("installed", version: "0.1.0")
