@@ -142,6 +142,8 @@ func makeCustomEngineChecks() -> [Check] { [
         h = hints("srv", "\0--model\0--port\0--host\0--ctx-size\0")
         expectEqual(h.arguments, "--model {model} --host 127.0.0.1 --port {port} --ctx-size {context}")
         expectEqual(hints("fork", "\0llama_model_loader\0general.architecture\0qwen2\0").kinds, [])   // built on llama.cpp
+        expectEqual(hints("many", "\0usage: many MODEL [--port N] [--agents N]\0--port \0--agents \0").arguments, "{model} --port {port} --agents {requests}")
+        expectEqual(CustomEngine(arguments: "--agents {requests}").expand(model: "m", port: 1, context: 1, requests: 8), ["--agents", "8"])
         // One that packs itself says nothing: its instructions do.
         h = hints("koboldcpp-mac-arm64", "\0packed\0", readme: "Load GGUF with `./koboldcpp-mac-arm64 --model /path/to/model.gguf`\nA custom `--port` changes it.")
         expectEqual(h.arguments, "--model {model} --port {port}")

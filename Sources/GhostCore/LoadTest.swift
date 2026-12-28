@@ -1,0 +1,126 @@
+import Foundation
+
+/// What one round of a comparison did: some number of requests sent to a model together.
+public struct LoadLevel: Codable, Sendable, Hashable, Identifiable {
+    public var requests: Int
+    public var finished = 0
+    public var failed = 0
+    public var tokens = 0
+    /// From sending them to the last answer.
+    public var seconds: Double = 0
+    /// Every answer's tokens over that time.
+    public var tokensPerSecond: Double?
+    /// The middle request's own speed once it began.
+    public var eachTokensPerSecond: Double?
+    /// How long the unluckiest request waited for its first word.
+    public var longestWait: Double?
+    public var memoryBytes: UInt64?
+    /// Why the first of the failed ones failed, or why the round was stopped.
+    public var problem: String?
+    public var id: Int { requests }
+    public init(requests: Int) { self.requests = requests }
+}
+
+/// Follows requests while they are answered. Written by the requests, read by the screen as often as it likes.
+public final class LoadMeter: Sendable {
+    public enum Stage: String, Codable, Sendable { case waiting, writing, done, failed }
+    public struct Snapshot: Sendable {
+        public var stages: [Stage]
+        /// Pieces of answer received: about a token each.
+        public var pieces = 0
+        /// The first request's answer.
+        public var thinking = ""
+        public var text = ""
+        public var stats: RouterChat.Stats?
+        public var error: String?
+    }
+    private let box: LockedBox<Snapshot>
+    public init(requests: Int) { box = LockedBox(Snapshot(stages: Array(repeating: .waiting, count: requests))) }
+    public var now: Snapshot { box.get() }
+
+    func hear(_ i: Int, _ e: RouterChat.Event) {
+        box.update { s in
+            switch e {
+            case .thinking(let t): s.pieces += 1; s.stages[i] = .writing; if i == 0 { s.thinking += t }
+            case .text(let t): s.pieces += 1; s.stages[i] = .writing; if i == 0 { s.text += t }
+            case .done(let d): s.stages[i] = .done; if i == 0 { s.stats = d }
+            }
+        }
+    }
+    func fail(_ i: Int, _ why: String) { box.update { s in s.stages[i] = .failed; if i == 0 { s.error = why } } }
+}
+
+/// Sends a model several requests together and measures how it copes.
+public enum LoadTest {
+    public static let most = 64
+    /// The longest answer in a round of several: long enough to time, and the same work for every engine.
+    public static let answerTokens = 256
+    /// Room one request takes in the engine's memory of the conversation: the opening, a task and its answer.
+    public static let tokensEach = 2048
+
+    /// 1, 2, 4, 8… and the number itself.
+    public static func steps(to n: Int) -> [Int] {
+        var out: [Int] = [], k = 1
+        while k < n { out.append(k); k *= 2 }
+        return out + [max(1, n)]
+    }
+
+    /// What each request asks. One is the task alone, unless it is measured against several (`shared`); several share a long opening and end differently, as
+    /// agents working on one project do.
+    public static func prompts(_ task: String, requests n: Int, shared: Bool = false) -> [String] {
+        guard n > 1 || shared else { return [task] }
+        return (1...n).map { opening + "\n\nYou are agent \($0) of \(n). Begin with a line naming what agent \($0) looks at first.\nYour task: " + task }
+    }
+
+    static let opening: String = {
+        let parts = ["Accounts", "Billing", "Catalog", "Delivery", "Events", "Forms", "Gateway", "History", "Imports", "Journal", "Keys", "Ledger", "Messages", "Notices", "Orders", "Payments"]
+        let rules = ["keeps its own tables and never reads another part's", "answers within 200 ms or returns what it has so far", "writes one line to the log for each change", "takes dates in UTC and shows them in the reader's own time zone"]
+        let files = parts.enumerated().map { i, p in
+            "- \(p.lowercased())/service.py, \(p.lowercased())/store.py and \(p.lowercased())/tests.py: the \(p) part. It \(rules[i % rules.count]). Its owner reviews every change to its public functions."
+        }
+        return "Several agents work on one project at the same time. These notes are the same for all of them.\n\nThe parts of the project:\n" + files.joined(separator: "\n")
+            + "\n\nHow we write code: small functions with a docstring; type hints on everything public; no new dependencies; errors say what to do next; a test for each bug that is fixed."
+    }()
+
+    /// Sends every prompt at once and waits for all the answers. Cancelling stops them.
+    public static func round(model: String, prompts: [String], maxTokens: Int? = nil, port: Int, client: String, meter: LoadMeter) async -> LoadLevel {
+        let n = prompts.count, began = Date()
+        let limit = maxTokens ?? (n > 1 ? answerTokens : RouterChat.answerTokenLimit)
+        var level = LoadLevel(requests: n), all: [RouterChat.Stats] = []
+        await withTaskGroup(of: (RouterChat.Stats?, String?).self) { group in
+            for (i, prompt) in prompts.enumerated() {
+                group.addTask {
+                    do {
+                        var stats: RouterChat.Stats?
+                        for try await e in RouterChat.stream(model: model, messages: [.init(role: "user", content: prompt)], maxTokens: limit, temperature: 0, port: port, client: client) {
+                            if case .done(let s) = e {
+                                // An engine that hangs up without a word has not answered.
+                                guard (s.completionTokens ?? 0) > 0 else { break }
+                                stats = s
+                            }
+                            meter.hear(i, e)
+                        }
+                        if stats == nil, !Task.isCancelled { throw EngineError.requestFailed("The engine ended without an answer.") }
+                        return (stats, nil)
+                    } catch {
+                        if Task.isCancelled { return (nil, nil) }
+                        meter.fail(i, error.localizedDescription)
+                        return (nil, error.localizedDescription)
+                    }
+                }
+            }
+            for await (stats, error) in group {
+                if let stats { all.append(stats) }
+                if let error { level.failed += 1; if level.problem == nil { level.problem = error } }
+            }
+        }
+        level.seconds = Date().timeIntervalSince(began)
+        level.finished = all.count
+        level.tokens = all.reduce(0) { $0 + ($1.completionTokens ?? 0) }
+        if level.tokens > 0, level.seconds > 0 { level.tokensPerSecond = Double(level.tokens) / level.seconds }
+        let speeds = all.compactMap(\.tokensPerSecond).sorted()
+        if !speeds.isEmpty { level.eachTokensPerSecond = speeds[speeds.count / 2] }
+        level.longestWait = all.compactMap(\.timeToFirstToken).max()
+        return level
+    }
+}

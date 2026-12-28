@@ -8,7 +8,7 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     public var name: String
     /// Where the program is.
     public var program: String
-    /// Its start options, with {model}, {port} and {context} where Ghost State fills them in.
+    /// Its start options, with {model}, {port}, {context} and {requests} (how many to answer at once) where Ghost State fills them in.
     public var arguments: String
     /// "gguf", "mlx" or both.
     public var formats: [String]
@@ -53,11 +53,12 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     }
 
     /// The words the program is started with. A path with spaces stays one word.
-    public func expand(model: String, port: Int, context: Int) -> [String] {
+    public func expand(model: String, port: Int, context: Int, requests: Int = 4) -> [String] {
         (Self.words(arguments) ?? []).map {
             // The model last, so nothing inside its path is taken for a blank to fill.
             $0.replacingOccurrences(of: "{port}", with: String(port))
                 .replacingOccurrences(of: "{context}", with: String(context))
+                .replacingOccurrences(of: "{requests}", with: String(requests))
                 .replacingOccurrences(of: "{model}", with: model)
         }
     }
@@ -149,7 +150,7 @@ public struct CustomAdapter: EngineAdapter {
 
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
         LaunchSpec(executable: engine.program,
-                   arguments: engine.expand(model: model.path, port: port, context: options.contextTokens ?? Self.context) + options.extraArguments,
+                   arguments: engine.expand(model: model.path, port: port, context: options.contextTokens ?? Self.context, requests: options.parallel ?? 4) + options.extraArguments,
                    workingDirectory: (engine.program as NSString).deletingLastPathComponent)
     }
 

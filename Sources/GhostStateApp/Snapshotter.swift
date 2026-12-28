@@ -62,6 +62,15 @@ final class UnseenWindow: NSWindow {
                 NSApp.terminate(nil)
             }
             if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
+            // GHOSTSTATE_SNAPSHOT_COMPARE=engine,engine,requests,seconds,WxH: Compare as it looks that long after the smallest model both run was started on each.
+            if let a = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_COMPARE"]?.split(separator: ",").map(String.init), a.count == 5 {
+                let wh = a[4].split(separator: "x").compactMap { Double($0) }
+                if let m = app.textModels.filter({ $0.engines.contains(a[0]) && $0.engines.contains(a[1]) }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
+                    let view = CompareView(auto: (CompareSide(model: m.name, engine: a[0]), CompareSide(model: m.name, engine: a[1]), Int(a[2]) ?? 1))
+                    await render(view.environment(app).background(Spectral.canvas), size: NSSize(width: wh[0], height: wh[1]), to: "\(dir)/compare.png", light: true, settle: Double(a[3]) ?? 5)
+                } else { print("no model runs on both") }
+                NSApp.terminate(nil)
+            }
             // GHOSTSTATE_SNAPSHOT_LINK=link: the form as a project's likeliest file leaves it, and tried for real when GHOSTSTATE_SNAPSHOT_TEST is set.
             if let link = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_LINK"] {
                 do {

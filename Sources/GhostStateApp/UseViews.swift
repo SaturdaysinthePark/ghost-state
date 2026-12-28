@@ -530,63 +530,6 @@ struct SuiteGrid: View {
     }
 }
 
-/// The two answers side by side in numbers, the better one in each row marked.
-struct ResultStrip: View {
-    let left: (String, RouterChat.Stats)
-    let right: (String, RouterChat.Stats)
-    /// Load time and memory for each side, when Compare started them itself.
-    var measures: (CompareMeasure?, CompareMeasure?) = (nil, nil)
-    var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-            GridRow {
-                Text("")
-                Text(left.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                Text(right.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-            }
-            row("Speed", left.1.tokensPerSecond, right.1.tokensPerSecond, higherIsBetter: true) { Fmt.tps($0) }
-            row("First token", left.1.timeToFirstToken, right.1.timeToFirstToken, higherIsBetter: false) { String(format: "%.2f s", $0) }
-            // An answer that was cut off is not a faster one.
-            let cut = left.1.stoppedAtLimit == true || right.1.stoppedAtLimit == true
-            row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: cut ? nil : false) { String(format: "%.1f s", $0) }
-            if cut {
-                GridRow {
-                    Text("Finished").foregroundStyle(.secondary)
-                    ForEach([left.1, right.1], id: \.self) { s in
-                        if s.stoppedAtLimit == true { Label("Cut off at its length limit", systemImage: "scissors").foregroundStyle(Spectral.amber) } else { Text("Yes") }
-                    }
-                }
-            }
-            row("Answer length", left.1.completionTokens.map(Double.init), right.1.completionTokens.map(Double.init), higherIsBetter: nil) { "\(Int($0)) tokens" }
-            if measures.0?.loadSeconds != nil || measures.1?.loadSeconds != nil {
-                row("Load time", measures.0?.loadSeconds, measures.1?.loadSeconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
-            }
-            if measures.0?.memoryBytes != nil || measures.1?.memoryBytes != nil {
-                row("Memory", measures.0?.memoryBytes.map { Double($0) }, measures.1?.memoryBytes.map { Double($0) }, higherIsBetter: false) { Fmt.memory(UInt64($0)) }
-            }
-        }
-        .font(.callout)
-        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
-    }
-
-    @ViewBuilder private func row(_ title: String, _ a: Double?, _ b: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            cell(a, other: b, higherIsBetter: higherIsBetter, f)
-            cell(b, other: a, higherIsBetter: higherIsBetter, f)
-        }
-    }
-
-    @ViewBuilder private func cell(_ v: Double?, other: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
-        if let v {
-            let wins = higherIsBetter.flatMap { h in other.map { h ? v > $0 * 1.05 : v < $0 * 0.95 } } ?? false
-            HStack(spacing: 4) {
-                Text(f(v)).monospacedDigit()
-                if wins { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.mint) }
-            }
-        } else { Text("—").foregroundStyle(.tertiary) }
-    }
-}
-
 struct StatsLine: View {
     let stats: RouterChat.Stats
     var body: some View {
@@ -621,6 +564,13 @@ struct CompareMeasure: Codable, Hashable {
     var engine: String?
     var loadSeconds: Double?
     var memoryBytes: UInt64?
+    /// The most it held while answering.
+    var peakBytes: UInt64?
+    /// Tokens per second all through the newest round, one figure every `trailStep` seconds.
+    var trail: [Double]?
+    /// Each round of several requests at once.
+    var levels: [LoadLevel]?
+    static let trailStep = 0.5
 }
 
 struct SavedComparison: Identifiable, Codable, Hashable {
@@ -675,6 +625,12 @@ struct CompareView: View {
     @State private var measures: [String: CompareMeasure] = [:]
     @State private var prompt = "Write a Python function that returns the n-th Fibonacci number iteratively, with a docstring and two doctests."
     @State private var results: [String: ChatTurn] = [:]
+    /// How many requests to send together, and whether to try fewer first.
+    @State private var requests = 1
+    @State private var stepUp = true
+    /// The most sent together so far, which the figures are about.
+    @State private var shown = 1
+    @State private var stages: [String: [LoadMeter.Stage]] = [:]
     @State private var running: String?
     @State private var task: Task<Void, Never>?
     @State private var suite: [String: [CodingSuite.Result]] = [:]
@@ -694,6 +650,9 @@ struct CompareView: View {
         return leftSide.key == rightSide.key ? "Both sides are the same. Change one side's engine or context." : nil
     }
 
+    /// Pictures only: sides and requests to run as soon as it opens.
+    var auto: (left: CompareSide, right: CompareSide, requests: Int)?
+
     var body: some View {
         HStack(spacing: 0) {
             savedList.frame(width: 200)
@@ -705,6 +664,11 @@ struct CompareView: View {
         .navigationTitle("Compare")
         .onAppear {
             saved = SavedComparison.loadAll()
+            if let auto {
+                left = auto.left.model; leftEngine = auto.left.engine; right = Self.sameAsLeft; rightEngine = auto.right.engine; requests = auto.requests
+                Task { try? await Task.sleep(for: .milliseconds(300)); run() }
+                return
+            }
             guard left.isEmpty && right.isEmpty else { return }
             // Files only (Apple's built-in model has no size to weigh), smallest first: each runs alone.
             let files = app.textModels.filter { $0.sizeBytes > 0 }
@@ -750,7 +714,7 @@ struct CompareView: View {
         VStack(spacing: 0) {
             Button {
                 stopAll()
-                results = [:]; suite = [:]; measures = [:]; currentID = nil; selection = nil
+                results = [:]; suite = [:]; measures = [:]; stages = [:]; shown = 1; currentID = nil; selection = nil
             } label: {
                 Label("New Comparison", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
             }
@@ -798,6 +762,9 @@ struct CompareView: View {
         results = c.answers
         suite = c.suite
         measures = c.measures ?? [:]
+        stages = [:]
+        shown = measures.values.flatMap { $0.levels ?? [] }.map(\.requests).max() ?? 1
+        requests = shown
     }
 
     private func delete(_ c: SavedComparison) {
@@ -810,7 +777,7 @@ struct CompareView: View {
     private func detachIfChanged() {
         guard let id = currentID, let c = saved.first(where: { $0.id == id }),
               (c.sides ?? c.models.map { CompareSide(model: $0) }) != sides else { return }
-        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]
+        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]; stages = [:]; shown = 1
     }
 
     /// Saves what is on screen: a new record, or the open one when the prompt and models match.
@@ -852,10 +819,9 @@ struct CompareView: View {
             }
             .frame(minHeight: 0, maxHeight: .infinity)
             if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
-            if let a = results[leftSide.key]?.stats, let b = results[rightSide.key]?.stats, running == nil {
-                ResultStrip(left: (sideTitle(leftSide), a), right: (sideTitle(rightSide), b),
-                            measures: (measures[leftSide.key], measures[rightSide.key]))
-            }
+            ComparePanel(left: panelSide(leftSide, other: rightSide), right: panelSide(rightSide, other: leftSide), requests: shown, running: running != nil)
+                .frame(minHeight: 0, maxHeight: .infinity)
+            options
             // The prompt sits at the bottom, as in Chat, so the answers get the middle of the screen.
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("Ask both the same thing", text: $prompt, axis: .vertical)
@@ -915,8 +881,9 @@ struct CompareView: View {
                     .font(.caption).foregroundStyle(Spectral.inkSecondary)
             }
             ScrollView {
-                Group {
+                VStack(alignment: .leading, spacing: 6) {
                     if let r = results[side.key] {
+                        if shown > 1 { Text("The first request's answer, kept to \(LoadTest.answerTokens) tokens").font(.caption).foregroundStyle(Spectral.inkTertiary) }
                         TurnView(turn: r)
                     } else if running == side.key {
                         HStack { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(Spectral.inkSecondary) }
@@ -933,7 +900,7 @@ struct CompareView: View {
 
     /// Starts a side's model on its engine and context, and notes how long that took. Returns the
     /// engine it runs on, or nil (with the reason in `results`) when it could not start.
-    private func prepare(_ side: CompareSide) async -> String? {
+    private func prepare(_ side: CompareSide, requests: Int = 1) async -> String? {
         guard let model = app.textModels.first(where: { $0.name == side.model }) else {
             results[side.key] = ChatTurn(role: "assistant", text: "", error: "\(side.model) is no longer on this Mac.")
             return nil
@@ -943,8 +910,14 @@ struct CompareView: View {
             return nil
         }
         let context = side.context ?? app.router.routerModelContext?[model.id] ?? app.router.routerContextTokens ?? 32768
+        var options = LaunchOptions(contextTokens: context)
+        if requests > 1 {
+            options.parallel = requests
+            // Most engines share one memory of the conversation between all the requests; the person's own are given what was chosen.
+            if app.engines.first(where: { $0.id == engine })?.custom == nil, side.context == nil { options.contextTokens = max(context, requests * LoadTest.tokensEach) }
+        }
         do {
-            let seconds = try await app.startAndWait(model, on: engine, options: LaunchOptions(contextTokens: context))
+            let seconds = try await app.startAndWait(model, on: engine, options: options)
             measures[side.key] = CompareMeasure(engine: engine, loadSeconds: seconds)
             return engine
         } catch is CancellationError {
@@ -979,36 +952,129 @@ struct CompareView: View {
         }
     }
 
+    /// Asks each side in turn, following it as it answers.
     private func run() {
-        results = [:]; measures = [:]
+        results = [:]; measures = [:]; stages = [:]
         let sides = sides, text = prompt, port = app.routerPort
+        let rounds = requests == 1 ? [1] : stepUp ? LoadTest.steps(to: requests) : [requests]
+        shown = rounds[0]
         task = Task {
             for side in sides {
                 if Task.isCancelled { break }
-                let m = side.key
-                running = m
+                running = side.key
                 // Start this side's exact setup first: the router then answers on it.
-                guard let engine = await prepare(side) else { continue }
-                results[m] = ChatTurn(role: "assistant", text: "")
-                do {
-                    for try await event in RouterChat.stream(model: side.model, messages: [.init(role: "user", content: text)], temperature: 0, port: port, client: "Ghost State Compare") {
-                        switch event {
-                        case .thinking(let t): results[m]?.thinking += t
-                        case .text(let t): results[m]?.text += t
-                        case .done(let s): results[m]?.stats = s
-                        }
+                guard let engine = await prepare(side, requests: requests) else { continue }
+                let strained = app.state.map { $0.system.pressure != .normal } ?? false
+                for n in rounds {
+                    if Task.isCancelled { break }
+                    if n > 1, !strained, app.state?.system.pressure == .warning || app.state?.system.pressure == .critical {
+                        var l = LoadLevel(requests: n); l.problem = "Stopped before \(n) at once: this Mac is running short of memory."
+                        measures[side.key]?.levels?.append(l)
+                        break
                     }
-                } catch is CancellationError {
-                } catch {
-                    results[m]?.error = error.localizedDescription
+                    await round(n, side: side, engine: engine, text: text, port: port)
                 }
-                // Memory once it has answered, so the context it filled is counted.
-                measures[m]?.memoryBytes = await app.engineMemory(engine)
             }
             let finished = !Task.isCancelled
             running = nil
             task = nil
             if finished { save() }
         }
+    }
+
+    /// One round: `n` requests sent together, drawn while they are answered.
+    private func round(_ n: Int, side: CompareSide, engine: String, text: String, port: Int) async {
+        let key = side.key, meter = LoadMeter(requests: n), several = requests > 1
+        shown = max(shown, n)
+        results[key] = ChatTurn(role: "assistant", text: "")
+        measures[key]?.trail = []
+        let work = Task { await LoadTest.round(model: side.model, prompts: LoadTest.prompts(text, requests: n, shared: several), maxTokens: several ? LoadTest.answerTokens : nil, port: port, client: "Ghost State Compare", meter: meter) }
+        let ended = LockedBox(false)
+        Task { _ = await work.value; ended.set(true) }
+        var counts = [0], stopped: String?, ticks = 0, peak: UInt64 = 0
+        while !ended.get() {
+            try? await Task.sleep(for: .milliseconds(250))
+            if Task.isCancelled { work.cancel(); _ = await work.value; return }
+            ticks += 1
+            show(meter.now, key)
+            if ticks % 2 == 0 {
+                counts.append(meter.now.pieces)
+                // Over the last second, so one late piece doesn't make it jump.
+                let back = max(0, counts.count - 3)
+                measures[key]?.trail?.append(Double(counts[counts.count - 1] - counts[back]) / (Double(counts.count - 1 - back) * CompareMeasure.trailStep))
+                if let now = app.engines.first(where: { $0.id == engine })?.footprintBytes { peak = max(peak, now); measures[key]?.memoryBytes = now }
+            }
+            if n > 1, stopped == nil, app.state?.system.pressure == .critical {
+                stopped = "Stopped at \(n) at once: this Mac ran short of memory."
+                work.cancel()
+            }
+        }
+        var level = await work.value
+        let end = meter.now
+        show(end, key)
+        results[key]?.stats = end.stats
+        // Several are kept short on purpose.
+        if several { results[key]?.stats?.stoppedAtLimit = nil }
+        results[key]?.error = end.error
+        // Pieces are about a token each; now the real count is known.
+        if end.pieces > 0, level.tokens > 0 {
+            let k = Double(level.tokens) / Double(end.pieces)
+            measures[key]?.trail = measures[key]?.trail?.map { $0 * k }
+        }
+        // Memory once it has answered, so the context it filled is counted.
+        let memory = await app.engineMemory(engine)
+        if let memory { measures[key]?.memoryBytes = memory; peak = max(peak, memory) }
+        measures[key]?.peakBytes = max(peak, measures[key]?.peakBytes ?? 0)
+        if several {
+            level.memoryBytes = memory
+            if let stopped { level.problem = stopped }
+            measures[key]?.levels = (measures[key]?.levels ?? []) + [level]
+        }
+    }
+
+    private func show(_ s: LoadMeter.Snapshot, _ key: String) {
+        if stages[key] != s.stages { stages[key] = s.stages }
+        guard results[key]?.text != s.text || results[key]?.thinking != s.thinking else { return }
+        results[key]?.text = s.text
+        results[key]?.thinking = s.thinking
+    }
+
+    private func panelSide(_ side: CompareSide, other: CompareSide) -> ComparePanel.Side {
+        let m = measures[side.key], r = results[side.key], st = stages[side.key] ?? []
+        let state: String
+        if running == side.key {
+            state = r == nil ? "Starting…" : st.allSatisfy { $0 == .waiting } ? "Reading the prompt…" : r?.text.isEmpty == true && r?.thinking.isEmpty == false ? "Thinking…" : "Answering…"
+        } else if r?.error != nil { state = "Failed" }
+        else if r?.stats != nil || m?.levels != nil { state = "Finished" }
+        else { state = running != nil ? "Waiting its turn" : "Not run yet" }
+        // The model's name only when it tells the sides apart.
+        let engine = (m?.engine ?? (side.engine.isEmpty ? nil : side.engine)).map(app.engineName)
+        let title = side.model == other.model ? [engine ?? "Ghost State picks", side.context.map { "\($0 / 1024)K" }].compactMap { $0 }.joined(separator: ", ") : sideTitle(side)
+        return .init(title: title, measure: m, stats: r?.stats, stages: st, state: state)
+    }
+
+    /// An engine of the person's own that isn't told how many requests to expect.
+    private var untold: String? {
+        guard requests > 1 else { return nil }
+        let e = sides.compactMap { s in app.engines.first { $0.id == s.engine }?.custom }.first { !$0.arguments.contains("{requests}") }
+        return e.map { "\($0.name) isn't told how many to expect. If it has an option for that, add it to its start options with {requests}." }
+    }
+
+    private var options: some View {
+        FlowRow(spacing: 12) {
+            HStack(spacing: 6) {
+                Text("Requests at once").help("How many copies of the question are sent together. They share a long opening and end differently, like agents working on one project; each answer stops at \(LoadTest.answerTokens) tokens, so both engines do the same work.")
+                TextField("Requests at once", value: Binding { requests } set: { requests = min(max(1, $0), LoadTest.most) }, format: .number)
+                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 46)
+                Stepper("Requests at once", value: $requests, in: 1...LoadTest.most).labelsHidden()
+            }
+            Toggle(requests > 1 ? "Step up to it: \(LoadTest.steps(to: requests).map(String.init).joined(separator: ", "))" : "Step up to it", isOn: $stepUp)
+                .toggleStyle(.checkbox).disabled(requests == 1).frame(height: 24)
+                .help("Tries fewer first, and charts how each engine copes as more arrive.")
+            if let why = notReady { Text(why).foregroundStyle(Spectral.amber) }
+            else if let untold { Text(untold).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
+        }
+        .font(.callout)
+        .disabled(task != nil || suiteTask != nil)
     }
 }

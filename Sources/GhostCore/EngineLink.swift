@@ -164,6 +164,7 @@ public struct EngineHints: Sendable, Hashable {
         if has("--host", from) { words += ["--host", "127.0.0.1"] }
         if has("--port", from) { words += ["--port", "{port}"] }
         if let c = contexts.first(where: { has($0, from) }) { words += [c, "{context}"] }
+        if let r = ["--agents", "--parallel", "--max-num-seqs", "--max-concurrent-requests"].first(where: { has($0, from) }) { words += [r, "{requests}"] }
         h.arguments = words.joined(separator: " ")
 
         let all = texts + [doc]

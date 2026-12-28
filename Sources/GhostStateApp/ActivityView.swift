@@ -375,7 +375,8 @@ struct CompareRow: View {
     }
 
     private var verdict: String? {
-        let speeds = sides.map { comparison.answers[$0.key]?.stats?.tokensPerSecond }
+        // Several at once: how much all of them got done together.
+        let speeds = sides.map { comparison.measures?[$0.key]?.levels?.last?.tokensPerSecond ?? comparison.answers[$0.key]?.stats?.tokensPerSecond }
         guard speeds.count == 2, let a = speeds[0], let b = speeds[1], a > 0, b > 0 else { return nil }
         let fast = a >= b ? 0 : 1, by = (max(a, b) / min(a, b) - 1) * 100
         return by < 3 ? "about the same speed" : "\(label(sides[fast])) \(Int(by.rounded()))% faster"

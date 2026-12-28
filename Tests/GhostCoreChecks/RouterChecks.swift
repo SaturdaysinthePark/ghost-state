@@ -191,6 +191,44 @@ func makeRouterChecks() -> [Check] { [
         expectEqual([thinking, text], ["hmm", "Hello"])
         expect(stats?.thinkingSeconds != nil, "how long it thought is known")
     }),
+    ("compare: requests are sent together, share their opening, and a failed one is counted", {
+        expectEqual(LoadTest.steps(to: 1), [1]); expectEqual(LoadTest.steps(to: 8), [1, 2, 4, 8]); expectEqual(LoadTest.steps(to: 12), [1, 2, 4, 8, 12])
+        expectEqual(LoadTest.prompts("task", requests: 1), ["task"])
+        expect(LoadTest.prompts("task", requests: 1, shared: true)[0].count > 2000, "one measured against several does the same work")
+        let ps = LoadTest.prompts("Write it.", requests: 12)
+        expectEqual(Set(ps).count, 12)
+        expect(ps[0].commonPrefix(with: ps[11]).count > 2000, "they share a long opening")
+        let together = LockedBox(0), most = LockedBox(0)
+        let server = HTTPServer(port: 0) { req in
+            let body = String(decoding: req.body, as: UTF8.self)
+            if body.contains("agent 3 of") { return .error(500, "no room") }
+            together.update { $0 += 1 }
+            let n = together.get(); most.update { $0 = max($0, n) }
+            let stream = AsyncStream<String> { c in
+                Task {
+                    for _ in 0..<5 { try? await Task.sleep(nanoseconds: 60_000_000); c.yield(#"{"choices":[{"delta":{"content":"a "}}]}"#) }
+                    together.update { $0 -= 1 }
+                    c.yield(#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":10}}"#); c.yield("[DONE]"); c.finish()
+                }
+            }
+            return .init(status: 200, body: .events(stream))
+        }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        let meter = LoadMeter(requests: 12)
+        let l = await LoadTest.round(model: "m", prompts: ps, port: port, client: "t", meter: meter)
+        expectEqual([l.requests, l.finished, l.failed, l.tokens], [12, 11, 1, 110])
+        expectEqual(most.get(), 11)   // none waited for another
+        expect(l.problem != nil && (l.tokensPerSecond ?? 0) > 0 && (l.longestWait ?? 0) >= 0.05, "\(l)")
+        let s = meter.now
+        expectEqual(s.stages[2], .failed); expectEqual(s.stages.filter { $0 == .done }.count, 11)
+        expectEqual(s.pieces, 55); expectEqual(s.text, "a a a a a ")
+        // Stopped: it ends soon, and nothing counts as failed.
+        let stopped = Task { await LoadTest.round(model: "m", prompts: ["x", "y"], port: port, client: "t", meter: LoadMeter(requests: 2)) }
+        try await Task.sleep(nanoseconds: 90_000_000); stopped.cancel()
+        let s2 = await stopped.value
+        expectEqual([s2.finished, s2.failed], [0, 0])
+    }),
     ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
         for tool in ConnectGuide.Tool.allCases {
             let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)
