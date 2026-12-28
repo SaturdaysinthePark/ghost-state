@@ -6,6 +6,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 - **Add Engine**: use an engine Ghost State doesn't include. On the Engines page, choose its program, say how it is started and which models it reads, and press Test: Ghost State starts it, asks one question, measures it and stops it, and says in plain words what went wrong if it fails. Once added it starts, stops and is measured like the others. A program in Downloads is copied to Ghost State's engines folder, so the download can be deleted.
 - **Add an engine from a GitHub link**: paste it, and Ghost State finds the download for Apple Silicon, checks it against GitHub's checksum, and suggests the start options and the models it reads from the program and its instructions, without running it.
+- **Compare** shows the memory each side used, where it said 0 MB, and says when an answer was cut off instead of calling it faster. Thinking sent inside `<think>` tags is folded away in Chat and Compare.
 
 ## 0.3.5-beta.1 (for testers)
 

@@ -393,6 +393,8 @@ public enum RouterChat {
         public var tokensPerSecond: Double?
         /// The engine stopped because it reached the token limit, not because the answer was finished.
         public var stoppedAtLimit: Bool?
+        /// How long the model thought before its answer began.
+        public var thinkingSeconds: Double?
     }
 
     /// The most a chat answer may run to. Engines differ when none is sent (mlx_lm.server stops at 512),
@@ -416,6 +418,12 @@ public enum RouterChat {
                 var chunks = 0
                 var usage: (Int?, Int?) = (nil, nil)
                 var stoppedAtLimit = false
+                var tags = ThinkTags()
+                var thought: Date?, answered: Date?
+                func say(_ part: (thinking: String, text: String)) {
+                    if !part.thinking.isEmpty { if thought == nil { thought = Date() }; continuation.yield(.thinking(part.thinking)) }
+                    if !part.text.isEmpty { if answered == nil { answered = Date() }; continuation.yield(.text(part.text)) }
+                }
                 do {
                     for try await line in HTTPClient.streamLines(url, json: request, timeout: 3600, headers: ["X-GhostState-Client": client]) {
                         if line.hasPrefix("status: ") {
@@ -444,15 +452,16 @@ public enum RouterChat {
                             if let r = delta[key]?.stringValue, !r.isEmpty {
                                 if first == nil { first = Date() }
                                 chunks += 1
-                                continuation.yield(.thinking(r))
+                                say((r, ""))
                             }
                         }
                         if let t = delta["content"]?.stringValue, !t.isEmpty {
                             if first == nil { first = Date() }
                             chunks += 1
-                            continuation.yield(.text(t))
+                            say(tags.take(t))
                         }
                     }
+                    say(tags.finish())
                     let end = Date()
                     let tokens = usage.1 ?? chunks
                     let decode = first.map { end.timeIntervalSince($0) } ?? 0
@@ -460,7 +469,8 @@ public enum RouterChat {
                                                    timeToFirstToken: first.map { $0.timeIntervalSince(t0) },
                                                    seconds: end.timeIntervalSince(t0),
                                                    tokensPerSecond: decode > 0 ? Double(max(0, tokens - 1)) / decode : nil,
-                                                   stoppedAtLimit: stoppedAtLimit ? true : nil)))
+                                                   stoppedAtLimit: stoppedAtLimit ? true : nil,
+                                                   thinkingSeconds: thought.map { (answered ?? end).timeIntervalSince($0) })))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

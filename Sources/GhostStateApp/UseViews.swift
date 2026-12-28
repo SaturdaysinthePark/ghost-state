@@ -545,13 +545,23 @@ struct ResultStrip: View {
             }
             row("Speed", left.1.tokensPerSecond, right.1.tokensPerSecond, higherIsBetter: true) { Fmt.tps($0) }
             row("First token", left.1.timeToFirstToken, right.1.timeToFirstToken, higherIsBetter: false) { String(format: "%.2f s", $0) }
-            row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
+            // An answer that was cut off is not a faster one.
+            let cut = left.1.stoppedAtLimit == true || right.1.stoppedAtLimit == true
+            row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: cut ? nil : false) { String(format: "%.1f s", $0) }
+            if cut {
+                GridRow {
+                    Text("Finished").foregroundStyle(.secondary)
+                    ForEach([left.1, right.1], id: \.self) { s in
+                        if s.stoppedAtLimit == true { Label("Cut off at its length limit", systemImage: "scissors").foregroundStyle(Spectral.amber) } else { Text("Yes") }
+                    }
+                }
+            }
             row("Answer length", left.1.completionTokens.map(Double.init), right.1.completionTokens.map(Double.init), higherIsBetter: nil) { "\(Int($0)) tokens" }
             if measures.0?.loadSeconds != nil || measures.1?.loadSeconds != nil {
                 row("Load time", measures.0?.loadSeconds, measures.1?.loadSeconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
             }
             if measures.0?.memoryBytes != nil || measures.1?.memoryBytes != nil {
-                row("Memory", measures.0?.memoryBytes.map(Double.init), measures.1?.memoryBytes.map(Double.init), higherIsBetter: false) { Fmt.memory(UInt64($0)) }
+                row("Memory", measures.0?.memoryBytes.map { Double($0) }, measures.1?.memoryBytes.map { Double($0) }, higherIsBetter: false) { Fmt.memory(UInt64($0)) }
             }
         }
         .font(.callout)

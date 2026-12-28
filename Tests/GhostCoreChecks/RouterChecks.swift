@@ -163,6 +163,34 @@ func makeRouterChecks() -> [Check] { [
         expect(text == "Once upon a time", text)
         expect(stats?.stoppedAtLimit == true, "a reply cut at the length limit is not marked: \(String(describing: stats))")
     }),
+    ("chat: thinking sent inside <think> tags is told apart from the answer, however it is cut up", {
+        func sorted(_ whole: String, by n: Int) -> [String] {
+            var t = ThinkTags(), out = ["", ""], rest = Substring(whole)
+            while !rest.isEmpty { let p = t.take(String(rest.prefix(n))); out[0] += p.thinking; out[1] += p.text; rest = rest.dropFirst(n) }
+            let p = t.finish()
+            return [out[0] + p.thinking, out[1] + p.text]
+        }
+        for n in [1, 2, 3, 5, 8, 100] {
+            expectEqual(sorted("\n<think>\nIs a < b? </thin\n</think>\n\nYes, <b>.", by: n), ["Is a < b? </thin\n", "Yes, <b>."])
+            expectEqual(sorted("<think>\nstill going </th", by: n), ["still going </th", ""])     // cut off while thinking
+            expectEqual(sorted("Use <think> tags.</think>", by: n), ["", "Use <think> tags.</think>"])
+            expectEqual(sorted("<thin air", by: n), ["", "<thin air"])
+            expectEqual(sorted("  indented\n", by: n), ["", "  indented\n"])
+            expectEqual(sorted("<think>\n\n</think>\n\nHi", by: n), ["", "Hi"])
+        }
+        let server = HTTPServer(port: 0) { _ in
+            let lines = ["<thi", "nk>hm", "m</think>", "\n\nHello"].map { "data: {\"choices\":[{\"delta\":{\"content\":\"\($0.replacingOccurrences(of: "\n", with: "\\n"))\"}}]}" }
+            return HTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream"], body: .data(Data((lines + ["data: [DONE]", ""]).joined(separator: "\n\n").utf8)))
+        }
+        let port = Int(try server.start())
+        defer { server.stop() }
+        var thinking = "", text = "", stats: RouterChat.Stats?
+        for try await e in RouterChat.stream(model: "m", messages: [.init(role: "user", content: "hi")], port: port) {
+            switch e { case .thinking(let t): thinking += t; case .text(let t): text += t; case .done(let s): stats = s }
+        }
+        expectEqual([thinking, text], ["hmm", "Hello"])
+        expect(stats?.thinkingSeconds != nil, "how long it thought is known")
+    }),
     ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
         for tool in ConnectGuide.Tool.allCases {
             let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)

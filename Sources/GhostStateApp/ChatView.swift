@@ -367,7 +367,7 @@ struct TurnView: View {
                 DisclosureGroup(isExpanded: $showThinking) {
                     Text(turn.thinking).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 } label: {
-                    Label(turn.text.isEmpty && turn.stats == nil ? "Thinking…" : "Thought for a while", systemImage: "brain")
+                    Label(turn.text.isEmpty && turn.stats == nil ? "Thinking…" : turn.stats?.thinkingSeconds.map { "Thought for \(String(format: $0 < 10 ? "%.1f" : "%.0f", $0)) s" } ?? "Thought for a while", systemImage: "brain")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
