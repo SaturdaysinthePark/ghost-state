@@ -27,7 +27,7 @@ struct CompareView: View {
     @State private var kind = CompareKind.one
     /// Too narrow for the two sides and the charts in one row.
     @State private var narrow = false
-    @State private var pictureCopied = false
+    @State private var pictureSaved = false
     /// The request, and the coding test, being looked at.
     @State private var request = 0
     @State private var test: String?
@@ -89,9 +89,7 @@ struct CompareView: View {
                 if auto.requests == 99 { requests = 1; Task { try? await Task.sleep(for: .milliseconds(300)); runSuite() }; return }   // coding tests
                 if let r = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_REQUEST"].flatMap(Int.init) { Task { try? await Task.sleep(for: .seconds(2)); request = r - 1 } }
                 if auto.requests == 0 { if let c = saved.first { selection = c.id; open(c) }
-                    if let to = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PICTURE"], let v = verdict, let t = picture(v).image()?.tiffRepresentation {
-                        try? NSBitmapImageRep(data: t)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: to))
-                    }
+                    if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_PICTURE"] != nil { downloadPicture(); downloadPicture() }
                     return
                 }
                 if auto.requests < 0 { requests = -auto.requests; kind = requests > 1 ? .several : .one; return }   // before a run
@@ -352,8 +350,8 @@ struct CompareView: View {
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(!ready || (kind != .tests && prompt.isEmpty))
             } else if verdict != nil {
-                Button(pictureCopied ? "Copied" : "Copy as Picture", systemImage: pictureCopied ? "checkmark" : "photo") { copyPicture() }
-                    .help("Copies the result as a picture, to paste into a message or a post")
+                Button(pictureSaved ? "In Downloads" : "Download", systemImage: pictureSaved ? "checkmark" : "arrow.down.to.line") { downloadPicture() }
+                    .help("Saves the result as a picture in your Downloads folder, to post or send")
             }
         }
         .glassCard(cornerRadius: Spectral.Radius.inner, padding: 16)
@@ -398,11 +396,25 @@ struct CompareView: View {
         return n > 1 ? "\(name) is answering \(n) at once" : "\(name) is answering"
     }
 
-    private func copyPicture() {
-        guard let verdict, let image = picture(verdict).image() else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([image])
-        pictureCopied = true
-        Task { try? await Task.sleep(for: .seconds(1.5)); pictureCopied = false }
+    private func downloadPicture() {
+        guard let verdict, let png = picture(verdict).png() else { return }
+        let what = kind == .several ? ", \(shown) at once" : kind == .tests ? ", coding tests" : ""
+        let name = (names.joined(separator: " vs ") + what).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        if let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            // Never over an earlier one.
+            var to = folder.appendingPathComponent(name + ".png"), n = 2
+            while FileManager.default.fileExists(atPath: to.path) { to = folder.appendingPathComponent("\(name) \(n).png"); n += 1 }
+            if (try? png.write(to: to, options: .withoutOverwriting)) != nil {
+                pictureSaved = true
+                Task { try? await Task.sleep(for: .seconds(2.5)); pictureSaved = false }
+                return
+            }
+        }
+        // Downloads can't be written to: ask where instead.
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]; panel.nameFieldStringValue = name + ".png"
+        guard panel.runModal() == .OK, let to = panel.url else { return }
+        do { try png.write(to: to, options: .atomic) } catch { NSAlert(error: error).runModal() }
     }
 
     private func picture(_ v: CompareVerdict) -> ComparePicture {

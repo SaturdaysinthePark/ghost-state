@@ -332,11 +332,11 @@ struct ComparePicture: View {
         .environment(\.colorScheme, .light)
     }
 
-    @MainActor func image() -> NSImage? {
+    @MainActor func png() -> Data? {
         let r = ImageRenderer(content: self)
         r.scale = 2
         guard let cg = r.cgImage else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: Double(cg.width) / 2, height: Double(cg.height) / 2))
+        return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
     }
 }
 
