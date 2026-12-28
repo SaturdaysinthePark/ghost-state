@@ -91,23 +91,17 @@ public struct ReleaseSource: Sendable {
         return release
     }
 
-    /// Downloads `release`, checks it, unpacks it beside any older one and switches to it. The older
-    /// copy is removed once the new one has been started once (`probe`).
-    public func install(_ release: Release, log: URL? = nil) async throws -> Installed {
-        let fm = FileManager.default
-        // Two engines can share a build (llama.cpp and its embeddings server): the second has nothing to do.
-        if let have = current(), have.tag == release.tag, fm.isExecutableFile(atPath: have.executable) { return have }
-        let versions = home + "/versions"
-        let dest = versions + "/" + release.tag
-        try fm.createDirectory(atPath: versions, withIntermediateDirectories: true)
-        var request = URLRequest(url: release.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
+    /// Fetches a published file and checks it against the checksum GitHub lists. The caller moves or removes it.
+    static func download(_ url: URL, sha256: String?) async throws -> URL {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 300)
         request.setValue("GhostState/\(ghostStateVersion)", forHTTPHeaderField: "User-Agent")
         let (tmp, response) = try await URLSession.shared.download(for: request)
-        defer { try? fm.removeItem(at: tmp) }
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: tmp) } }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw EngineError.requestFailed("Downloading \(release.url.lastPathComponent) failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")
+            throw EngineError.requestFailed("Downloading \(url.lastPathComponent) failed (HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)).")
         }
-        if let want = release.sha256 {
+        if let want = sha256 {
             let handle = try FileHandle(forReadingFrom: tmp)
             defer { try? handle.close() }
             var hasher = SHA256()
@@ -117,6 +111,21 @@ public struct ReleaseSource: Sendable {
                 throw EngineError.requestFailed("The download did not match the checksum GitHub lists (expected \(want.prefix(12))…, got \(got.prefix(12))…). Nothing was installed.")
             }
         }
+        keep = true
+        return tmp
+    }
+
+    /// Downloads `release`, checks it, unpacks it beside any older one and switches to it. The older
+    /// copy is removed once the new one has been started once (`probe`).
+    public func install(_ release: Release, log: URL? = nil) async throws -> Installed {
+        let fm = FileManager.default
+        // Two engines can share a build (llama.cpp and its embeddings server): the second has nothing to do.
+        if let have = current(), have.tag == release.tag, fm.isExecutableFile(atPath: have.executable) { return have }
+        let versions = home + "/versions"
+        let dest = versions + "/" + release.tag
+        try fm.createDirectory(atPath: versions, withIntermediateDirectories: true)
+        let tmp = try await Self.download(release.url, sha256: release.sha256)
+        defer { try? fm.removeItem(at: tmp) }
         try? fm.removeItem(atPath: dest)
         try fm.createDirectory(atPath: dest, withIntermediateDirectories: true)
         let tar = try await Exec.run("/usr/bin/tar", ["-xf", tmp.path, "-C", dest], timeout: 120)

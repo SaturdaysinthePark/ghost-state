@@ -251,6 +251,16 @@ public struct GhostClient: Sendable {
     public func testEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {
         try await call("/custom-engines/test", method: "POST", body: ["engine": try JSONValue.from(e), "model_id": .string(modelID)], timeout: 60, as: EngineTest.self)
     }
+    /// A GitHub project's files for this Mac; and fetching one, which describes the engine.
+    public func findEngine(_ link: String) async throws -> EngineLink {
+        try await call("/custom-engines/find?link=" + (link.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""), timeout: 40, as: EngineLink.self)
+    }
+    public func fetchEngine(_ link: String, file: String) async throws -> CustomEngine {
+        var job = try await call("/custom-engines/fetch", method: "POST", body: ["link": .string(link), "file": .string(file)], timeout: 40, as: JobRecord.self)
+        while job.status == .running { try await Task.sleep(nanoseconds: 300_000_000); job = try await self.job(job.id) }
+        guard job.status == .done, let r = job.result else { throw EngineError.requestFailed(job.error ?? "The download failed.") }
+        return try GhostJSON.decoder().decode(CustomEngine.self, from: GhostJSON.encoder().encode(r))
+    }
     public func engineTest() async throws -> EngineTest { try await call("/custom-engines/test", as: EngineTest.self) }
     public func stopEngineTest() async throws { _ = try await call("/custom-engines/test/stop", method: "POST", timeout: 30, as: JSONValue.self) }
     public func install(engineID: String) async throws -> JobRecord {

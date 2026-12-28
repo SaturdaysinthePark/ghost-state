@@ -263,6 +263,7 @@ struct EngineDetail: View {
             }
             if let mine = engine.custom {
                 Text(mine.arguments).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary).lineLimit(2).textSelection(.enabled).help("Its start options")
+                if let s = mine.source, let u = URL(string: "https://github.com/" + s) { Link("\(s)\(mine.release.map { " \($0)" } ?? "")", destination: u).font(.caption).help("Where it was downloaded from") }
             } else if engine.installed { VersionRow(engine: engine) }
         }
         .alert("Remove \(engine.name)?", isPresented: $removing) {

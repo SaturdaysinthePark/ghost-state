@@ -62,6 +62,25 @@ final class UnseenWindow: NSWindow {
                 NSApp.terminate(nil)
             }
             if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
+            // GHOSTSTATE_SNAPSHOT_LINK=link: the form as a project's likeliest file leaves it, and tried for real when GHOSTSTATE_SNAPSHOT_TEST is set.
+            if let link = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_LINK"] {
+                do {
+                    let found = try await app.findEngine(link)
+                    print("found", found.tag, found.files.map(\.name))
+                    let e = try await app.fetchEngine(link, file: found.files[0].name)
+                    print("filled", e.name, "|", e.arguments, "|", e.formats, e.kinds, "|", e.program)
+                    app.engineDraft = e
+                    if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_TEST"] != nil,
+                       let m = app.models.filter({ CustomAdapter(e).compatibility(with: $0).isCompatible }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
+                        app.testEngine(e, modelID: m.id)
+                        for _ in 0..<160 where app.engineTest?.finished != true { try? await Task.sleep(for: .milliseconds(250)) }
+                        print("test", app.engineTest?.steps.map { "\($0.mark.rawValue): \($0.title) \($0.detail)" } ?? [])
+                    }
+                    await render(AddEngineView(draft: .constant(e), show: found, done: { _ in }).environment(app).background(Spectral.canvas), size: NSSize(width: 760, height: 1000), to: "\(dir)/link.png", light: true)
+                    if let id = await app.saveEngine(e) { print("added", id, app.engines.first { $0.id == id }?.custom?.program ?? "") }
+                } catch { print("failed:", error.localizedDescription) }
+                NSApp.terminate(nil)
+            }
             // GHOSTSTATE_SNAPSHOT_ADD_ENGINE=program|options: the Add Engine form filled in, tried for real and added.
             if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ADD_ENGINE"]?.split(separator: "|", maxSplits: 1).map(String.init), words.count == 2 {
                 app.engineDraft = CustomEngine(); await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-empty.png", light: true)

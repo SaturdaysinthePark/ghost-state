@@ -13,7 +13,7 @@ struct ServiceHarness {
 
     /// `several`: keep models loaded together when they fit. Off by default here: most checks are about switching.
     static func make(adapters: [any EngineAdapter], several: Bool = false,
-                     trash: @escaping @Sendable (URL) throws -> URL? = { _ in throw CocoaError(.featureUnsupported) }) async throws -> ServiceHarness {
+                     trash: @escaping @Sendable (URL) throws -> URL? = { _ in throw CocoaError(.featureUnsupported) }, gitHub: URL = URL(string: "http://127.0.0.1:9")!) async throws -> ServiceHarness {
         let dir = URL(fileURLWithPath: tempDir())
         let models = tempDir()
         writeFile(models + "/Tiny-Q4_K_M.gguf", bytes: 1000)
@@ -28,7 +28,7 @@ struct ServiceHarness {
                                        trash: trash,
                                        // Room for several whatever else this Mac is running.
                                        memory: { several ? MemoryInfo(totalBytes: 64 << 30, availableBytes: 40 << 30) : SystemStats.memory() },
-                                       engineFolder: EngineFolder(root: dir.path + "/engines"))
+                                       engineFolder: EngineFolder(root: dir.path + "/engines"), gitHub: gitHub)
         let server = HTTPServer(port: 0) { await service.handle($0) }
         let port = Int(try server.start())
         let token = await service.authToken()

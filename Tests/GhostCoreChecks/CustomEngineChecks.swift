@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GhostCore
 
@@ -123,6 +124,83 @@ func makeCustomEngineChecks() -> [Check] { [
         expectEqual(plain.program, FakeAdapter.binary)
         try await h.client.removeEngine(plain.id)
         expect(fm.fileExists(atPath: FakeAdapter.binary), "the original stays")
+    }),
+    ("own engine: a GitHub link names its project, whatever page it is", {
+        for l in ["https://github.com/a-b/c.d", "github.com/a-b/c.d/releases/tag/v1?x=1", " http://www.GitHub.com/a-b/c.d.git ", "a-b/c.d"] { expectEqual(EngineLink.repo(l), "a-b/c.d") }
+        for l in ["", "https://example.com/a/b", "github.com/a", "a/b/c", "https://github.com/../x", "a/b c"] { expectEqual(EngineLink.repo(l), nil) }
+    }),
+    ("own engine: options are suggested from the program's own text, or the project's instructions", {
+        let dir = tempDir()
+        func hints(_ name: String, _ text: String, readme: String = "", known: [String] = []) -> EngineHints {
+            FileManager.default.createFile(atPath: dir + "/" + name, contents: Data(text.utf8))
+            return EngineHints.read(program: dir + "/" + name, readme: readme, known: known)
+        }
+        // As llama.blood's server says it.
+        var h = hints("llama-blood-server-macos-arm64", "\0usage: llama-blood-server MODEL [--port N] [--ctx N]\n  --port 8080\n  --ctx 8192\0general.architecture\0llama\0qwen3\0qwen2\0llama-bpe\0", known: ["qwen35", "qwen3"])
+        expectEqual(h.arguments, "{model} --port {port} --ctx {context}")
+        expectEqual(h.formats, ["gguf"]); expectEqual(h.kinds, ["llama", "qwen3"])
+        h = hints("srv", "\0--model\0--port\0--host\0--ctx-size\0")
+        expectEqual(h.arguments, "--model {model} --host 127.0.0.1 --port {port} --ctx-size {context}")
+        expectEqual(hints("fork", "\0llama_model_loader\0general.architecture\0qwen2\0").kinds, [])   // built on llama.cpp
+        // One that packs itself says nothing: its instructions do.
+        h = hints("koboldcpp-mac-arm64", "\0packed\0", readme: "Load GGUF with `./koboldcpp-mac-arm64 --model /path/to/model.gguf`\nA custom `--port` changes it.")
+        expectEqual(h.arguments, "--model {model} --port {port}")
+        h = hints("mistralrs", "\0x\0", readme: "mistralrs serve -m Qwen/Qwen3-4B --quant 4")
+        expectEqual(h.arguments, "serve -m {model}")
+        expect(CustomEngine(name: "a", program: FakeAdapter.binary, arguments: h.arguments).problem?.contains("{port}") == true, "what is missing is said")
+    }),
+    ("own engine: a project's Mac download is found, checked, filled in, tried and kept whole", {
+        let work = tempDir(), fm = FileManager.default
+        try fm.createDirectory(atPath: work + "/pack/bin", withIntermediateDirectories: true)
+        try fm.copyItem(atPath: FakeAdapter.binary, toPath: work + "/pack/bin/toy-server")
+        writeFile(work + "/pack/bin/toy.txt", bytes: 10)
+        try fm.copyItem(atPath: FakeAdapter.binary, toPath: work + "/pack/bin/rpc-server")   // another server, not the project's
+        try fm.copyItem(atPath: FakeAdapter.binary, toPath: work + "/pack/bin/toy-cli")
+        _ = try await Exec.run("/usr/bin/tar", ["-czf", work + "/a.tgz", "-C", work, "pack"], timeout: 30)
+        let archive = try Data(contentsOf: URL(fileURLWithPath: work + "/a.tgz")), sha = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+        let digest = LockedBox("sha256:" + sha), at = LockedBox("")
+        let hub = HTTPServer(port: 0) { req in
+            func asset(_ n: String) -> JSONValue { ["name": .string(n), "size": .number(Double(archive.count)), "digest": .string(digest.get()), "browser_download_url": .string(at.get() + "/file")] }
+            switch req.path {
+            case "/repos/o/toy/releases":
+                return .json([["tag_name": "v2-rc", "prerelease": true, "assets": .array([asset("toy-macos-arm64.tar.gz")])],
+                              ["tag_name": "v1", "prerelease": false, "assets": .array([asset("toy-linux-x64.tar.gz"), asset("toy-macos-x86_64.tar.gz"), asset("toy-cli-macos-arm64.tar.gz"), asset("toy-server-macos-arm64.tar.gz"), asset("SHA256SUMS-macos.txt")])]] as JSONValue)
+            case "/repos/o/app/releases": return .json([["tag_name": "v1", "assets": .array([asset("App-macos.dmg")])]] as JSONValue)
+            case "/repos/o/source/releases": return .json([] as JSONValue)
+            case "/repos/o/toy/readme": return .json(["content": .string(Data("Run `./toy-server --model my.gguf --port 80`".utf8).base64EncodedString())] as JSONValue)
+            case "/file": return HTTPResponse(status: 200, headers: ["Content-Type": "application/octet-stream"], body: .data(archive))
+            default: return .error(404, "none")
+            }
+        }
+        at.set("http://127.0.0.1:\(Int(try hub.start()))")
+        let api = URL(string: at.get())!
+        defer { hub.stop() }
+        let h = try await ServiceHarness.make(adapters: [], trash: { u in try FileManager.default.removeItem(at: u); return nil }, gitHub: api)
+        defer { h.server.stop() }
+        let found = try await h.client.findEngine("https://github.com/o/toy")
+        expectEqual(found.tag, "v1"); expectEqual(found.files.map(\.name), ["toy-server-macos-arm64.tar.gz", "toy-cli-macos-arm64.tar.gz"])
+        await expectThrows({ _ = try await h.client.findEngine("github.com/o/app") }, { $0.localizedDescription.contains(".dmg") }, "an app")
+        await expectThrows({ _ = try await h.client.findEngine("github.com/o/source") }, { $0.localizedDescription.contains("source code") }, "only source")
+        await expectThrows({ _ = try await h.client.findEngine("github.com/o/none") }, { $0.localizedDescription.contains("no public project") }, "no project")
+        await expectThrows({ _ = try await h.client.fetchEngine("o/toy", file: "other") }, { $0.localizedDescription.contains("no longer publishes") }, "a file it doesn't have")
+        digest.set("sha256:00")
+        await expectThrows({ _ = try await h.client.fetchEngine("o/toy", file: found.files[0].name) }, { $0.localizedDescription.contains("checksum") }, "altered")
+        digest.set("sha256:" + sha)
+        var e = try await h.client.fetchEngine("o/toy", file: found.files[0].name)
+        expectEqual(e.name, "toy"); expectEqual(e.source, "o/toy"); expectEqual(e.release, "v1")
+        expect(e.arguments.contains("--port {port}") && e.arguments.contains("{model}"), e.arguments)
+        // macOS checks it as it does a browser's download.
+        expect(getxattr(e.program, "com.apple.quarantine", nil, 0, 0, 0) > 0, "marked as downloaded")
+        e.program.withCString { _ = removexattr($0, "com.apple.quarantine", 0) }
+        e.arguments = "--model {model} --port {port}"
+        guard let tiny = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        var t = try await h.client.testEngine(e, modelID: tiny.id)
+        for _ in 0..<200 where !t.finished { try await Task.sleep(nanoseconds: 50_000_000); t = try await h.client.engineTest() }
+        expect(t.passed, "\(marks(t))")
+        e = try await h.client.saveEngine(e)
+        let kept = h.stateDir.path + "/engines/my-toy/pack/bin/"
+        expectEqual(e.program, kept + "toy-server")
+        expect(fm.fileExists(atPath: kept + "toy.txt"), "what came with it is there")
     }),
     ("own engine: added, it runs like the others, and is there after a restart; removed, it is gone", {
         let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])

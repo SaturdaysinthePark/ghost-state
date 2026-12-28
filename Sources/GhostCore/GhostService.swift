@@ -266,6 +266,7 @@ public actor GhostService {
     public let engines: EngineManager
     let tester: EngineTester
     let engineFolder: EngineFolder
+    let gitHub: URL
     public let jobs = JobManager(keep: 30)
     private var config: GhostConfig
     private var models: [ModelRecord] = []
@@ -281,7 +282,8 @@ public actor GhostService {
                 roots: ScanRoots? = nil, healthInterval: Double = 0.5,
                 trash: @escaping @Sendable (URL) throws -> URL? = Library.systemTrash,
                 hubBase: URL = Hub.defaultBase, memory: @escaping @Sendable () -> MemoryInfo = { SystemStats.memory() },
-                engineFolder: EngineFolder = EngineFolder()) throws {
+                engineFolder: EngineFolder = EngineFolder(), gitHub: URL = EngineLink.gitHub) throws {
+        self.gitHub = gitHub
         self.engineFolder = engineFolder
         memoryNow = memory
         self.hubBase = hubBase
@@ -385,6 +387,7 @@ public actor GhostService {
         }
         await tester.clearLeftovers()
         engineFolder.clearWaiting()
+        engineFolder.clearDownloads()
         await engines.restore()
         Task { await self.resumeSavedDownloads() }
     }
@@ -898,6 +901,11 @@ public actor GhostService {
             let lines = min(2000, max(1, Int(req.query["lines"] ?? "200") ?? 200))
             let log = await engines.logs(engineID: p[1], lines: lines)
             return .json(["log": log])
+        case ("GET", ["custom-engines", "find"]):
+            do { return .json(try await EngineLink.find(req.query["link"] ?? "", api: gitHub)) } catch { return .error(409, error.localizedDescription) }
+        case ("POST", ["custom-engines", "fetch"]):
+            guard let b = try? GhostJSON.decoder().decode(FetchBody.self, from: req.body) else { return .error(400, "Expected {\"link\": \"…\", \"file\": \"…\"}") }
+            do { return .json(try await fetchEngine(b), status: 202) } catch { return .error(409, error.localizedDescription) }
         case ("GET", ["custom-engines", "test"]):
             return await tester.latest.map { .json($0) } ?? .error(404, "No engine has been tested yet")
         case ("POST", ["custom-engines", "test", "stop"]):
@@ -965,6 +973,24 @@ public actor GhostService {
         try config.save(to: stateDirectory)
         await engines.setCustom(all)
         _ = await modelList(refresh: true)
+    }
+
+    private struct FetchBody: Decodable { var link: String; var file: String }
+
+    /// Downloads one of a project's files for this Mac and describes the engine from it, as a job. The file is
+    /// looked up again by name, so only what the project itself publishes is ever fetched.
+    private func fetchEngine(_ b: FetchBody) async throws -> JobRecord {
+        let found = try await EngineLink.find(b.link, api: gitHub)
+        guard let file = found.files.first(where: { $0.name == b.file }) else { throw EngineError.requestFailed("\(found.repo) no longer publishes \(b.file).") }
+        let known = await modelList().filter { $0.format == .gguf }.map(\.architecture), folder = engineFolder.downloads(found.repo), gitHub = gitHub
+        return try await jobs.submit(kind: "engine-download", label: "Download \(file.name)", group: "engine-download") {
+            async let readme = EngineLink.readme(found.repo, api: gitHub)
+            let program = try await EngineLink.fetch(file, project: String(found.repo.split(separator: "/")[1]), into: folder)
+            let h = EngineHints.read(program: program, readme: await readme, known: known)
+            var e = CustomEngine(name: String(found.repo.split(separator: "/")[1]), program: program, arguments: h.arguments, formats: h.formats, kinds: h.kinds, copied: true)
+            e.source = found.repo; e.release = found.tag
+            return try JSONValue.from(e)
+        }
     }
 
     private func testCustomEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {

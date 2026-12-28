@@ -848,6 +848,14 @@ final class AppModel {
             } catch { engineTest = nil; report(error) }
         }
     }
+    func findEngine(_ link: String) async throws -> EngineLink {
+        guard let client else { throw EngineError.requestFailed("Not connected to the Ghost State helper yet.") }
+        return try await client.findEngine(link)
+    }
+    func fetchEngine(_ link: String, file: String) async throws -> CustomEngine {
+        guard let client else { throw EngineError.requestFailed("Not connected to the Ghost State helper yet.") }
+        return try await client.fetchEngine(link, file: file)
+    }
     func stopEngineTest() {
         guard let client, engineTest?.finished == false else { return }
         Task { try? await client.stopEngineTest() }

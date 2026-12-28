@@ -17,6 +17,9 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     public var port: Int
     /// Run a copy kept in Ghost State's engines folder, not the file that was chosen.
     public var copied: Bool?
+    /// The GitHub project it was fetched from ("owner/name"), and the release.
+    public var source: String?
+    public var release: String?
 
     public init(id: String = "", name: String = "", program: String = "", arguments: String = "", formats: [String] = ["gguf"], kinds: [String] = [], port: Int = 0, copied: Bool? = nil) {
         self.id = id; self.name = name; self.program = program; self.arguments = arguments

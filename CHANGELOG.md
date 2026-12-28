@@ -5,6 +5,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 ## Unreleased
 
 - **Add Engine**: use an engine Ghost State doesn't include. On the Engines page, choose its program, say how it is started and which models it reads, and press Test: Ghost State starts it, asks one question, measures it and stops it, and says in plain words what went wrong if it fails. Once added it starts, stops and is measured like the others. A program in Downloads is copied to Ghost State's engines folder, so the download can be deleted.
+- **Add an engine from a GitHub link**: paste it, and Ghost State finds the download for Apple Silicon, checks it against GitHub's checksum, and suggests the start options and the models it reads from the program and its instructions, without running it.
 
 ## 0.3.5-beta.1 (for testers)
 

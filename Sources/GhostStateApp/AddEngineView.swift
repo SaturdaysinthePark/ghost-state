@@ -5,10 +5,18 @@ import SwiftUI
 struct AddEngineView: View {
     @Environment(AppModel.self) private var app
     @Binding var draft: CustomEngine
+    /// A project already looked up (pictures only).
+    var show: EngineLink?
     let done: (String?) -> Void
     @State private var kinds = ""
     @State private var modelID = ""
     @State private var saving = false
+    @State private var link = ""
+    @State private var found: EngineLink?
+    @State private var looking = false
+    /// The file being downloaded.
+    @State private var fetching: String?
+    @State private var linkProblem: String?
 
     private var isNew: Bool { draft.id.isEmpty }
     private var matches: [ModelRecord] {
@@ -31,6 +39,7 @@ struct AddEngineView: View {
                 }
                 Text("A program on this Mac that loads a model and answers at an address like OpenAI's. Ghost State starts, stops and measures it.")
                     .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                project
                 fields(matches)
                 test(matches)
                 Text("This program runs with your permissions, like any app you open. Ghost State hasn't checked what it does.")
@@ -40,11 +49,77 @@ struct AddEngineView: View {
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
         }
         .solidHeader()
-        .onAppear { kinds = draft.kinds.joined(separator: ", ") }
+        .onAppear {
+            kinds = draft.kinds.joined(separator: ", ")
+            if found == nil { found = show }
+            if link.isEmpty, let s = draft.source { link = "https://github.com/" + s }
+        }
         // Ticked for a program in Downloads, which people clear out.
-        .onChange(of: draft.program) { if !EngineFolder().keeps(draft) { draft.copied = EngineFolder.isPassing(draft.program) ? true : nil } }
+        .onChange(of: draft.program) { if !EngineFolder().keeps(draft), !EngineFolder().isDownloaded(draft.program) { draft.copied = EngineFolder.isPassing(draft.program) ? true : nil } }
         .onChange(of: kinds) {
             draft.kinds = kinds.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map { $0.lowercased() }
+        }
+    }
+
+    // MARK: from GitHub
+
+    private var project: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row("GitHub link") {
+                HStack(spacing: 8) {
+                    TextField("GitHub link", text: $link, prompt: Text("https://github.com/owner/engine")).onSubmit { find() }
+                    if looking { ProgressView().controlSize(.small).accessibilityLabel("Looking") }
+                    Button("Find") { find() }.disabled(EngineLink.repo(link) == nil || looking || fetching != nil)
+                }
+                if let linkProblem {
+                    Text(linkProblem).font(.caption).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+                } else if let found {
+                    Text("\(found.repo) \(found.tag)" + (found.published.map { ", published \($0.formatted(.relative(presentation: .named)))" } ?? "") + ". Files for this Mac:")
+                        .font(.caption).foregroundStyle(Spectral.inkSecondary)
+                    ForEach(found.files.prefix(8)) { f in file(f, in: found) }
+                } else {
+                    Text("Ghost State finds the Mac download and fills in the rest. Or choose a program you already have below.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .spectralCard(padding: 16)
+    }
+
+    private func file(_ f: EngineLink.File, in found: EngineLink) -> some View {
+        let have = draft.source == found.repo && draft.release == found.tag && (draft.program as NSString).pathComponents.contains(f.name)
+        return HStack(spacing: 8) {
+            Text(f.name).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(f.url.absoluteString)
+            Text(ByteCountFormatter.string(fromByteCount: f.size, countStyle: .file)).font(.caption).foregroundStyle(Spectral.inkSecondary)
+            Spacer(minLength: 8)
+            if fetching == f.name { ProgressView().controlSize(.small); Text("Downloading…").font(.caption).foregroundStyle(Spectral.inkSecondary) }
+            else if have { Label("Downloaded", systemImage: "checkmark").font(.caption).foregroundStyle(Spectral.ok) }
+            else { Button("Download") { fetch(f) }.disabled(fetching != nil).accessibilityLabel("Download \(f.name)") }
+        }
+    }
+
+    private func find() {
+        guard EngineLink.repo(link) != nil, !looking else { return }
+        looking = true; linkProblem = nil; found = nil
+        Task {
+            do { found = try await app.findEngine(link) } catch { linkProblem = error.localizedDescription }
+            looking = false
+        }
+    }
+
+    private func fetch(_ f: EngineLink.File) {
+        fetching = f.name; linkProblem = nil
+        let asked = link
+        Task {
+            do {
+                var e = try await app.fetchEngine(asked, file: f.name)
+                // A newer copy of one already set up keeps what was set.
+                if !isNew { e.id = draft.id; e.port = draft.port; e.name = draft.name; e.arguments = draft.arguments; e.formats = draft.formats; e.kinds = draft.kinds }
+                draft = e
+                kinds = e.kinds.joined(separator: ", ")
+            } catch { linkProblem = error.localizedDescription }
+            fetching = nil
         }
     }
 
@@ -58,8 +133,8 @@ struct AddEngineView: View {
                     Button("Choose…") { choose() }
                 }
                 Text(programNote).font(.caption).foregroundStyle(programWrong ? Spectral.amber : Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-                if EngineFolder().keeps(draft) {
-                    Label("Ghost State's own copy, in its engines folder", systemImage: "checkmark.circle").font(.caption).foregroundStyle(Spectral.inkSecondary)
+                if EngineFolder().keeps(draft) || EngineFolder().isDownloaded(draft.program) {
+                    Label(isNew ? "Kept in Ghost State's engines folder once you add it" : "Ghost State's own copy, in its engines folder", systemImage: "checkmark.circle").font(.caption).foregroundStyle(Spectral.inkSecondary)
                 } else {
                     Toggle("Copy it to Ghost State's engines folder", isOn: Binding(get: { draft.copied == true }, set: { draft.copied = $0 ? true : nil }))
                         .toggleStyle(.checkbox)
@@ -93,6 +168,9 @@ struct AddEngineView: View {
                         TextField("Only these kinds", text: $kinds, prompt: Text("any")).frame(width: 190)
                             .help("As model files name them, with commas between: llama, qwen3. Leave it empty for any.")
                     }
+                }
+                if isNew, draft.source != nil || !draft.kinds.isEmpty {
+                    Text("Filled in from the project. Check it, then press Test.").font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
                 Text(matches.isEmpty ? "None of your models match." : (matches.count == 1 ? "1 of your models matches: " : "\(matches.count) of your models match: ") + matches.prefix(4).map(\.name).joined(separator: ", ") + (matches.count > 4 ? "…" : ""))
                     .font(.caption).foregroundStyle(matches.isEmpty ? Spectral.amber : Spectral.ok).lineLimit(2)
@@ -145,7 +223,17 @@ struct AddEngineView: View {
         panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.prompt = "Choose"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         draft.program = url.path
-        if draft.name.isEmpty { draft.name = url.lastPathComponent }
+        draft.source = nil; draft.release = nil
+        if draft.name.isEmpty { draft.name = EngineHints.plain(url.lastPathComponent) }
+        guard draft.arguments.isEmpty, draft.programProblem == nil else { return }
+        // What the program says about itself, read from the file without running it.
+        let path = url.path, known = app.models.filter { $0.format == .gguf }.map(\.architecture)
+        Task {
+            let h = await Task.detached { EngineHints.read(program: path, known: known) }.value
+            guard draft.program == path, draft.arguments.isEmpty else { return }
+            draft.arguments = h.arguments; draft.formats = h.formats
+            kinds = h.kinds.joined(separator: ", ")
+        }
     }
 
     // MARK: test
