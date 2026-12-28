@@ -15,7 +15,17 @@ struct EnginesView: View {
     }
 
     var body: some View {
+        @Bindable var app = app
         HStack(spacing: 0) {
+            VStack(spacing: 0) {
+            HStack {
+                Text("\(app.engines.filter(\.installed).count) installed").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { selection = nil; app.engineDraft = CustomEngine() } label: { Label("Add Engine", systemImage: "plus") }
+                    .disabled(app.engineDraft?.id == "")
+                    .help("Use an engine Ghost State doesn't include")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
             List(selection: $selection) {
                 ForEach(EngineScreen.Section.allCases, id: \.self) { section in
                     let all = engines(in: section)
@@ -32,11 +42,19 @@ struct EnginesView: View {
                     }
                 }
             }
+            }
             .frame(width: 290)
             Divider()
 
             Group {
-                if let id = selection, let e = app.engines.first(where: { $0.id == id }) {
+                if app.engineDraft != nil {
+                    AddEngineView(draft: Binding(get: { app.engineDraft ?? CustomEngine() }, set: { if app.engineDraft != nil { app.engineDraft = $0 } })) { id in
+                        let back = id ?? app.engineDraft?.id
+                        app.engineDraft = nil
+                        selection = back?.isEmpty == false ? back : app.runningEngine?.id ?? app.engines.first?.id
+                    }
+                    .id(app.engineDraft?.id)
+                } else if let id = selection, let e = app.engines.first(where: { $0.id == id }) {
                     EngineDetail(engine: e)
                 } else {
                     EmptyState(title: "Select an engine", systemImage: "gearshape.2", message: "See its status and live output.")
@@ -48,9 +66,11 @@ struct EnginesView: View {
         .toolbar { ToolbarItem { TermHelp(.engine) } }
         .onAppear {
             if let id = app.linkEngine { selection = id; app.linkEngine = nil }
-            if selection == nil { selection = app.runningEngine?.id ?? app.engines.first?.id }
+            if selection == nil, app.engineDraft == nil { selection = app.runningEngine?.id ?? app.engines.first?.id }
         }
         .onChange(of: app.linkEngine) { if let id = app.linkEngine { selection = id; app.linkEngine = nil } }
+        // Choosing an engine leaves the form; a new one's details are kept until it is added or cancelled.
+        .onChange(of: selection) { if let id = selection, let d = app.engineDraft, d.id != id { app.engineDraft = nil } }
         .task { await app.refreshVersions() }
         .task { await app.refreshActivity() }
         .alert(title, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { ask in
@@ -107,6 +127,7 @@ struct EnginesView: View {
 
     @ViewBuilder private func trailing(_ e: EngineState, _ section: EngineScreen.Section) -> some View {
         switch section {
+        case .yours: EmptyView()
         case .running:
             if e.status == .running, let s = e.liveTokensPerSecond, s > 0.5 { Text(String(format: "%.0f tok/s", s)).font(.callout.weight(.semibold)).monospacedDigit() }
             else { Text(e.statusLabel).font(.caption).foregroundStyle(.secondary) }
@@ -137,6 +158,8 @@ struct EnginesView: View {
     private func detail(_ e: EngineState, _ section: EngineScreen.Section) -> String {
         let v = app.version(e.id)
         switch section {
+        case .yours:
+            return e.installed ? EngineFacts.runsLabel(app.models, e.id) : "its program is missing"
         case .running:
             return [e.run.map { ModelNames.title(name: $0.modelName) }, e.footprintBytes.map { Fmt.memory($0) },
                     v?.updateAvailable == true ? "\(v?.latest ?? "update") available" : nil].compactMap { $0 }.joined(separator: " · ")
@@ -178,12 +201,18 @@ struct EngineDetail: View {
     let engine: EngineState
     @State private var log = ""
     @State private var follow = true
+    @State private var removing = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                if !engine.installed { InstallPanel(engine: engine) }
+                if let mine = engine.custom {
+                    if !engine.installed {
+                        Label("Its program isn't at \(Fmt.path(mine.program)) any more. Press Edit to choose where it is now.", systemImage: "questionmark.folder")
+                            .foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if !engine.installed { InstallPanel(engine: engine) }
                 if engine.installed, let note = engine.statusNote { Label(note, systemImage: "info.circle").font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
                 if let why = engine.lastExit {
                     Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -214,10 +243,14 @@ struct EngineDetail: View {
             HStack(spacing: 8) {
                 Text(engine.name).font(.title2.weight(.semibold)).lineLimit(1)
                 // Same as the list: an engine that is not installed is not "Stopped" (ENGUI-01).
-                StatusPill(text: engine.installed ? engine.statusLabel : "Not installed", color: engine.installed ? engine.status.color : .secondary)
+                StatusPill(text: engine.installed ? engine.statusLabel : engine.custom != nil ? "Program missing" : "Not installed", color: engine.installed ? engine.status.color : .secondary)
                 Spacer(minLength: 8)
                 if let web = engine.webURL, let url = URL(string: web) {
                     Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }.buttonStyle(.borderedProminent)
+                }
+                if let mine = engine.custom {
+                    Button("Edit") { app.engineDraft = mine }.disabled(engine.run != nil).help(engine.run == nil ? "Change its program, options or models" : "Stop it first")
+                    Button("Remove…") { removing = true }.disabled(engine.run != nil).help(engine.run == nil ? "Take it off this list" : "Stop it first")
                 }
                 if engine.run != nil {
                     if engine.api == .openAI {
@@ -228,8 +261,14 @@ struct EngineDetail: View {
                         .accessibilityLabel("Stop \(engine.run?.modelName ?? engine.name)")
                 }
             }
-            if engine.installed { VersionRow(engine: engine) }
+            if let mine = engine.custom {
+                Text(mine.arguments).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary).lineLimit(2).textSelection(.enabled).help("Its start options")
+            } else if engine.installed { VersionRow(engine: engine) }
         }
+        .alert("Remove \(engine.name)?", isPresented: $removing) {
+            Button("Remove", role: .destructive) { app.removeEngine(engine.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Ghost State forgets it. The program stays where it is, and your models are not touched.") }
     }
 
     /// What the engine is doing and where it lives.

@@ -270,7 +270,7 @@ case "models":
     } else {
         var roots = ScanRoots.defaults()
         roots.localDirectories += GhostConfig.load(from: stateDir).modelDirectories.map { ($0 as NSString).expandingTildeInPath }
-        models = GhostService.scan(roots, overrides: GhostConfig.load(from: stateDir).overrides, adapters: EngineManager.standardAdapters())
+        models = GhostService.scan(roots, overrides: GhostConfig.load(from: stateDir).overrides, adapters: EngineManager.standardAdapters() + (GhostConfig.load(from: stateDir).customEngines ?? []).map { CustomAdapter($0) })
     }
     if json { printJSON(models); break }
     if models.isEmpty { print("No models found. Add a folder with `ghoststate dirs add PATH`."); break }

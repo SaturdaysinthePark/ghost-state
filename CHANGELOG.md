@@ -2,6 +2,10 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- **Add Engine**: use an engine Ghost State doesn't include. On the Engines page, choose its program, say how it is started and which models it reads, and press Test: Ghost State starts it, asks one question, measures it and stops it, and says in plain words what went wrong if it fails. Once added it starts, stops and is measured like the others.
+
 ## 0.3.5-beta.1 (for testers)
 
 - **OpenCode**'s model list gets a new model as soon as its download finishes; it waited for a rescan.

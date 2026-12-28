@@ -62,6 +62,22 @@ final class UnseenWindow: NSWindow {
                 NSApp.terminate(nil)
             }
             if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
+            // GHOSTSTATE_SNAPSHOT_ADD_ENGINE=program|options: the Add Engine form filled in, tried for real and added.
+            if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ADD_ENGINE"]?.split(separator: "|", maxSplits: 1).map(String.init), words.count == 2 {
+                app.engineDraft = CustomEngine(); await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-empty.png", light: true)
+                let e = CustomEngine(name: "My engine", program: words[0], arguments: words[1])
+                app.engineDraft = e
+                if let m = app.models.filter({ CustomAdapter(e).compatibility(with: $0).isCompatible }).min(by: { $0.sizeBytes < $1.sizeBytes }) {
+                    app.testEngine(e, modelID: m.id)
+                    for _ in 0..<240 where app.engineTest?.finished != true { try? await Task.sleep(for: .milliseconds(250)) }
+                }
+                await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-tested.png", light: true); await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-tested-dark.png", light: false)
+                let id = await app.saveEngine(e)
+                app.engineDraft = nil; app.linkEngine = id
+                await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-added.png", light: true)
+                print("added", id ?? "nothing", app.engineTest?.passed == true ? "and it passed" : "but it did not pass")
+                NSApp.terminate(nil)
+            }
             if let only = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SCREENS"]?.split(separator: ",").compactMap({ SidebarItem(rawValue: String($0)) }) {
                 for item in only {
                     for light in [false, true] {

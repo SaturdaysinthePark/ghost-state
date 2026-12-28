@@ -71,6 +71,8 @@ public struct EngineState: Codable, Sendable, Hashable, Identifiable {
     public var isService: Bool
     /// The engine's own page when it is a web app (ComfyUI), while running.
     public var webURL: String?
+    /// How it was described, when the person added it.
+    public var custom: CustomEngine?
 }
 
 public struct BenchmarkResult: Codable, Sendable, Hashable {
@@ -102,7 +104,9 @@ public struct BenchmarkResult: Codable, Sendable, Hashable {
 /// Starts, stops and switches engines. Which running models make room for a new one is decided by
 /// the caller (RunPlan); an engine that runs one model per process is started again for a second one.
 public actor EngineManager {
-    public let adapters: [any EngineAdapter]
+    /// Every engine: Ghost State's own, then the ones the person added.
+    public nonisolated var adapters: [any EngineAdapter] { list.get() }
+    private let list: LockedBox<[any EngineAdapter]>
     private let supervisor: Supervisor
     private let runsFile: URL
     private var runs: [String: EngineRun] = [:]
@@ -144,7 +148,7 @@ public actor EngineManager {
     private let healthInterval: UInt64
 
     public init(adapters: [any EngineAdapter], supervisor: Supervisor, stateDirectory: URL, healthInterval: Double = 0.5) {
-        self.adapters = adapters
+        self.list = LockedBox(adapters)
         self.supervisor = supervisor
         self.runsFile = stateDirectory.appendingPathComponent("runs.json")
         self.healthInterval = UInt64(healthInterval * 1e9)
@@ -153,6 +157,11 @@ public actor EngineManager {
     public static func standardAdapters() -> [any EngineAdapter] {
         [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter()] + (LoyalAdapter().offered ? [LoyalAdapter()] : []) + (PuliAdapter().offered ? [PuliAdapter()] : []) + [MLXAdapter(), OMLXAdapter(), RapidMLXAdapter(), MLXVLMAdapter(), OllamaAdapter(), LMStudioAdapter(), MagnitudeAdapter(), ComfyUIAdapter(), AppleOnDeviceAdapter(), MLXAudioAdapter(), LlamaCppEmbeddingsAdapter(), WhisperCppAdapter(), SDCppAdapter(), MFluxAdapter(), MuseInferenceAdapter()]
             + AppRecipes.all().map { AppRecipeAdapter(recipe: $0) }
+    }
+
+    /// Replaces the engines the person added.
+    func setCustom(_ engines: [CustomEngine]) {
+        list.update { $0 = $0.filter { !($0 is CustomAdapter) } + engines.map { CustomAdapter($0) } }
     }
 
     static func key(_ engineID: String) -> String { "engine.\(engineID)" }
@@ -231,6 +240,7 @@ public actor EngineManager {
         do {
             try await waitUntilReady(a, port: run.port, deadline: run.startedAt.addingTimeInterval(a.startupTimeout))
             guard pending[id] != nil else { return }   // stopped meanwhile
+            if let name = await a.runningModelName(port: run.port, modelName: run.modelName, modelPath: run.modelPath) { run.servedModelName = name }
             pending[id] = nil
             run.ready = nil
             run.startedAt = Date()
@@ -303,7 +313,7 @@ public actor EngineManager {
                                    lastActive: run == nil ? nil : lastActive(a.id),
                                    reportsActivity: run == nil ? nil : activity[a.id] != nil || routedLast[a.id] != nil,
                                    lastExit: lastExit[a.id], install: a.install,
-                                   api: a.api, isService: a is any ServiceEngineAdapter, webURL: web))
+                                   api: a.api, isService: a is any ServiceEngineAdapter, webURL: web, custom: (a as? CustomAdapter)?.engine))
         }
         return out
     }
@@ -365,6 +375,7 @@ public actor EngineManager {
         save()
         do { try await waitUntilReady(a, port: port, deadline: Date().addingTimeInterval(a.startupTimeout)) }
         catch { pending[engineID] = nil; save(); throw error }
+        if let name = await a.runningModelName(port: port, modelName: model.name, modelPath: model.path) { run.servedModelName = name }
         pending[engineID] = nil
         run.ready = nil
         run.startedAt = Date()

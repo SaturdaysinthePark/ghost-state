@@ -4,11 +4,12 @@ import Foundation
 public enum EngineScreen {
     /// The list's sections, in the order they are useful.
     public enum Section: String, CaseIterable, Sendable {
-        case running = "Running", updates = "Updates", ready = "Ready", missing = "Not installed"
+        case yours = "Yours", running = "Running", updates = "Updates", ready = "Ready", missing = "Not installed"
     }
 
     public static func section(_ e: EngineState, updateAvailable: Bool) -> Section {
         if e.run != nil || e.status == .starting || e.status == .stopping { return .running }
+        if e.custom != nil { return .yours }
         if !e.installed { return .missing }
         return updateAvailable ? .updates : .ready
     }

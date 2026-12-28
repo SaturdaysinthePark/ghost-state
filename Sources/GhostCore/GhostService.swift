@@ -32,6 +32,8 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     public var modelTuning: [String: ModelTuning]?
     /// False: starting a model stops the others. Nil or true: they stay when all fit in memory.
     public var keepSeveral: Bool?
+    /// Engines the person added.
+    public var customEngines: [CustomEngine]?
 
     public init(modelDirectories: [String] = [], port: Int = 47820, overrides: [String: ModelOverride] = [:],
                 idleUnloadMinutes: Int? = nil) {
@@ -42,7 +44,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey {
         case modelDirectories, port, overrides, idleUnloadMinutes, routerPort, routerContextTokens
         case routerDefaultModelID = "routerDefaultModelId"   // what the snake_case key comes back as
-        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning, keepSeveral
+        case routerAliases, routerEngines, routerModelContext, routerToolModels, routerShareOnNetwork, routerNetworkKey, modelTuning, keepSeveral, customEngines
     }
 
     /// Field by field: one that is missing or damaged takes its default, and the rest are kept.
@@ -56,6 +58,7 @@ public struct GhostConfig: Codable, Sendable, Hashable {
         routerEngines = read(.routerEngines); routerModelContext = read(.routerModelContext)
         routerToolModels = read(.routerToolModels); routerShareOnNetwork = read(.routerShareOnNetwork)
         routerNetworkKey = read(.routerNetworkKey); modelTuning = read(.modelTuning); keepSeveral = read(.keepSeveral)
+        customEngines = read(.customEngines)
     }
 
     public static func load(from dir: URL) -> GhostConfig {
@@ -261,6 +264,7 @@ public struct WaitingRequest: Codable, Sendable, Hashable, Identifiable {
 public actor GhostService {
     public let stateDirectory: URL
     public let engines: EngineManager
+    let tester: EngineTester
     public let jobs = JobManager(keep: 30)
     private var config: GhostConfig
     private var models: [ModelRecord] = []
@@ -289,7 +293,8 @@ public actor GhostService {
         self.config = GhostConfig.load(from: stateDirectory)
         self.port = config.port
         self.token = try Self.loadOrCreateToken(in: stateDirectory)
-        self.engines = EngineManager(adapters: adapters, supervisor: Supervisor(stateDirectory: stateDirectory),
+        self.tester = EngineTester(stateDirectory: stateDirectory)
+        self.engines = EngineManager(adapters: adapters + (config.customEngines ?? []).map { CustomAdapter($0) }, supervisor: Supervisor(stateDirectory: stateDirectory),
                                      stateDirectory: stateDirectory, healthInterval: healthInterval)
         self.rootsOverride = roots
         self.history = try? HistoryStore(path: stateDirectory.appendingPathComponent("history.sqlite"))
@@ -375,6 +380,7 @@ public actor GhostService {
         if let history {
             await jobs.setOnFinish { job in Task { try? await history.record(job: job) } }
         }
+        await tester.clearLeftovers()
         await engines.restore()
         Task { await self.resumeSavedDownloads() }
     }
@@ -686,6 +692,7 @@ public actor GhostService {
     public func modelList(refresh: Bool = false) async -> [ModelRecord] {
         if refresh || Date().timeIntervalSince(modelsScannedAt) > 60 || models.isEmpty {
             config = GhostConfig.load(from: stateDirectory)   // pick up folders added with `ghoststate dirs add`
+            await engines.setCustom(config.customEngines ?? [])
             let roots = scanRoots()
             let adapters = engines.adapters
             models = Self.scan(roots, overrides: config.overrides, adapters: adapters).map { m in
@@ -887,6 +894,19 @@ public actor GhostService {
             let lines = min(2000, max(1, Int(req.query["lines"] ?? "200") ?? 200))
             let log = await engines.logs(engineID: p[1], lines: lines)
             return .json(["log": log])
+        case ("GET", ["custom-engines", "test"]):
+            return await tester.latest.map { .json($0) } ?? .error(404, "No engine has been tested yet")
+        case ("POST", ["custom-engines", "test", "stop"]):
+            await tester.cancel()
+            return .json(["ok": true] as JSONValue)
+        case ("POST", ["custom-engines"]), ("POST", ["custom-engines", "test"]):
+            guard let b = try? GhostJSON.decoder().decode(CustomBody.self, from: req.body) else { return .error(400, "Expected {\"engine\": {…}}") }
+            do {
+                if seg.count == 2 { return .json(try await saveCustomEngine(b.engine)) }
+                return .json(try await testCustomEngine(b.engine, modelID: b.modelId ?? ""), status: 202)
+            } catch { return .error(409, error.localizedDescription) }
+        case ("POST", let p) where p.count == 3 && p[0] == "custom-engines" && p[2] == "remove":
+            do { try await removeCustomEngine(p[1]); return .json(["ok": true] as JSONValue) } catch { return .error(409, error.localizedDescription) }
         case ("POST", let p) where p.count == 3 && p[0] == "engines":
             return await engineAction(engineID: p[1], action: p[2], body: req.body)
         case ("GET", ["events"]):
@@ -894,6 +914,55 @@ public actor GhostService {
         default:
             return .error(404, "Not found")
         }
+    }
+
+    // MARK: - engines the person added
+
+    private struct CustomBody: Decodable { var engine: CustomEngine; var modelId: String? }
+
+    /// Saves an engine the person described: a new one (no id yet) or a change to one that isn't running.
+    public func saveCustomEngine(_ e: CustomEngine) async throws -> CustomEngine {
+        config = GhostConfig.load(from: stateDirectory)   // the app may have saved a folder since
+        var all = config.customEngines ?? []
+        if !e.id.isEmpty, !all.contains(where: { $0.id == e.id }) { throw EngineError.unknownEngine(e.name) }
+        let ready = e.ready(besides: all, taken: Set(engines.adapters.map(\.id)))
+        if let why = ready.problem { throw EngineError.requestFailed(why) }
+        if all.contains(where: { $0.id != ready.id && $0.name.lowercased() == ready.name.lowercased() }) || engines.adapters.contains(where: { $0.id != ready.id && $0.displayName.lowercased() == ready.name.lowercased() }) {
+            throw EngineError.requestFailed("Another engine is already called \(ready.name).")
+        }
+        try await refuseWhileRunning(ready.id, "Stop \(ready.name) before changing it.")
+        // A download has no permission to run until it is given it.
+        if access(ready.program, X_OK) != 0 { _ = chmod(ready.program, 0o755) }
+        if let i = all.firstIndex(where: { $0.id == ready.id }) { all[i] = ready } else { all.append(ready) }
+        try await setCustomEngines(all)
+        return ready
+    }
+
+    /// Forgets an engine the person added. Its program stays where it is.
+    public func removeCustomEngine(_ id: String) async throws {
+        config = GhostConfig.load(from: stateDirectory)
+        guard let all = config.customEngines, let e = all.first(where: { $0.id == id }) else { throw EngineError.unknownEngine(id) }
+        try await refuseWhileRunning(id, "Stop \(e.name) before removing it.")
+        config.routerEngines = config.routerEngines?.filter { $0.value != id }
+        try await setCustomEngines(all.filter { $0.id != id })
+    }
+
+    private func refuseWhileRunning(_ id: String, _ why: String) async throws {
+        if let s = await engines.states().first(where: { $0.id == id }), s.run != nil || s.status == .starting || s.status == .stopping { throw EngineError.requestFailed(why) }
+    }
+
+    private func setCustomEngines(_ all: [CustomEngine]) async throws {
+        config.customEngines = all.isEmpty ? nil : all
+        try config.save(to: stateDirectory)
+        await engines.setCustom(all)
+        _ = await modelList(refresh: true)
+    }
+
+    private func testCustomEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {
+        let ready = e.ready(besides: config.customEngines ?? [], taken: [])
+        if let why = ready.problem { throw EngineError.requestFailed(why) }
+        guard let model = await modelList().first(where: { $0.id == modelID }) else { throw EngineError.unknownModel(modelID) }
+        return await tester.begin(ready, model: model, available: Int64(memoryNow().availableBytes))
     }
 
     /// Where the one-file copy of a model goes: Ghost State's own models folder, never another app's.

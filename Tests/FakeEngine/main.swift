@@ -10,6 +10,9 @@ import GhostCore
 //   --fail-message TEXT the line --fail-at-start prints (default: an unknown model format)
 //   --tokens N          completion_tokens reported by /v1/chat/completions (default 100)
 //   --gen-seconds S     time taken to "generate" (default 0.2)
+//   --lists NAME        /v1/models lists this one model, and only that name is answered
+//   --no-health         there is no /health
+//   --ignore-term       does not quit when asked to
 //   --efforts L,L       reasoning_effort levels the "chat template" accepts; others get llama.cpp's 400
 
 func arg(_ name: String) -> String? {
@@ -24,6 +27,7 @@ let genSeconds = Double(arg("--gen-seconds") ?? "0.2") ?? 0.2
 let started = Date()
 let efforts = arg("--efforts")?.split(separator: ",").map(String.init)
 
+if CommandLine.arguments.contains("--ignore-term") { signal(SIGTERM, SIG_IGN) }
 if CommandLine.arguments.contains("--fail-at-start") {
     print("fake-engine: error: " + (arg("--fail-message") ?? "unknown model format, cannot load"))
     exit(2)
@@ -80,6 +84,10 @@ let server = HTTPServer(port: port, bodyLimit: 16 << 20) { req in
         let body = (try? JSONDecoder().decode(JSONValue.self, from: req.body)) ?? .null
         pictureJobs.update { $0[id] = (body, Date(), false) }
         return .json(["id": .string(id), "status": "queued"] as JSONValue, status: 202)
+    case ("GET", "/health") where CommandLine.arguments.contains("--no-health"): return .error(404, "not found")
+    case ("GET", "/v1/models") where arg("--lists") != nil: return .json(["data": [["id": .string(arg("--lists")!)]]] as JSONValue)
+    case ("POST", "/v1/chat/completions") where arg("--lists").map({ (try? JSONDecoder().decode(JSONValue.self, from: req.body))?["model"]?.stringValue != $0 }) == true:
+        return .json(["error": ["message": "no such model"]] as JSONValue, status: 400)
     case ("GET", "/health"):
         return Date().timeIntervalSince(started) >= readyAfter
             ? .json(["status": "ok"]) : .error(503, "loading model")

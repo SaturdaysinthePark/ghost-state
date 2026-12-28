@@ -243,6 +243,16 @@ public struct GhostClient: Sendable {
     }
 
     /// Installs a missing engine with its Homebrew or uv recipe (runs as a job).
+    /// Engines the person added: save (new without an id), forget, and try with a model.
+    public func saveEngine(_ e: CustomEngine) async throws -> CustomEngine {
+        try await call("/custom-engines", method: "POST", body: ["engine": try JSONValue.from(e)], timeout: 60, as: CustomEngine.self)
+    }
+    public func removeEngine(_ id: String) async throws { _ = try await call("/custom-engines/\(id)/remove", method: "POST", timeout: 60, as: JSONValue.self) }
+    public func testEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {
+        try await call("/custom-engines/test", method: "POST", body: ["engine": try JSONValue.from(e), "model_id": .string(modelID)], timeout: 60, as: EngineTest.self)
+    }
+    public func engineTest() async throws -> EngineTest { try await call("/custom-engines/test", as: EngineTest.self) }
+    public func stopEngineTest() async throws { _ = try await call("/custom-engines/test/stop", method: "POST", timeout: 30, as: JSONValue.self) }
     public func install(engineID: String) async throws -> JobRecord {
         try await call("/engines/\(engineID)/install", method: "POST", as: JobRecord.self)
     }

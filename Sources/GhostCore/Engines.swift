@@ -151,6 +151,8 @@ public protocol EngineAdapter: Sendable {
     /// Arguments that keep web pages out (flag first), for an engine that by default lets any site open
     /// in a browser call it. Passed only to a version that knows the flag.
     func browserGuard(port: Int) -> [String]
+    /// The name the running engine gives its model, for engines whose naming isn't known beforehand; nil: `servedModelName`.
+    func runningModelName(port: Int, modelName: String, modelPath: String) async -> String?
     /// A key this engine wants with every request; nil for engines without one.
     var requestKey: String? { get }
     /// Whether the model is loaded and answering. Throws when the engine says loading failed.
@@ -189,6 +191,7 @@ public extension EngineAdapter {
     var apiPath: String { "/v1" }
     func browserGuard(port: Int) -> [String] { [] }
     var requestKey: String? { nil }
+    func runningModelName(port: Int, modelName: String, modelPath: String) async -> String? { nil }
     func isReady(port: Int) async throws -> Bool { await HTTPClient.isHealthy(URL(string: "http://127.0.0.1:\(port)\(healthPath)")!, timeout: 2) }
     func acceptsDraft(_ draft: ModelRecord) -> Bool { false }
     var hasBuiltInDraft: Bool { false }

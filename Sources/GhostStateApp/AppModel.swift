@@ -803,7 +803,8 @@ final class AppModel {
         runningJobs.first { $0.kind == kind && $0.label.hasSuffix(model.name) }
     }
     /// The engine descriptions, for questions the app can answer locally (which drafts fit, and so on).
-    let adapters = EngineManager.standardAdapters()
+    private let ownAdapters = EngineManager.standardAdapters()
+    var adapters: [any EngineAdapter] { ownAdapters + engines.compactMap(\.custom).map { CustomAdapter($0) } }
     func adapter(_ id: String) -> (any EngineAdapter)? { adapters.first { $0.id == id } }
     func model(id: String) -> ModelRecord? { models.first { $0.id == id } }
     func install(_ engineID: String) { perform { try await $0.install(engineID: engineID) } }
@@ -828,6 +829,46 @@ final class AppModel {
         guard let a = adapter(engineID) else { return "" }
         return EngineUpdates.command(for: a)?.joined(separator: " ") ?? ""
     }
+    // MARK: engines of the person's own
+
+    /// The Add Engine form, while it is open (no id yet for a new one).
+    var engineDraft: CustomEngine?
+    /// The last try of one, step by step.
+    private(set) var engineTest: EngineTest?
+
+    func testEngine(_ e: CustomEngine, modelID: String) {
+        guard let client else { alert = "Not connected to the Ghost State helper yet."; return }
+        Task {
+            do {
+                engineTest = try await client.testEngine(e, modelID: modelID)
+                while engineTest?.finished == false {
+                    try await Task.sleep(for: .milliseconds(250))
+                    engineTest = try await client.engineTest()
+                }
+            } catch { engineTest = nil; report(error) }
+        }
+    }
+    func stopEngineTest() {
+        guard let client, engineTest?.finished == false else { return }
+        Task { try? await client.stopEngineTest() }
+    }
+    /// Its id once saved; nil when it couldn't be.
+    func saveEngine(_ e: CustomEngine) async -> String? {
+        guard let client else { alert = "Not connected to the Ghost State helper yet."; return nil }
+        do {
+            let id = try await client.saveEngine(e).id
+            state = try await client.state()
+            await refreshModels()
+            return id
+        } catch { report(error); return nil }
+    }
+    func removeEngine(_ id: String) {
+        guard let client else { return }
+        Task {
+            do { try await client.removeEngine(id); state = try await client.state(); await refreshModels() } catch { report(error) }
+        }
+    }
+
     func updateEngine(_ engineID: String) {
         perform { try await $0.updateEngine(engineID) }
     }

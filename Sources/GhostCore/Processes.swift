@@ -102,7 +102,7 @@ public enum Processes {
 
 public enum Ports {
     /// True if something accepts TCP connections on 127.0.0.1:`port` within `timeout` seconds.
-    public static func isOpen(_ port: Int, timeout: Double = 0.3) -> Bool {
+    public static func isOpen(_ port: Int, timeout: Double = 0.3, host: String = "127.0.0.1") -> Bool {
         guard port > 0 && port < 65536 else { return false }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
@@ -114,7 +114,7 @@ public enum Ports {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_addr.s_addr = inet_addr(host)
         let rc = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
@@ -126,6 +126,21 @@ public enum Ports {
         var len = socklen_t(MemoryLayout<Int32>.size)
         getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
         return err == 0
+    }
+
+    /// Whether something on `port` takes connections at this Mac's address on the network, not only from the Mac itself.
+    public static func answersOnNetwork(_ port: Int) -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        var at = list
+        while let i = at?.pointee {
+            defer { at = i.ifa_next }
+            guard let a = i.ifa_addr, a.pointee.sa_family == UInt8(AF_INET), i.ifa_flags & UInt32(IFF_LOOPBACK) == 0, i.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let address = a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            if isOpen(port, host: String(cString: inet_ntoa(address))) { return true }
+        }
+        return false
     }
 
     /// Waits until the port accepts connections or the deadline passes.
