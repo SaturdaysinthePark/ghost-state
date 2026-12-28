@@ -201,6 +201,7 @@ struct MemoryTimelineChart: View {
                 MemoryDots(first: first, columns: columns, extra: count - past, landing: landing, total: Double(total), ceiling: ceiling)
                     .equatable()
                     .frame(height: height)
+                gapLabels(MemoryTimeline.gaps(columns), height: height)
                 marks(now: now, span: seconds * Double(past) / Double(count), width: width, height: height)
                 if ceiling > Double(total) {
                     Text("All \(Int((Double(total) / 1_073_741_824).rounded())) GB").font(.caption2).foregroundStyle(Spectral.amber).fixedSize()
@@ -225,6 +226,28 @@ struct MemoryTimelineChart: View {
     }
 
     private func ago(_ s: Double) -> String { s < 5400 ? "\(Int((s / 60).rounded())) min ago" : "\(Int((s / 3600).rounded())) hours ago" }
+
+    /// Says why a stretch is pale, as fully as there is room for.
+    private func gapLabels(_ gaps: [Range<Int>], height: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(gaps, id: \.lowerBound) { g in
+                let width = CGFloat(g.count) * Self.step
+                if width >= 84 {
+                    VStack(spacing: 2) {
+                        Text("Not recorded").font(.caption.weight(.medium)).foregroundStyle(Spectral.inkSecondary)
+                        if width >= 190 { Text("Ghost State was closed,\nor your Mac was asleep").font(.caption2).foregroundStyle(Spectral.inkTertiary).multilineTextAlignment(.center) }
+                    }
+                    .fixedSize()
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Spectral.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(width: width, height: height)
+                    .offset(x: CGFloat(g.lowerBound) * Self.step)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
 
     // MARK: marks
 
@@ -294,6 +317,15 @@ struct MemoryTimelineChart: View {
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
             .offset(x: x + box + 12 < width ? x + 10 : x - box - 10, y: 24)
             .allowsHitTesting(false)
+        } else if let g = MemoryTimeline.gaps(columns).first(where: { $0.contains(i) }) {
+            let each = seconds / Double(columns.count)
+            let from = Date(timeIntervalSince1970: Double(first + g.lowerBound) * each), to = Date(timeIntervalSince1970: Double(first + g.upperBound) * each)
+            Text("Not recorded, \(from.formatted(date: .omitted, time: .shortened)) to \(to.formatted(date: .omitted, time: .shortened))")
+                .font(.caption.monospacedDigit()).fixedSize().padding(9)
+                .background(Spectral.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Spectral.hairline))
+                .offset(x: x + 250 < width ? x + 10 : x - 240, y: 24)
+                .allowsHitTesting(false)
         }
     }
     private func row(_ name: String, _ bytes: Double, _ tint: Color) -> some View {
@@ -322,7 +354,7 @@ struct MemoryDots: View, Equatable {
         let step = MemoryTimelineChart.step, dot: CGFloat = 2.6
         let rows = max(1, Int(size.height / step)), slice = ceiling / Double(rows)
         // Plain and brighter dots for macOS, apps and models; then the tried model (and what of it goes past the Mac), and free.
-        var plain = [Path(), Path(), Path()], bright = [Path(), Path(), Path()], tried = Path(), over = Path(), free = Path()
+        var plain = [Path(), Path(), Path()], bright = [Path(), Path(), Path()], tried = Path(), over = Path(), free = Path(), blank = Path()
         var edge = Path(), drawing = false
         func column(_ c: MemoryTimeline.Column, at i: Int, id: Int, adds: Double) {
             let x = CGFloat(i) * step, a = c.macOS ?? 0, b = a + c.apps, used = c.used
@@ -344,11 +376,16 @@ struct MemoryDots: View, Equatable {
             edge.addLine(to: CGPoint(x: x + step, y: y))
         }
         for (i, c) in columns.enumerated() {
-            if let c { column(c, at: i, id: first + i, adds: 0) } else { drawing = false }
+            if let c { column(c, at: i, id: first + i, adds: 0); continue }
+            drawing = false
+            for r in 0..<rows where (first + i + r) % 2 == 0 {
+                blank.addRect(CGRect(x: CGFloat(i) * step, y: size.height - CGFloat(r + 1) * step, width: dot, height: dot))
+            }
         }
         if let landing { for i in 0..<extra { column(landing.base, at: columns.count + i, id: first + columns.count + i, adds: landing.adds) } }
 
         let tints = [MemoryTint.macOS, MemoryTint.apps, MemoryTint.models]
+        g.fill(blank, with: .color(Spectral.inkTertiary.opacity(0.22)))
         g.fill(free, with: .color(Spectral.mint.opacity(0.13)))
         for k in 0..<3 {
             g.fill(plain[k], with: .color(tints[k].opacity(k == 1 ? 0.55 : 0.62)))

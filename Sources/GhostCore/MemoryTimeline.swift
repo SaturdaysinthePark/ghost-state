@@ -64,6 +64,16 @@ public enum MemoryTimeline {
         return (first, out)
     }
 
+    /// The stretches of columns that hold nothing, left to right: Ghost State was closed then, or the Mac was asleep.
+    public static func gaps(_ columns: [Column?]) -> [Range<Int>] {
+        var out: [Range<Int>] = [], start: Int?
+        for (i, c) in columns.enumerated() {
+            if c == nil { start = start ?? i } else if let s = start { out.append(s..<i); start = nil }
+        }
+        if let s = start { out.append(s..<columns.count) }
+        return out
+    }
+
     public struct Event: Sendable, Hashable {
         public enum Kind: Sendable { case started, stopped, crashed, asked }
         public var time: Date

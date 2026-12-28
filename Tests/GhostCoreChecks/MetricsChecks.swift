@@ -420,6 +420,10 @@ func makeMetricsChecks() -> [Check] { [
         expectEqual(c[9], .init(macOS: 6 * g, apps: 8 * g, models: 17 * g))   // averaged
         // Three seconds later nothing moves; ten seconds later everything moves by exactly one column.
         expectEqual(MemoryTimeline.columns(s, end: Date(timeIntervalSince1970: 1009), seconds: 100, count: 10, totalBytes: 36 * GiB).columns[5], c[6])
+        // The stretches nobody recorded: at the start, in the middle, and all of it.
+        let one = MemoryTimeline.Column(macOS: 1, apps: 1, models: 0)
+        expectEqual(MemoryTimeline.gaps([nil, nil, one, nil, one, one]), [0..<2, 3..<4]); expectEqual(MemoryTimeline.gaps([one, nil]), [1..<2])
+        expectEqual(MemoryTimeline.gaps([nil, nil]), [0..<2]); expectEqual(MemoryTimeline.gaps([one]), [])
 
         let store = try HistoryStore(path: URL(fileURLWithPath: tempDir() + "/split.sqlite"))
         let now = Date()

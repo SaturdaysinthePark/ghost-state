@@ -12,6 +12,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - **Compare** has a new look. The result comes first, in a sentence that says who won, by how much and what the other does better, with four large figures under it. Before a run it says what you'll find out and lets you start from one question, several at once or coding tests. **Download** saves a result as a picture, ready to post.
 - **Compare** keeps every run instead of replacing the last one, and the list of them can be searched, sorted, and filtered by type, model and engine. Each row says who won and by how much.
 - **Compare**: look inside a run. **Every request** shows when each one waited and when it was answered; click one to read its answer and what it was sent. Click a coding test to read the code each model wrote and why it failed.
+- **Overview**: the memory chart marks stretches when nothing was recorded, because Ghost State was closed or the Mac was asleep, instead of leaving them blank.
 
 ## 0.3.5-beta.1 (for testers)
 
