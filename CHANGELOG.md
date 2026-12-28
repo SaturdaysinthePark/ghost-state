@@ -10,6 +10,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 - **Compare**: the right side can be **Same model as the left**, and follows it. Each model says whether it is GGUF or MLX.
 - **Compare**: send any number of requests at once, up to 64, to see how each engine copes, stepping up to it if you like. The lower half of the screen charts speed and shows waits, memory and failures while each side runs. An engine of your own can be told the number with `{requests}` in its start options. Compare warns when an engine will keep requests waiting, can fix its start options, and says so on the results.
 - **Compare** has a new look. The result comes first, in a sentence that says who won, by how much and what the other does better, with four large figures under it. Before a run it says what you'll find out and lets you start from one question, several at once or coding tests. **Copy as Picture** makes a result ready to post.
+- **Compare** keeps every run instead of replacing the last one, and the list of them can be searched, filtered by type and sorted. Each row says who won and by how much.
 
 ## 0.3.5-beta.1 (for testers)
 

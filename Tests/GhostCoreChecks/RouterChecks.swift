@@ -272,6 +272,19 @@ func makeRouterChecks() -> [Check] { [
         v = CompareVerdict.of(tests("A", 8, 10), tests("B", 8, 30), tests: 8)
         expectEqual(v?.sentence, "Both passed 8 of 8 coding tests"); expectEqual(v?.note, "A finished them 3.0× as fast.")
     }),
+    ("compare: the list can be searched, filtered and sorted", {
+        func e(_ name: String, _ kind: CompareKind, _ day: Double, _ by: Double?) -> CompareEntry {
+            CompareEntry(id: UUID(), kind: kind, date: Date(timeIntervalSince1970: day * 86400), names: ["llama.cpp", "oMLX"], subject: name, words: "llama.cpp oMLX " + name, difference: by)
+        }
+        let all = [e("Qwen3-4B", .one, 1, 1.2), e("Gemma", .several, 2, 3), e("Qwen3-0.6B", .several, 3, nil), e("Qwen3-4B", .tests, 4, 1.2)]
+        func days(_ kind: CompareKind? = nil, _ search: String = "", _ sort: CompareEntry.Sort = .newest) -> [Int] {
+            CompareEntry.shown(all, kind: kind, search: search, sort: sort).map { Int($0.date.timeIntervalSince1970 / 86400) }
+        }
+        expectEqual(days(), [4, 3, 2, 1]); expectEqual(days(nil, "", .oldest), [1, 2, 3, 4])
+        expectEqual(days(.several), [3, 2]); expectEqual(days(nil, "  QWEN3 omlx "), [4, 3, 1]); expectEqual(days(.several, "4b"), [])
+        expectEqual(days(nil, "", .model), [2, 3, 4, 1])   // by name, newest first when it is the same
+        expectEqual(days(nil, "", .difference), [2, 4, 1, 3])   // no result goes last
+    }),
     ("connect: a snippet to add to an existing file never says to save it as that file (UIC-02)", {
         for tool in ConnectGuide.Tool.allCases {
             let s = ConnectGuide.snippet(for: tool, model: "Qwen3.6", port: 47821, contextTokens: 32768)

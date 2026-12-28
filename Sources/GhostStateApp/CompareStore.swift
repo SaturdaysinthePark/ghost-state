@@ -1,9 +1,6 @@
 import GhostCore
 import SwiftUI
 
-/// What a comparison looks at.
-enum CompareKind: String, CaseIterable, Codable { case one, several, tests }
-
 /// One column of a comparison: a model, and optionally the engine and context to run it with.
 /// The same model can sit in both columns on different engines or contexts.
 struct CompareSide: Codable, Hashable {
@@ -22,6 +19,8 @@ struct CompareSide: Codable, Hashable {
 /// What starting a column's setup cost.
 struct CompareMeasure: Codable, Hashable {
     var engine: String?
+    /// What it was called, for when it is no longer on this Mac.
+    var engineName: String?
     var loadSeconds: Double?
     var memoryBytes: UInt64?
     /// The most it held while answering.
@@ -62,6 +61,12 @@ struct SavedComparison: Identifiable, Codable, Hashable {
             .sorted { $0.updated > $1.updated }
     }
 
+    /// The most requests either side was sent together.
+    var requests: Int { measures?.values.flatMap { $0.levels ?? [] }.map(\.requests).max() ?? 1 }
+    var kind: CompareKind { requests > 1 ? .several : answers.isEmpty && !suite.isEmpty ? .tests : .one }
+    /// Whether a side answered fewer together than it was sent.
+    var queued: Bool { measures?.values.contains { $0.levels?.last?.queuedAt != nil } == true }
+
     var columns: [CompareSide] { sides ?? models.map { CompareSide(model: $0) } }
 
     func save() {
@@ -75,9 +80,15 @@ struct SavedComparison: Identifiable, Codable, Hashable {
 }
 
 extension AppModel {
+    /// An engine's name now, or as it was when it ran.
+    func compareEngine(_ id: String, _ m: CompareMeasure?) -> String {
+        let now = engineName(id)
+        return now == id && m?.engine == id ? m?.engineName ?? id : now
+    }
+
     /// What to call each side: the engine when both run one model, else the model.
     func compareNames(_ sides: [CompareSide], _ measures: [String: CompareMeasure]) -> [String] {
-        let engines = sides.map { s in measures[s.key]?.engine ?? (s.engine.isEmpty ? nil : s.engine) }.map { $0.map(engineName) ?? "Ghost State picks" }
+        let engines = sides.map { s in (measures[s.key]?.engine ?? (s.engine.isEmpty ? nil : s.engine)).map { compareEngine($0, measures[s.key]) } ?? "Ghost State picks" }
         func differ(_ n: [String]) -> Bool { Set(n).count == n.count }
         guard Set(sides.map(\.model)).count > 1 else {
             return differ(engines) ? engines : zip(engines, sides).map { e, s in s.context.map { "\(e), \($0 / 1024)K" } ?? e }
@@ -93,9 +104,18 @@ extension AppModel {
             let name = sides.first?.model ?? ""
             return textModels.first { $0.name == name }.map { ModelNames.line($0) } ?? ModelNames.title(name: name)
         }
-        let engines = sides.compactMap { s in measures[s.key]?.engine ?? (s.engine.isEmpty ? nil : s.engine) }.map(engineName)
+        let engines = sides.compactMap { s in (measures[s.key]?.engine ?? (s.engine.isEmpty ? nil : s.engine)).map { compareEngine($0, measures[s.key]) } }
         guard engines.count == sides.count, !first.model.isEmpty else { return "" }
         return "on " + (Set(engines).count == 1 ? engines[0] : engines.joined(separator: " and "))
+    }
+
+    func compareVerdict(_ c: SavedComparison) -> CompareVerdict? { compareVerdict(c.columns, answers: c.answers, suite: c.suite, measures: c.measures ?? [:]) }
+
+    func compareEntry(_ c: SavedComparison) -> CompareEntry {
+        let measures = c.measures ?? [:], names = compareNames(c.columns, measures), subject = compareSubject(c.columns, measures)
+        let engines = c.columns.map { s in compareEngine(measures[s.key]?.engine ?? s.engine, measures[s.key]) }
+        return CompareEntry(id: c.id, kind: c.kind, date: c.updated, names: names, subject: subject,
+                            words: (names + [subject, c.prompt] + engines + c.models).joined(separator: " "), difference: compareVerdict(c)?.difference)
     }
 
     func compareVerdict(_ sides: [CompareSide], answers: [String: ChatTurn], suite: [String: [CodingSuite.Result]], measures: [String: CompareMeasure]) -> CompareVerdict? {

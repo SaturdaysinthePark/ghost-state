@@ -13,6 +13,8 @@ struct CompareColumn {
     var state = ""
 
     static let colors = [Spectral.cobalt, Spectral.series(1)]
+    /// Behind white text, by day and by night.
+    static let chosen = Color(red: 0.21, green: 0.31, blue: 0.88)
     func level(_ requests: Int) -> LoadLevel? { measure?.levels?.last { $0.requests == requests } }
     /// The speed right now, only while this very round is being answered: a smaller one says nothing about it.
     func liveSpeed(_ requests: Int) -> Double? {
@@ -240,6 +242,56 @@ struct VerdictText: View {
         let color = verdict.winner.map { CompareColumn.colors[$0] } ?? Spectral.ink
         (Text(verdict.lead) + Text(verdict.emphasis).foregroundStyle(color) + Text(verdict.tail))
             .font(.system(size: 22, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A saved comparison in the list: who ran, who won and by how much, what on, and when.
+struct SavedRow: View {
+    let comparison: SavedComparison
+    let entry: CompareEntry
+    let verdict: CompareVerdict?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                side(0)
+                Text("vs").foregroundStyle(Spectral.inkTertiary)
+                side(1)
+            }
+            Text(verdict?.short ?? "No result").font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(verdict?.winner.map { CompareColumn.colors[$0] } ?? Spectral.inkSecondary)
+            if !entry.subject.isEmpty { Text(entry.subject).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle) }
+            HStack(spacing: 4) {
+                Text(type)
+                if comparison.queued { Label("queued", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(Spectral.amber) }
+                Spacer(minLength: 2)
+                Text(when)
+            }
+            .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
+        }
+        .padding(.vertical, 4)
+        .help(comparison.kind == .tests ? "" : comparison.prompt)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var type: String {
+        switch comparison.kind {
+        case .one: "One request"
+        case .several: "\(comparison.requests) at once"
+        case .tests: "Coding tests"
+        }
+    }
+
+    private var when: String {
+        let d = comparison.updated
+        return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.day().month())
+    }
+
+    @ViewBuilder private func side(_ i: Int) -> some View {
+        if entry.names.indices.contains(i) {
+            Circle().fill(CompareColumn.colors[i]).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(entry.names[i]).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+        }
     }
 }
 

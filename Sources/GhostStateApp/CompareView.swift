@@ -40,6 +40,11 @@ struct CompareView: View {
     @State private var currentID: UUID?
     @State private var selection: UUID?
     @State private var deleting: SavedComparison?
+    @State private var tight = false
+    @State private var search = ""
+    /// nil shows every type.
+    @State private var only: CompareKind?
+    @AppStorage("compareSort") private var sort = CompareEntry.Sort.newest
 
     private var leftSide: CompareSide { CompareSide(model: left, engine: leftEngine, context: leftContext == 0 ? nil : leftContext) }
     private var rightSide: CompareSide { CompareSide(model: rightModel, engine: rightEngine, context: rightContext == 0 ? nil : rightContext) }
@@ -48,6 +53,10 @@ struct CompareView: View {
     /// What to choose before it can run.
     private var notReady: String? {
         if left.isEmpty || rightModel.isEmpty { return "Choose a model for each side." }
+        for s in sides {
+            guard let m = app.textModels.first(where: { $0.name == s.model }) else { return "\(ModelNames.title(name: s.model)) is no longer on this Mac." }
+            if !s.engine.isEmpty, !m.engines.contains(s.engine) { return "\(app.compareEngine(s.engine, measures[s.key])) can’t run this model on this Mac now." }
+        }
         return leftSide.key == rightSide.key ? "Both sides are the same. Change one side's engine or context." : nil
     }
 
@@ -56,12 +65,13 @@ struct CompareView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            savedList.frame(width: 200)
+            savedList.frame(width: tight ? 210 : 250)
             Divider()
             comparison
                 // Never taller or wider than the window: the answers scroll inside their columns.
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 960 } action: { tight = $0 }
         .navigationTitle("Compare")
         .confirmationDialog("Delete this comparison?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, presenting: deleting) { c in
             Button("Delete", role: .destructive) { delete(c) }
@@ -104,10 +114,11 @@ struct CompareView: View {
         .onChange(of: rightSide) { detachIfChanged() }
         // A model change resets its engine to one that can run it.
         .onChange(of: left) {
+            guard !opened else { return }
             if !engines(for: left).contains(leftEngine) { leftEngine = "" }
             if right == Self.sameAsLeft { matchRight() }
         }
-        .onChange(of: right) { matchRight() }
+        .onChange(of: right) { if !opened { matchRight() } }
     }
 
     /// Keeps the right side's engine to one that can run its model, and another than the left's when both run the same one.
@@ -129,36 +140,57 @@ struct CompareView: View {
             } label: {
                 Label("New Comparison", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
             }
+            .padding([.horizontal, .top], 12)
+            let entries = saved.map(app.compareEntry), shown = CompareEntry.shown(entries, kind: only, search: search, sort: sort)
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Model or engine", text: $search).textFieldStyle(.roundedBorder)
+                FlowRow(spacing: 5) {
+                    typeChip(nil, "All", entries.count)
+                    typeChip(.one, "One request", entries.filter { $0.kind == .one }.count)
+                    typeChip(.several, "Several at once", entries.filter { $0.kind == .several }.count)
+                    typeChip(.tests, "Coding tests", entries.filter { $0.kind == .tests }.count)
+                }
+                HStack(spacing: 6) {
+                    Text("Sort").font(.callout).foregroundStyle(Spectral.inkSecondary)
+                    Dropdown([(CompareEntry.Sort.newest, "Newest first"), (.oldest, "Oldest first"), (.model, "Model name"), (.difference, "Biggest difference")], selection: $sort)
+                        .accessibilityLabel("Sort by")
+                }
+            }
             .padding(12)
             List(selection: $selection) {
-                ForEach(saved) { c in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(c.title).lineLimit(2)
-                        Text((c.sides?.map(sideTitle) ?? c.models).joined(separator: " vs ")).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
-                        HStack(spacing: 6) {
-                            Text(c.updated.formatted(.relative(presentation: .named)))
-                            if !c.suite.isEmpty {
-                                Text(c.models.map { m in "\(c.suite[m]?.filter(\.passed).count ?? 0)" }.joined(separator: " : ") + " tests")
-                                    .foregroundStyle(Spectral.mint)
+                ForEach(shown) { e in
+                    if let c = saved.first(where: { $0.id == e.id }) {
+                        SavedRow(comparison: c, entry: e, verdict: app.compareVerdict(c)).tag(c.id)
+                            .contextMenu {
+                                Button("Delete…", role: .destructive) { deleting = c }
                             }
-                        }
-                        .font(.caption2).foregroundStyle(Spectral.inkTertiary)
-                    }
-                    .padding(.vertical, 2)
-                    .tag(c.id)
-                    .contextMenu {
-                        Button("Delete", role: .destructive) { delete(c) }
                     }
                 }
             }
             .listStyle(.sidebar)
             .overlay {
-                if saved.isEmpty {
-                    Text("Finished comparisons are saved here.").font(.caption).foregroundStyle(Spectral.inkSecondary)
+                if shown.isEmpty {
+                    Text(saved.isEmpty ? "Finished comparisons are saved here." : "No comparison matches.").font(.caption).foregroundStyle(Spectral.inkSecondary)
                         .multilineTextAlignment(.center).padding()
                 }
             }
         }
+    }
+
+    private func typeChip(_ k: CompareKind?, _ title: String, _ count: Int) -> some View {
+        Button { only = k } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Text("\(count)").foregroundStyle(only == k ? Color.white.opacity(0.8) : Spectral.inkTertiary)
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(only == k ? Color.white : Spectral.ink)
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(only == k ? CompareColumn.chosen : Spectral.inset, in: Capsule())
+            .overlay(Capsule().strokeBorder(Spectral.hairline))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(only == k ? .isSelected : [])
     }
 
     private func open(_ c: SavedComparison) {
@@ -187,6 +219,9 @@ struct CompareView: View {
     }
 
     /// Picking other models starts a new comparison rather than changing a saved one.
+    /// A saved comparison is on screen as it was run, even if its engine or model has gone since.
+    private var opened: Bool { currentID != nil && saved.first { $0.id == currentID }?.columns == sides }
+
     private func detachIfChanged() {
         guard let id = currentID, let c = saved.first(where: { $0.id == id }),
               (c.sides ?? c.models.map { CompareSide(model: $0) }) != sides else { return }
@@ -201,14 +236,8 @@ struct CompareView: View {
     private func save() {
         guard !results.isEmpty || !suite.isEmpty else { return }
         let models = [left, rightModel]
-        var record: SavedComparison
-        if let id = currentID, let i = saved.firstIndex(where: { $0.id == id }), saved[i].prompt == prompt,
-           (saved[i].sides ?? saved[i].models.map { CompareSide(model: $0) }) == sides {
-            record = saved[i]
-            saved.remove(at: i)
-        } else {
-            record = SavedComparison(prompt: prompt, models: models, answers: [:], suite: [:], updated: Date())
-        }
+        // Every run is kept, so an engine can be compared with itself after an update.
+        var record = SavedComparison(prompt: prompt, models: models, answers: [:], suite: [:], updated: Date())
         if !results.isEmpty { record.answers = results }
         if !suite.isEmpty { record.suite = suite }
         record.sides = sides
@@ -464,19 +493,11 @@ struct CompareView: View {
         app.textModels.first { $0.name == model }?.engines ?? []
     }
 
-    /// "Qwen3-0.6B on llama.cpp 16K", for the saved list.
-    private func sideTitle(_ side: CompareSide) -> String {
-        let name = app.textModels.first { $0.name == side.model }.map(ModelNames.title) ?? ModelNames.title(name: side.model)
-        var parts = [name]
-        if !side.engine.isEmpty { parts.append("on " + app.engineName(side.engine)) }
-        if let c = side.context { parts.append("\(c / 1024)K") }
-        return parts.joined(separator: " ")
-    }
-
     private func column(selection: Binding<String>, follows: Bool = false, engine: Binding<String>, context: Binding<Int>, side: CompareSide, color: Color) -> some View {
         let named = app.textModels.first { $0.name == left }.map(ModelNames.line) ?? left
         let same: [Dropdown<String>.Option] = !follows || left.isEmpty ? [] : [.init(value: Self.sameAsLeft, title: "Same model as the left  ·  \(named)", dividerAfter: true, symbol: "equal.circle", tint: .secondaryLabelColor)]
         let gone = selection.wrappedValue != Self.sameAsLeft && !selection.wrappedValue.isEmpty && !app.textModels.contains { $0.name == selection.wrappedValue }
+        let goneEngine = side.engine.isEmpty || engines(for: side.model).contains(side.engine) ? [] : [(side.engine, "\(app.compareEngine(side.engine, measures[side.key])) (not available)")]
         let lost: [Dropdown<String>.Option] = gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
@@ -485,7 +506,7 @@ struct CompareView: View {
             }
             // The same model can be raced against itself on another engine or context.
             HStack(spacing: 7) {
-                Dropdown([("", "Any engine")] + engines(for: side.model).map { ($0, app.engineName($0)) }, selection: engine, compact: true)
+                Dropdown([("", "Any engine")] + engines(for: side.model).map { ($0, app.engineName($0)) } + goneEngine, selection: engine, compact: true)
                     .help("The engine. “Any engine” lets Ghost State pick, as it does for your tools.")
                 Dropdown([(0, "Default context")] + [8192, 16384, 32768, 65536, 131072].map { ($0, "\($0 / 1024)K context") }, selection: context, compact: true)
             }
@@ -515,7 +536,7 @@ struct CompareView: View {
         }
         do {
             let seconds = try await app.startAndWait(model, on: engine, options: options)
-            measures[side.key] = CompareMeasure(engine: engine, loadSeconds: seconds,
+            measures[side.key] = CompareMeasure(engine: engine, engineName: app.engineName(engine), loadSeconds: seconds,
                                                 version: app.engines.first { $0.id == engine }?.custom?.release ?? app.version(engine)?.installed)
             return engine
         } catch is CancellationError {
