@@ -243,4 +243,99 @@ func makeCustomEngineChecks() -> [Check] { [
         expectEqual(left, ["fa"])
         expect(GhostConfig.load(from: h.stateDir).customEngines == nil, "and the settings")
     }),
+    ("own server: addresses are read as people paste them, and only this Mac's", {
+        func at(_ s: String) -> String { (try? ServerAddress.read(s))?.url ?? "" }
+        expectEqual(at("localhost:8080"), "http://127.0.0.1:8080/v1")
+        expectEqual(at(" http://127.0.0.1:1234/v1/ "), "http://127.0.0.1:1234/v1")
+        expectEqual(at("http://0.0.0.0:8000/api/v1/chat/completions"), "http://127.0.0.1:8000/api/v1")
+        for bad in ["", "http://127.0.0.1/v1", "https://localhost:8080", "http://192.168.1.5:8080", "http://example.com:80/v1", "ftp://localhost:21", "hello there"] { expectEqual(at(bad), "") }
+        expectEqual(CustomEngine.server(name: "S", address: "localhost:8080").problem, "Press Check to read its models.")
+        let e = CustomEngine.server(name: "My Server", address: "localhost:8080", serves: "/m/Qwen3-4B-Q4_K_M.gguf").ready(besides: [], taken: [])
+        expectEqual(e.problem, nil); expectEqual(e.port, 8080); expectEqual(e.id, "my-myserver")
+        expectEqual(e.servedModel?.name, "myserver/Qwen3-4B-Q4_K_M")
+        // One saved before servers could be added still reads.
+        let old = try GhostJSON.decoder().decode(CustomEngine.self, from: Data(#"{"id":"my-a","name":"A","program":"/a","arguments":"{model}","formats":["gguf"],"kinds":[],"port":8400}"#.utf8))
+        expect(!old.isServer, "a program")
+    }),
+    ("own server: connects while it answers, is never stopped, and comes back by itself", {
+        let h = try await ServiceHarness.make(adapters: [FakeAdapter(id: "fa", displayName: "Fake A", defaultPort: freePort())])
+        defer { h.server.stop() }
+        let port = freePort()
+        func serve(_ lists: String) throws -> Process {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: FakeAdapter.binary)
+            p.arguments = ["--port", String(port), "--lists", lists]; p.standardOutput = FileHandle.nullDevice
+            try p.run(); return p
+        }
+        func until(_ what: String, _ ok: (EngineState?) -> Bool) async throws {
+            for _ in 0..<60 {
+                if ok(try await h.client.state().engines.first { $0.isTheirs }) { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            expect(false, what)
+        }
+        // Not started yet: it can be added, and says so when asked for.
+        let e = try await h.client.saveEngine(.server(name: "Mine", address: "localhost:\(port)", serves: "local"))
+        guard let m = try await h.client.models().first(where: { $0.isServed }) else { expect(false, "its model is listed"); return }
+        expectEqual(m.engines, [e.id]); expectEqual(m.name, "mine/local")
+        let router = ModelRouter(service: h.service)
+        let ask: JSONValue = ["model": .string(m.name), "messages": [["role": "user", "content": "hi"]]]
+        let request = HTTPRequest(method: "POST", path: "/v1/chat/completions", query: [:], headers: ["host": "127.0.0.1", "content-type": "application/json"], body: try JSONEncoder().encode(ask))
+        let refused = await router.handle(request)
+        expectEqual(refused.status, 503)
+        var p = try serve("local"); defer { p.terminate() }
+        try await until("connected") { $0?.status == .running && $0?.run?.servedModelName == "local" && $0?.footprintBytes == nil }
+        let answered = await router.handle(request)
+        expectEqual(answered.status, 200)
+        // Another model starts and stops beside it, and Stop refuses.
+        guard let tiny = try await h.client.models().first(where: { $0.name == "Tiny-Q4_K_M" }) else { expect(false, "model"); return }
+        var job = try await h.client.start(engineID: "fa", modelID: tiny.id)
+        job = try await h.client.job(job.id, wait: true)
+        expect(job.status == .done, job.error ?? "")
+        try await until("still connected") { $0?.run != nil }
+        // The address of an engine Ghost State runs isn't somebody else's server.
+        let own = try await h.client.state().engines.first { $0.id == "fa" }?.run?.port ?? 0
+        await expectThrows({ _ = try await h.client.saveEngine(.server(name: "Loop", address: "localhost:\(own)", serves: "x")) }, { $0.localizedDescription.contains("already runs") }, "its own engine")
+        await expectThrows({ _ = try await h.client.saveEngine(.server(name: "Loop", address: "localhost:47821", serves: "x")) }, { $0.localizedDescription.contains("own address") }, "itself")
+        job = try await h.client.stop(engineID: e.id)
+        job = try await h.client.job(job.id, wait: true)
+        expect(job.status == .failed && job.error?.contains("where you started it") == true, "stop is refused: \(job.error ?? "")")
+        expect(p.isRunning, "left running")
+        job = try await h.client.benchmark(engineID: e.id)
+        job = try await h.client.job(job.id, wait: true)
+        expect(job.status == .done, job.error ?? "")
+        // Gone, it is no crash; back with another model, it says so.
+        p.terminate(); p.waitUntilExit()
+        try await until("not answering") { $0?.run == nil && $0?.status == .stopped && $0?.lastExit == nil }
+        p = try serve("other")
+        try await until("another model") { $0?.run == nil && $0?.lastExit?.contains("no longer offers local") == true }
+        var changed = e; changed.serves = "other"
+        _ = try await h.client.saveEngine(changed)   // while it runs: nothing here has to stop
+        try await until("connected again") { $0?.run?.servedModelName == "other" && $0?.lastExit == nil }
+        try await h.client.removeEngine(e.id)
+        expect(p.isRunning, "and it is left running")
+        let left = try await h.client.models().contains { $0.isServed }
+        expect(!left, "its model is gone")
+        job = try await h.client.stop(engineID: "fa"); _ = try await h.client.job(job.id, wait: true)
+    }),
+    ("own server: a try asks it a question, and says what is wrong", {
+        let port = freePort(), p = Process()
+        p.executableURL = URL(fileURLWithPath: FakeAdapter.binary); p.arguments = ["--port", String(port), "--lists", "local"]; p.standardOutput = FileHandle.nullDevice
+        try p.run(); defer { p.terminate() }
+        for _ in 0..<50 where !Ports.isOpen(port) { try await Task.sleep(nanoseconds: 100_000_000) }
+        let look = try await ServerAddress.read("localhost:\(port)").look()
+        expectEqual(look.models, ["local"])
+        let t = EngineTester(stateDirectory: URL(fileURLWithPath: tempDir()), interval: 0.05)
+        func attempt(_ at: Int, _ model: String) async -> EngineTest? {
+            let e = CustomEngine.server(name: "S", address: "localhost:\(at)", serves: model).ready(besides: [], taken: [])
+            guard let m = e.servedModel else { return nil }
+            await t.begin(e, model: m, available: 0)
+            return await t.finish()
+        }
+        let good = await attempt(port, "local")
+        expect(good?.passed == true && (good?.tokensPerSecond ?? 0) > 0, "passed: \(marks(good))")
+        expect(p.isRunning, "left running")
+        let gone = await attempt(port, "older"), nobody = await attempt(freePort(), "local")
+        expectEqual(gone?.steps.last?.title, "Model not there"); expectEqual(nobody?.steps.last?.title, "Did not connect")
+        expect(nobody?.finished == true && nobody?.passed == false, "failed")
+    }),
 ] }

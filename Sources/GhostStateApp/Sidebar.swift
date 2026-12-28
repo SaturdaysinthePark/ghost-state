@@ -216,7 +216,7 @@ struct SidebarStatus: View {
                             .monospacedDigit().lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if let e = app.engines.first(where: { $0.status == .starting }) ?? app.runningEngine {
+                    if let e = app.engines.first(where: { $0.status == .starting }) ?? app.runningEngine, !e.isTheirs {
                         Button("Stop") { app.stop(e.id) }.controlSize(.small).disabled(e.status == .stopping)
                             .accessibilityLabel("Stop \(e.run?.modelName ?? e.name)")
                     }

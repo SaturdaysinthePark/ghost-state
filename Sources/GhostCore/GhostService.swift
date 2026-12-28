@@ -522,6 +522,7 @@ public actor GhostService {
     }
 
     public func ensureRunning(_ model: ModelRecord, tool: String = "Ghost State") async throws -> EngineRun {
+        if model.isServed, let id = model.engines.first { return try await engines.start(engineID: id, model: model).run }
         for _ in 0..<3 {
             if let run = await engines.currentRuns().first(where: { $0.modelID == model.id }) {
                 if Ports.isOpen(run.port) { return run }
@@ -714,6 +715,8 @@ public actor GhostService {
             if adapters.contains(where: { $0.id == "apple" && $0.detect().installed }) {
                 models.append(AppleOnDevice.record(contextTokens: AppleOnDevice.status().contextTokens))
             }
+            // And what each of the person's own servers answers with.
+            models += (config.customEngines ?? []).compactMap(\.servedModel)
             modelsScannedAt = Date()
         }
         return models
@@ -939,8 +942,14 @@ public actor GhostService {
         if !e.id.isEmpty, !all.contains(where: { $0.id == e.id }) { throw EngineError.unknownEngine(e.name) }
         var ready = e.ready(besides: all, taken: Set(engines.adapters.map(\.id)))
         if let why = ready.problem { throw EngineError.requestFailed(why) }
+        try await refuseOwnAddress(ready)
         if all.contains(where: { $0.id != ready.id && $0.name.lowercased() == ready.name.lowercased() }) || engines.adapters.contains(where: { $0.id != ready.id && $0.displayName.lowercased() == ready.name.lowercased() }) {
             throw EngineError.requestFailed("Another engine is already called \(ready.name).")
+        }
+        if ready.isServer {
+            if let i = all.firstIndex(where: { $0.id == ready.id }) { all[i] = ready } else { all.append(ready) }
+            try await setCustomEngines(all)
+            return ready
         }
         try await refuseWhileRunning(ready.id, "Stop \(ready.name) before changing it.")
         let old = all.first { $0.id == ready.id }
@@ -958,10 +967,21 @@ public actor GhostService {
     public func removeCustomEngine(_ id: String) async throws {
         config = GhostConfig.load(from: stateDirectory)
         guard let all = config.customEngines, let e = all.first(where: { $0.id == id }) else { throw EngineError.unknownEngine(id) }
-        try await refuseWhileRunning(id, "Stop \(e.name) before removing it.")
+        if !e.isServer { try await refuseWhileRunning(id, "Stop \(e.name) before removing it.") }
         if engineFolder.keeps(e) { try engineFolder.discard(id, trash: trashMover) }
         config.routerEngines = config.routerEngines?.filter { $0.value != id }
         try await setCustomEngines(all.filter { $0.id != id })
+    }
+
+    /// Connecting to Ghost State itself would send a request round in circles; an engine it runs is already here.
+    private func refuseOwnAddress(_ e: CustomEngine) async throws {
+        guard e.isServer else { return }
+        if [config.port, routerListening ?? config.routerPort ?? ModelRouter.defaultPort].contains(e.port) {
+            throw EngineError.requestFailed("Port \(e.port) is Ghost State's own address. Give the other server's.")
+        }
+        if let run = await engines.currentRuns().first(where: { $0.port == e.port && !$0.modelPath.hasPrefix(ModelRecord.servedScheme) }) {
+            throw EngineError.requestFailed("That is \(engines.adapters.first { $0.id == EngineCopy.base(run.engineID) }?.displayName ?? run.engineID), which Ghost State already runs.")
+        }
     }
 
     private func refuseWhileRunning(_ id: String, _ why: String) async throws {
@@ -996,7 +1016,9 @@ public actor GhostService {
     private func testCustomEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {
         let ready = e.ready(besides: config.customEngines ?? [], taken: [])
         if let why = ready.problem { throw EngineError.requestFailed(why) }
-        guard let model = await modelList().first(where: { $0.id == modelID }) else { throw EngineError.unknownModel(modelID) }
+        try await refuseOwnAddress(ready)
+        let listed = await modelList().first { $0.id == modelID }
+        guard let model = ready.servedModel ?? listed else { throw EngineError.unknownModel(modelID) }
         await tester.cancel()   // before its copy is replaced
         let copy = ready.copied == true && !engineFolder.keeps(ready) ? try engineFolder.prepare(ready.program) : nil
         return await tester.begin(ready, copy: copy, model: model, available: Int64(memoryNow().availableBytes))

@@ -239,8 +239,10 @@ struct RunningEngineCard: View {
                     IconAction("Benchmark \(engine.run?.modelName ?? engine.name)", systemImage: "speedometer", tint: Spectral.cyan, size: 32) { app.benchmark(engine.id) }
                         .disabled(engine.status != .running || app.runningJobs.contains { $0.kind == "benchmark" })
                 }
-                IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 32) { app.stop(engine.id) }
-                    .disabled(engine.status == .stopping)
+                if !engine.isTheirs {
+                    IconAction("Stop \(engine.run?.modelName ?? engine.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 32) { app.stop(engine.id) }
+                        .disabled(engine.status == .stopping)
+                }
             }
         }
         .glassCard()
@@ -289,7 +291,7 @@ private struct StartTile: View {
                 FavoriteStar(model: model)
             }
             .help(model.name)
-            Text(apple ? "Built into macOS" : [app.preferredEngine(model).map(app.engineName) ?? "", ModelNames.size(model), ModelNames.chip(model)].filter { !$0.isEmpty }.joined(separator: " · "))
+            Text(apple ? "Built into macOS" : model.isServed ? ModelNames.chip(model) : [app.preferredEngine(model).map(app.engineName) ?? "", ModelNames.size(model), ModelNames.chip(model)].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
             Spacer(minLength: 8)
             HStack(spacing: 6) {
@@ -305,6 +307,7 @@ private struct StartTile: View {
     }
 
     private var fit: (text: String, tint: Color, info: String) {
+        if model.isServed { return ("Your server", Spectral.inkSecondary, "It runs where you started it, so it takes no more memory here") }
         if let e = app.startEffect(model) { return (e.short, e.stops ? Spectral.amber : Spectral.ok, e.stops ? "\(e.text) to make room" : "Fits in memory now. \(e.text).") }
         return switch app.fitVerdict(model) {
         case .fits?: ("Fits", Spectral.ok, "Fits in memory now")
@@ -344,10 +347,11 @@ struct StartButton: View {
     var body: some View {
         if let first = app.preferredEngine(model) {
             let others = model.engines.count > 1 ? " (right-click for other engines)" : ""
-            let words = "Start \(model.name) on \(app.engineName(first))\(others)"
+            let verb = model.isServed ? "Connect" : "Start"
+            let words = model.isServed ? "Connect to \(app.engineName(first))" : "Start \(model.name) on \(app.engineName(first))\(others)"
             Group {
                 if titled {
-                    Button("Start") { if app.requestStart(model, on: first) { openWindow(id: "main") } }
+                    Button(verb) { if app.requestStart(model, on: first) { openWindow(id: "main") } }
                         .fixedSize().help(words).accessibilityLabel(words)
                 } else {
                     IconAction(words, systemImage: "play.fill", tint: Spectral.mint, size: size) {
@@ -358,7 +362,7 @@ struct StartButton: View {
             .disabled(app.isEngineBusy)
             .contextMenu {
                 ForEach(model.engines, id: \.self) { e in
-                    Button("Start on \(app.engineName(e))") { if app.requestStart(model, on: e) { openWindow(id: "main") } }
+                    Button("\(verb) \(model.isServed ? "to" : "on") \(app.engineName(e))") { if app.requestStart(model, on: e) { openWindow(id: "main") } }
                 }
             }
         }

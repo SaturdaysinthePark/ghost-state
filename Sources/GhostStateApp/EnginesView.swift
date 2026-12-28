@@ -159,6 +159,7 @@ struct EnginesView: View {
         let v = app.version(e.id)
         switch section {
         case .yours:
+            if e.isTheirs { return "not answering" }
             return e.installed ? EngineFacts.runsLabel(app.models, e.id) : "its program is missing"
         case .running:
             return [e.run.map { ModelNames.title(name: $0.modelName) }, e.footprintBytes.map { Fmt.memory($0) },
@@ -222,7 +223,7 @@ struct EngineDetail: View {
                     facts
                     EngineModelsCard(engine: engine)
                 }
-                output
+                if !engine.isTheirs { output }   // its output is wherever it was started
             }
             .padding(Spectral.pageInset)
             .frame(maxWidth: Spectral.readableWidth, alignment: .leading)
@@ -249,19 +250,25 @@ struct EngineDetail: View {
                     Link(destination: url) { Label("Open \(engine.name)", systemImage: "safari") }.buttonStyle(.borderedProminent)
                 }
                 if let mine = engine.custom {
-                    Button("Edit") { app.engineDraft = mine }.disabled(engine.run != nil).help(engine.run == nil ? "Change its program, options or models" : "Stop it first")
-                    Button("Remove…") { removing = true }.disabled(engine.run != nil).help(engine.run == nil ? "Take it off this list" : "Stop it first")
+                    Button("Edit") { app.engineDraft = mine }.disabled(engine.run != nil && !engine.isTheirs).help(engine.isTheirs ? "Change its address, name or model" : engine.run == nil ? "Change its program, options or models" : "Stop it first")
+                    Button("Remove…") { removing = true }.disabled(engine.run != nil && !engine.isTheirs).help(engine.run == nil || engine.isTheirs ? "Take it off this list" : "Stop it first")
                 }
                 if engine.run != nil {
                     if engine.api == .openAI {
                         Button("Benchmark") { app.benchmark(engine.id) }.disabled(engine.status != .running || app.isEngineWorkBusy)
                             .accessibilityLabel("Benchmark \(engine.run?.modelName ?? engine.name)")
                     }
-                    Button("Stop") { app.stop(engine.id) }.tint(Spectral.danger).foregroundStyle(Spectral.danger).disabled(engine.status == .stopping)
-                        .accessibilityLabel("Stop \(engine.run?.modelName ?? engine.name)")
+                    if !engine.isTheirs {
+                        Button("Stop") { app.stop(engine.id) }.tint(Spectral.danger).foregroundStyle(Spectral.danger).disabled(engine.status == .stopping)
+                            .accessibilityLabel("Stop \(engine.run?.modelName ?? engine.name)")
+                    }
                 }
             }
-            if let mine = engine.custom {
+            if let mine = engine.custom, let address = mine.address {
+                Text(address).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary).textSelection(.enabled).help("Its address")
+                Text(engine.run == nil ? "Start it where you run it, and Ghost State connects by itself." : "You start and stop this server. Ghost State only connects to it.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary)
+            } else if let mine = engine.custom {
                 Text(mine.arguments).font(.callout.monospaced()).foregroundStyle(Spectral.inkSecondary).lineLimit(2).textSelection(.enabled).help("Its start options")
                 if let s = mine.source, let u = URL(string: "https://github.com/" + s) { Link("\(s)\(mine.release.map { " \($0)" } ?? "")", destination: u).font(.caption).help("Where it was downloaded from") }
             } else if engine.installed { VersionRow(engine: engine) }
@@ -269,16 +276,16 @@ struct EngineDetail: View {
         .alert("Remove \(engine.name)?", isPresented: $removing) {
             Button("Remove", role: .destructive) { app.removeEngine(engine.id) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Ghost State forgets it. " + (engine.custom.map { EngineFolder().keeps($0) } == true ? "Its copy of the program goes to the Trash" : "The program stays where it is") + ", and your models are not touched.") }
+        } message: { Text(engine.isTheirs ? "Ghost State forgets its address. The server itself is left as it is." : "Ghost State forgets it. " + (engine.custom.map { EngineFolder().keeps($0) } == true ? "Its copy of the program goes to the Trash" : "The program stays where it is") + ", and your models are not touched.") }
     }
 
     /// What the engine is doing and where it lives.
     private var facts: some View {
         FlowRow(spacing: 26) {
-            fact("Model", engine.run.map { ModelNames.title(name: $0.modelName) } ?? "None running")
-            fact("Memory now", engine.footprintBytes.map { Fmt.memory($0) } ?? "—")
-            fact("Port", engine.run.map { String($0.port) } ?? "—")
-            fact("Last crash", engine.lastExit == nil ? "None" : "See above")
+            fact("Model", engine.isTheirs ? engine.custom?.serves ?? "" : engine.run.map { ModelNames.title(name: $0.modelName) } ?? "None running")
+            fact("Memory now", engine.isTheirs ? "Not measured" : engine.footprintBytes.map { Fmt.memory($0) } ?? "—")
+            fact("Port", (engine.run?.port ?? (engine.isTheirs ? engine.custom?.port : nil)).map { String($0) } ?? "—")
+            if !engine.isTheirs { fact("Last crash", engine.lastExit == nil ? "None" : "See above") }
             if let path = engine.executablePath {
                 HStack(alignment: .bottom, spacing: 8) {
                     fact("Installed at", Fmt.path(path), mono: true)

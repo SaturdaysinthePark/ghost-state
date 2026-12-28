@@ -1,6 +1,7 @@
 import Foundation
 
-/// An engine the person added: a program on this Mac that loads one model and serves it with OpenAI's chat API.
+/// An engine the person added: a program on this Mac that loads one model and serves it with OpenAI's chat API,
+/// or (with an `address`) a server they already run.
 /// Saved in the settings; `CustomAdapter` runs it like any other.
 public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     /// "my-" and the name's letters and digits; empty until it is saved.
@@ -20,6 +21,9 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
     /// The GitHub project it was fetched from ("owner/name"), and the release.
     public var source: String?
     public var release: String?
+    /// For a server the person runs: where it answers, and which of its models to use. Nothing above but the name applies then.
+    public var address: String?
+    public var serves: String?
 
     public init(id: String = "", name: String = "", program: String = "", arguments: String = "", formats: [String] = ["gguf"], kinds: [String] = [], port: Int = 0, copied: Bool? = nil) {
         self.id = id; self.name = name; self.program = program; self.arguments = arguments
@@ -92,6 +96,11 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
 
     /// What has to be put right before it can be tried or saved; nil when it is ready.
     public var problem: String? {
+        if let address {
+            do { _ = try ServerAddress.read(address) } catch { return error.localizedDescription }
+            if serves?.isEmpty != false { return "Press Check to read its models." }
+            return name.trimmingCharacters(in: .whitespaces).isEmpty ? "Give it a name." : nil
+        }
         if program.trimmingCharacters(in: .whitespaces).isEmpty { return "Choose the engine's program." }
         if let p = programProblem { return p }
         if name.trimmingCharacters(in: .whitespaces).isEmpty { return "Give it a name." }
@@ -126,13 +135,16 @@ public struct CustomEngine: Codable, Sendable, Hashable, Identifiable {
         e.program = (program.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
         e.arguments = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
         e.kinds = kinds.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
-        if let same = others.first(where: { $0.id == id }) { e.port = same.port; return e }
+        let server = address.flatMap { try? ServerAddress.read($0) }
+        if let server { e.address = server.url }
+        if let same = others.first(where: { $0.id == id }) { e.port = server?.port ?? same.port; return e }
         var slug = String(e.name.lowercased().unicodeScalars.filter { ("a"..."z").contains($0) || ("0"..."9").contains($0) }.map(Character.init))
         if slug.isEmpty || slug.allSatisfy(\.isNumber) { slug = "engine" + slug }   // "my-2" would read as a second copy of "my"
         let used = Set(others.map(\.id)).union(taken)
         e.id = Self.prefix + slug
         var n = 2
         while used.contains(e.id) { e.id = Self.prefix + slug + "x\(n)"; n += 1 }
+        if let server { e.port = server.port; return e }
         let ports = Set(others.map(\.port))
         e.port = (Self.firstPort...).first { !ports.contains($0) } ?? Self.firstPort
         return e
@@ -158,13 +170,21 @@ public struct CustomAdapter: EngineAdapter {
     public let startupTimeout: Double = 300
     public let healthPath = "/health"
     static let context = 8192
+    private var server: ServerAddress? { engine.address.flatMap { try? ServerAddress.read($0) } }
+    /// A server's memory is its own affair: it neither stops other models nor is stopped for one.
+    public var runsAlongside: Bool { engine.isServer }
+    public var apiPath: String { server?.path ?? "/v1" }
 
     public func detect() -> EngineInstall {
+        if engine.isServer { return EngineInstall(installed: true, executablePath: nil) }
         let there = engine.programProblem == nil && access(engine.program, X_OK) == 0
         return EngineInstall(installed: there, executablePath: engine.program)
     }
 
     public func compatibility(with model: ModelRecord) -> Compatibility {
+        if engine.isServer || model.isServed {
+            return model.id == engine.servedModel?.id ? .compatible : .incompatible("\(displayName) can't run this model.")
+        }
         if let no = Compatibility.requireTextModel(model, engine: displayName) { return no }
         if model.sourceKind == .ollama { return .incompatible("This model lives in Ollama’s store; run it with Ollama.") }
         guard engine.reads(model) else {
@@ -173,10 +193,13 @@ public struct CustomAdapter: EngineAdapter {
         return .compatible
     }
 
-    public func servedModelName(for model: ModelRecord) -> String { model.format == .safetensors ? model.path : model.name }
+    public func servedModelName(for model: ModelRecord) -> String {
+        engine.isServer ? engine.serves ?? "" : model.format == .safetensors ? model.path : model.name
+    }
 
     public func launchSpec(for model: ModelRecord, port: Int, options: LaunchOptions) throws -> LaunchSpec {
-        LaunchSpec(executable: engine.program,
+        if engine.isServer { throw EngineError.requestFailed("You start \(displayName) yourself.") }
+        return LaunchSpec(executable: engine.program,
                    arguments: engine.expand(model: model.path, port: port, context: options.contextTokens ?? Self.context, requests: options.parallel ?? 4) + options.extraArguments,
                    workingDirectory: (engine.program as NSString).deletingLastPathComponent)
     }

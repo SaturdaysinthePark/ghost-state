@@ -314,7 +314,7 @@ struct ModelsView: View {
         .alternatingRowBackgrounds(.disabled)
         // Delete: ask to move the selected model to the Trash (as its menu's Move to Trash does).
         .onDeleteCommand {
-            if let id = selection, let m = app.models.first(where: { $0.id == id }), !app.isRunning(m), !m.path.hasPrefix("apple://") { pendingTrash = m }
+            if let id = selection, let m = app.models.first(where: { $0.id == id }), !app.isRunning(m), !m.hasNoFile { pendingTrash = m }
         }
         .contextMenu(forSelectionType: ModelRecord.ID.self) { ids in
             if let id = ids.first, let m = app.models.first(where: { $0.id == id }) {
@@ -428,6 +428,7 @@ struct ModelInspector: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 if model.path.hasPrefix("apple://") { appleSection }
+                else if model.isServed { serverSection }
                 else if !model.engines.isEmpty { startSection }
                 else if !model.enginesNotInstalled.isEmpty { missingEngineSection }
                 else if model.enginesAfterJoining.isEmpty {
@@ -436,7 +437,7 @@ struct ModelInspector: View {
                 if !model.enginesAfterJoining.isEmpty { joinSection }
                 details
                 copies
-                if !model.path.hasPrefix("apple://") { file }   // Apple's model is part of macOS, not a file
+                if !model.hasNoFile { file }   // Apple's model is part of macOS, and a server's is wherever it keeps it
             }
             .padding(16)
         }
@@ -455,9 +456,9 @@ struct ModelInspector: View {
                 Spacer(minLength: 0)
                 if model.kind == .text { FavoriteStar(model: model) }
             }
-            if let owner = model.owner { Text("by \(owner)").font(.callout).foregroundStyle(Spectral.inkSecondary) }
+            if !model.isServed, let owner = model.owner { Text("by \(owner)").font(.callout).foregroundStyle(Spectral.inkSecondary) }
             FlowRow(spacing: 6) {
-                ForEach([model.parameters, model.quant, model.sizeLabel].filter { !$0.isEmpty }, id: \.self) { t in
+                ForEach([model.parameters, model.quant, model.isServed ? "" : model.sizeLabel].filter { !$0.isEmpty }, id: \.self) { t in
                     Text(t).font(.caption.weight(.medium).monospaced()).foregroundStyle(Spectral.inkSecondary)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(Capsule().fill(Spectral.inset))
@@ -478,7 +479,7 @@ struct ModelInspector: View {
                 row("Format", model.formatLabel)
                 if !model.architecture.isEmpty { row("Architecture", model.architecture) }
                 if let c = model.contextLength { row("Longest context", "\(Fmt.tokens(c)) tokens") }
-                row("Found in", model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
+                row("Found in", model.isServed ? model.source : model.sourceKind == .huggingface ? "Hugging Face cache" : model.sourceKind == .lmstudio ? "LM Studio" : "A folder")
                 if model.kind == .text {
                     row("Last used", app.modelUses([model])[model.id]?.last.map { $0.formatted(.relative(presentation: .named)) } ?? "Not in the last 30 days")
                 }
@@ -570,6 +571,22 @@ struct ModelInspector: View {
         case .unknown: return Compatibility.unrecognised
         default: return model.customQuantReason ?? "No installed engine can run this model."
         }
+    }
+
+    /// A model on a server the person runs: nothing to load, choose or stop here.
+    private var serverSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("\(model.source) answers with this model. You start and stop that server, so its memory isn't counted here.", systemImage: "network")
+                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            if app.isRunning(model) {
+                Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
+            } else if let id = model.engines.first {
+                Label("Not answering", systemImage: "exclamationmark.circle").foregroundStyle(Spectral.amber).font(.callout.weight(.medium))
+                Button { app.start(model, on: id) } label: { Text("Connect").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(app.isEngineBusy)
+            }
+        }
+        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
     }
 
     /// Apple's model has no context, draft or memory to choose: macOS runs it in its own process.
@@ -1039,13 +1056,14 @@ extension ModelRecord {
     var owner: String? { name.contains("/") ? String(name.split(separator: "/").first ?? "") : nil }
     var formatLabel: String {
         if path.hasPrefix("apple://") { return "Built into macOS" }
+        if isServed { return "On your server" }
         switch format {
         case .gguf: return "GGUF"
         case .safetensors: return Files.isFile(atPath: path + "/config.json") || Files.isDirectory(atPath: path) ? "MLX folder (safetensors)" : "Safetensors"
         case .other: return path.hasSuffix(".bin") || Files.isFile(atPath: path + "/model.bin") ? "CTranslate2" : "Other"
         }
     }
-    var sizeLabel: String { path.hasPrefix("apple://") ? "Built in" : Fmt.disk(sizeBytes) }
+    var sizeLabel: String { path.hasPrefix("apple://") ? "Built in" : isServed ? "—" : Fmt.disk(sizeBytes) }
     /// Why nothing runs it, in a word or two.
     var notRunReason: String {
         switch kind {

@@ -581,7 +581,7 @@ struct CompareView: View {
         }
         do {
             let seconds = try await app.startAndWait(model, on: engine, options: options)
-            measures[side.key] = CompareMeasure(engine: engine, engineName: app.engineName(engine), loadSeconds: seconds,
+            measures[side.key] = CompareMeasure(engine: engine, engineName: app.engineName(engine), loadSeconds: app.engines.first { $0.id == engine }?.isTheirs == true ? nil : seconds,   // a server was loaded already
                                                 version: app.engines.first { $0.id == engine }?.custom?.release ?? app.version(engine)?.installed)
             return engine
         } catch is CancellationError {
@@ -692,7 +692,8 @@ struct CompareView: View {
         // Memory once it has answered, so the context it filled is counted.
         let memory = await app.engineMemory(engine)
         if let memory { measures[key]?.memoryBytes = memory; peak = max(peak, memory) }
-        measures[key]?.peakBytes = max(peak, measures[key]?.peakBytes ?? 0)
+        peak = max(peak, measures[key]?.peakBytes ?? 0)
+        measures[key]?.peakBytes = peak > 0 ? peak : nil   // nothing is measured of a server the person runs
         if several {
             level.memoryBytes = memory
             if let stopped { level.problem = stopped }
@@ -731,7 +732,7 @@ struct CompareView: View {
             let id = s.engine.isEmpty ? app.textModels.first { $0.name == s.model }.flatMap { app.preferredEngine($0) } : s.engine
             return app.engines.first { $0.id == id }?.custom
         }
-        .filter { !$0.toldRequests && ($0.requestLimit ?? 0) < requests && seen.insert($0.id).inserted }
+        .filter { !$0.isServer && !$0.toldRequests && ($0.requestLimit ?? 0) < requests && seen.insert($0.id).inserted }
     }
 
     private func warning(_ e: CustomEngine) -> some View {

@@ -222,7 +222,7 @@ final class AppModel {
         let minutes = Self.reminderMinutes
         var notice: IdleNotice?
         for e in s.engines {
-            guard let run = e.run, e.status == .running, let last = e.lastActive, tuning(run.modelID).keepLoaded != true else { continue }
+            guard !e.isTheirs, let run = e.run, e.status == .running, let last = e.lastActive, tuning(run.modelID).keepLoaded != true else { continue }
             let pressure = s.system.pressure == .warning || s.system.pressure == .critical
             let due = Double(pressure ? min(10, minutes) : minutes) * 60
             // Only when Ghost State would not stop it itself before then.
@@ -382,7 +382,7 @@ final class AppModel {
 
     /// How a text model fits right now at the context it would start with.
     func fitVerdict(_ m: ModelRecord) -> FitEstimate.Verdict? {
-        if isRunning(m) || m.path.hasPrefix("apple://") { return .fits }
+        if isRunning(m) || m.hasNoFile { return .fits }
         let ctx = router.routerModelContext?[m.id] ?? router.routerContextTokens ?? 32768
         return fit(m, context: ctx, options: LaunchOptions(contextTokens: ctx))?.verdict
     }
@@ -726,7 +726,7 @@ final class AppModel {
     /// Whether `model` fits right now with these options, counting what stopping the running model frees.
     /// `engineID`: the engine it would start on (by default, the one Ghost State would choose).
     func fit(_ model: ModelRecord, context: Int, options: LaunchOptions, engineID: String? = nil) -> FitEstimate? {
-        guard let s = state, !model.path.hasPrefix("apple://") else { return nil }   // Apple's model is part of macOS: nothing to load
+        guard let s = state, !model.hasNoFile else { return nil }   // Apple's model, or one on a server: nothing to load
         let freed = s.engines.compactMap(\.footprintBytes).reduce(Int64(0)) { $0 + Int64($1) }
         let draft = options.draftModelID.flatMap(model(id:))
         // Audio models keep no conversation in memory: no context to count.
@@ -746,6 +746,8 @@ final class AppModel {
     /// person chose to skip that for models that fit easily. Returns true when the preview is shown.
     @discardableResult
     func requestStart(_ model: ModelRecord, on engineID: String, options: LaunchOptions = LaunchOptions()) -> Bool {
+        // Someone else's server loads nothing here: connect to it, or say why it can't be reached.
+        if model.isServed { start(model, on: engineID); return false }
         var opts = options
         if opts.contextTokens == nil { opts.contextTokens = router.routerModelContext?[model.id] ?? router.routerContextTokens ?? 32768 }
         let skip = UserDefaults.standard.bool(forKey: "skipStartPreview")
@@ -913,7 +915,7 @@ final class AppModel {
 
     func stopAll() async {
         guard let client else { return }
-        for e in engines where e.run != nil {
+        for e in engines where e.run != nil && !e.isTheirs {
             if let job = try? await client.stop(engineID: e.id) { _ = try? await client.job(job.id, wait: true) }
         }
     }

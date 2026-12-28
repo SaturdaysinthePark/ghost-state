@@ -90,6 +90,27 @@ final class UnseenWindow: NSWindow {
                 } catch { print("failed:", error.localizedDescription) }
                 NSApp.terminate(nil)
             }
+            // GHOSTSTATE_SNAPSHOT_SERVER=address|model: Add Engine's other choice, empty, then tried for real and added, and the pages that show it.
+            if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SERVER"]?.split(separator: "|", maxSplits: 1).map(String.init), words.count == 2 {
+                let page = NSSize(width: 1180, height: 820)
+                @MainActor func shot(_ item: SidebarItem, _ name: String, light: Bool = true) async { await render(MainView(initial: item).environment(app), size: page, to: "\(dir)/\(name).png", light: light) }
+                app.engineDraft = .server(); await shot(.engines, "server-empty")
+                let e = CustomEngine.server(name: "My server", address: words[0], serves: words[1])
+                app.engineDraft = e
+                app.testEngine(e, modelID: "")
+                for _ in 0..<120 where app.engineTest?.finished != true { try? await Task.sleep(for: .milliseconds(250)) }
+                print("test", app.engineTest?.steps.map { "\($0.mark.rawValue): \($0.title) \($0.detail)" } ?? [])
+                await shot(.engines, "server-tested"); await shot(.engines, "server-tested-dark", light: false)
+                let id = await app.saveEngine(e)
+                app.engineDraft = nil; app.linkEngine = id
+                try? await Task.sleep(for: .seconds(3))
+                await shot(.engines, "server-added"); await shot(.overview, "server-overview"); await shot(.models, "server-models"); await shot(.compare, "server-compare")
+                if let m = app.models.first(where: \.isServed) {
+                    await render(ModelInspector(model: m, onTrash: {}).environment(app).background(Spectral.surface), size: NSSize(width: 340, height: 620), to: "\(dir)/server-panel.png", light: true)
+                }
+                print("added", id ?? "nothing", app.engines.first { $0.id == id }?.statusLabel ?? "")
+                NSApp.terminate(nil)
+            }
             // GHOSTSTATE_SNAPSHOT_ADD_ENGINE=program|options: the Add Engine form filled in, tried for real and added.
             if let words = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ADD_ENGINE"]?.split(separator: "|", maxSplits: 1).map(String.init), words.count == 2 {
                 app.engineDraft = CustomEngine(); await render(MainView(initial: .engines).environment(app), size: NSSize(width: 1180, height: 1000), to: "\(dir)/add-empty.png", light: true)

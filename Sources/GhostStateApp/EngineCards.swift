@@ -154,7 +154,7 @@ struct EngineModelsCard: View {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(ModelNames.title(m)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                            Text(ModelNames.size(m)).font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
+                            Text(m.isServed ? "On your server" : ModelNames.size(m)).font(.caption).foregroundStyle(Spectral.inkTertiary).monospacedDigit()
                         }
                         .help(m.name)
                         Spacer(minLength: 4)

@@ -59,7 +59,7 @@ struct LiveCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(ModelNames.title(name: run.modelName)).font(.title2.weight(.semibold)).lineLimit(1).truncationMode(.middle).help(run.modelName)
                     TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                        Text([app.engineName(engine.id), run.options.contextTokens.map { "\(Fmt.tokens($0)) context" } ?? "", "up \(Fmt.duration(ctx.date.timeIntervalSince(run.startedAt)))"]
+                        Text([app.engineName(engine.id), run.options.contextTokens.map { "\(Fmt.tokens($0)) context" } ?? "", engine.isTheirs ? "a server you run" : "up \(Fmt.duration(ctx.date.timeIntervalSince(run.startedAt)))"]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                     }
                     .foregroundStyle(Spectral.inkSecondary).lineLimit(1)
@@ -77,7 +77,8 @@ struct LiveCard: View {
                 HStack(spacing: 14) {
                     if let f = engine.footprintBytes { Label(Fmt.memory(f), systemImage: "memorychip") }
                     Label(tools.isEmpty ? "No tools in the last hour" : tools.joined(separator: ", "), systemImage: "point.3.filled.connected.trianglepath.dotted")
-                    if app.tuning(run.modelID).keepLoaded == true { Label("Never stops when idle", systemImage: "moon.zzz") }
+                    if engine.isTheirs { EmptyView() }
+                    else if app.tuning(run.modelID).keepLoaded == true { Label("Never stops when idle", systemImage: "moon.zzz") }
                     else if let m = app.idleMinutes(for: run.modelID) { Label("Stops after \(m) min idle", systemImage: "moon.zzz") }
                 }
                 .font(.callout).foregroundStyle(Spectral.inkSecondary).lineLimit(1)
@@ -96,9 +97,12 @@ struct LiveCard: View {
                 .help("Speed over the last 2 minutes")
             }
             VStack(alignment: .trailing, spacing: 8) {
-                Button("Stop") { app.stop(engine.id) }.accessibilityLabel("Stop \(run.modelName)")
-                    .disabled(engine.status == .stopping || app.isEngineBusy)
-                KeepLoadedButton(modelID: run.modelID)
+                if engine.isTheirs { StatusPill(text: "Connected", color: Spectral.ok).help("You start and stop this server") }
+                else {
+                    Button("Stop") { app.stop(engine.id) }.accessibilityLabel("Stop \(run.modelName)")
+                        .disabled(engine.status == .stopping || app.isEngineBusy)
+                    KeepLoadedButton(modelID: run.modelID)
+                }
             }
             .fixedSize()
         }

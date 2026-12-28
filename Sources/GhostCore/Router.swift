@@ -129,7 +129,8 @@ public actor ModelRouter {
         if let tool, let id = cfg.routerToolModels?[tool], let m = models.first(where: { $0.id == id }) { return m }
         // "The running model": the one in memory, not Apple's (which runs alongside).
         // With several, the one used last that can answer this kind of request.
-        for r in runs.filter({ $0.engineID != "apple" }) + runs { if let m = models.first(where: { $0.id == r.modelID }) { return m } }
+        // A server the person runs comes after those: it may be there for something else.
+        for r in runs.filter({ $0.engineID != "apple" && !$0.modelPath.hasPrefix(ModelRecord.servedScheme) }) + runs { if let m = models.first(where: { $0.id == r.modelID }) { return m } }
         if let d = cfg.routerDefaultModelID, let m = models.first(where: { $0.id == d }) { return m }
         // Audio and images: tools ask for "whisper-1" or "gpt-image-1"; any model of that kind will do.
         if !kinds.contains(.text) { return models.first }

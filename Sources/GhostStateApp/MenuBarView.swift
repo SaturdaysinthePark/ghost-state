@@ -66,7 +66,7 @@ struct MenuBarView: View {
                                 IconAction("Benchmark", systemImage: "speedometer", tint: Spectral.cyan, size: 24) { app.benchmark(e.id) }.disabled(e.status != .running || app.isEngineWorkBusy)
                             }
                             Spacer()
-                            IconAction("Stop \(e.run?.modelName ?? e.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 24) { app.stop(e.id) }.disabled(e.status == .stopping)
+                            if !e.isTheirs { IconAction("Stop \(e.run?.modelName ?? e.name)", systemImage: "stop.fill", tint: Spectral.danger, size: 24) { app.stop(e.id) }.disabled(e.status == .stopping) }
                         }
                         .controlSize(.small)
                     }

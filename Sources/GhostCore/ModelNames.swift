@@ -55,6 +55,7 @@ public enum ModelNames {
     /// The short facts beside a title: "Q4_K_M · merged", "4-bit", "Built into macOS".
     public static func chip(_ m: ModelRecord) -> String {
         if m.id == AppleOnDevice.modelID || m.path.hasPrefix("apple://") { return "Built into macOS" }
+        if m.isServed { return "on \(m.source)" }
         var parts: [String] = []
         let q = m.quant.isEmpty ? quantInName(m.name) : m.quant
         if !q.isEmpty { parts.append(q) }
@@ -93,6 +94,7 @@ extension ModelRecord {
     /// Where the file came from, in words: "LM Studio", "Hugging Face", "Ollama", "Your folder".
     public var sourceLabel: String {
         if path.hasPrefix("apple://") { return "Built into macOS" }
+        if isServed { return "Your server" }
         switch sourceKind {
         case .lmstudio: return "LM Studio"
         case .huggingface: return "Hugging Face"

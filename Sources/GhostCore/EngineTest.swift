@@ -70,6 +70,7 @@ public actor EngineTester {
         var engine = start.engine
         engine.program = program   // the copy that will be kept, when there is one
         func show() { latest = t }
+        if engine.isServer { await tryServer(t); return }
         func step(_ title: String) { t.steps.append(.init(title: title, mark: .doing, detail: "")); show() }
         func mark(_ m: EngineTest.Mark, _ title: String? = nil, _ detail: String = "") {
             let i = t.steps.count - 1
@@ -174,14 +175,43 @@ public actor EngineTester {
         await end()
     }
 
+    /// Tries a server the person runs: asks for its models, then a question. It is left running.
+    private func tryServer(_ start: EngineTest) async {
+        var t = start
+        func add(_ title: String, _ mark: EngineTest.Mark, _ detail: String) {
+            if t.steps.last?.mark == .doing { t.steps.removeLast() }
+            t.steps.append(.init(title: title, mark: mark, detail: detail))
+            latest = t
+        }
+        func end() { t.finished = true; latest = t }
+        guard let address = t.engine.address.flatMap({ try? ServerAddress.read($0) }), let model = t.engine.serves else {
+            add("No address", .failed, t.engine.problem ?? ""); end(); return
+        }
+        add("Connecting", .doing, "")
+        let look = await address.look()
+        guard let offered = look.models else { add("Did not connect", .failed, look.problem ?? ""); end(); return }
+        guard offered.contains(model) else { add("Model not there", .failed, "It no longer offers \(model). Press Check to read its models again."); end(); return }
+        add("Connected", .done, "It offers \(offered.count == 1 ? "1 model" : "\(offered.count) models")")
+        if Ports.answersOnNetwork(address.port) { add("Open to your network", .warning, "Other devices can reach this server too. That is set where you start it.") }
+        add("Answering a question", .doing, "")
+        let a = await ask(port: address.port, path: address.path, model: model)
+        if Task.isCancelled { add("Stopped", .failed, "You stopped the test."); end(); return }
+        if let why = a.problem { add("Did not answer", .failed, why); end(); return }
+        add("Answered a question", .done, a.shown)
+        t.tokensPerSecond = a.speed
+        if a.chunks > 1 { add("Streams its answers", .done, a.speed.map { String(format: "%.0f tok/s", $0) } ?? "") }
+        else { add("Doesn't stream", .warning, "Answers arrive all at once, so Chat shows nothing until each is finished.") }
+        end()
+    }
+
     struct Answer { var shown = "", chunks = 0, speed: Double?, problem: String? }
 
-    private func ask(port: Int, model: String) async -> Answer {
+    private func ask(port: Int, path: String = "/v1", model: String) async -> Answer {
         let body: JSONValue = ["model": .string(model), "messages": [["role": "user", "content": .string(Self.question)]],
                                "max_tokens": 256, "temperature": 0, "stream": true, "stream_options": ["include_usage": true]]
         var a = Answer(), status = 0, plain = "", said = "", thought = "", tokens: Double?, first: Date?, last: Date?
         do {
-            for try await line in HTTPClient.streamLines(URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, json: body, timeout: 90) {
+            for try await line in HTTPClient.streamLines(URL(string: "http://127.0.0.1:\(port)\(path)/chat/completions")!, json: body, timeout: 90) {
                 if line.hasPrefix("status: ") { status = Int(line.dropFirst(8)) ?? 0; continue }
                 guard line.hasPrefix("data:") else { plain += line; continue }
                 let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -200,7 +230,7 @@ public actor EngineTester {
         let whole = try? GhostJSON.decoder().decode(JSONValue.self, from: Data(plain.utf8))
         guard status == 200 else {
             let why = whole?["error"]?["message"]?.stringValue ?? whole?["error"]?.stringValue
-            a.problem = status == 404 ? "It has nothing at /v1/chat/completions, the address Ghost State uses."
+            a.problem = status == 404 ? "It has nothing at \(path)/chat/completions, the address Ghost State uses."
                 : "It answered with error \(status)" + (why.map { ": " + $0.prefix(200) } ?? ".")
             return a
         }

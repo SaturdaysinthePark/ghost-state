@@ -92,7 +92,7 @@ public struct Doctor: Codable, Sendable {
     }
 
     public static func models(_ models: [ModelRecord]) -> [Finding] {
-        let files = models.filter { $0.format != .other || $0.sizeBytes > 0 }.filter { !$0.path.hasPrefix("apple://") }
+        let files = models.filter { $0.format != .other || $0.sizeBytes > 0 }.filter { !$0.hasNoFile }
         guard !files.isEmpty else {
             return [Finding(.problem, "No models found on this Mac", fix: "Download one in Discover, or add the folder yours are in: ghoststate dirs add PATH.")]
         }

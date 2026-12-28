@@ -55,7 +55,7 @@ public struct FirstRun: Sendable {
     /// `engineFor` names the engine Ghost State could install to run a model that has none.
     public static func plan(models: [ModelRecord], hasLlamaCpp: Bool, hasHomebrew: Bool, memory: MemoryInfo, freeDisk: Int64?,
                             fits: (ModelRecord) -> Bool, engineFor: (ModelRecord) -> String?) -> FirstRun {
-        let files = models.filter { !$0.path.hasPrefix("apple://") }
+        let files = models.filter { !$0.hasNoFile }
         var seen = Set<String>()
         // Largest first: the best answers this Mac can give right now. One copy of each model.
         let fitting = files.filter { $0.kind == .text && $0.sizeBytes > 0 && fits($0) }.sorted { ($0.sizeBytes, $1.name) > ($1.sizeBytes, $0.name) }

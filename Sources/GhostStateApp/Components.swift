@@ -81,7 +81,10 @@ extension EngineRunStatus {
 extension EngineState {
     /// The status in words. "External" is two things: an app like Ollama running on its own, which Ghost
     /// State uses, and some other program on the port an engine needs.
-    var statusLabel: String { status == .external && isService ? "Already running" : status.label }
+    var statusLabel: String {
+        if isTheirs { return status == .running ? "Connected" : "Not answering" }
+        return status == .external && isService ? "Already running" : status.label
+    }
     /// What that means for the person; nil when the status says it all.
     var statusNote: String? {
         guard status == .external else { return nil }

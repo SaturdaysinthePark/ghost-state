@@ -73,6 +73,8 @@ public struct EngineState: Codable, Sendable, Hashable, Identifiable {
     public var webURL: String?
     /// How it was described, when the person added it.
     public var custom: CustomEngine?
+    /// A server the person runs: Ghost State is connected to it, and can't stop it.
+    public var isTheirs: Bool { custom?.isServer == true }
 }
 
 public struct BenchmarkResult: Codable, Sendable, Hashable {
@@ -161,7 +163,39 @@ public actor EngineManager {
 
     /// Replaces the engines the person added.
     func setCustom(_ engines: [CustomEngine]) {
+        let before = adapters.compactMap { ($0 as? CustomAdapter)?.engine }
         list.update { $0 = $0.filter { !($0 is CustomAdapter) } + engines.map { CustomAdapter($0) } }
+        // A server that was removed, or now has another address or model, is looked at afresh.
+        for e in before where e.isServer && !engines.contains(e) { runs[e.id] = nil; lookedAt[e.id] = nil; lastExit[e.id] = nil }
+    }
+
+    /// When each of the person's own servers last gave its list of models.
+    private var lookedAt: [String: Date] = [:]
+
+    /// The run of a server the person started, while it answers: found by asking it, since nothing here started it.
+    /// It is asked again now and then, in case it was restarted with another model; one too busy to say keeps its run.
+    private func connect(_ a: CustomAdapter) async -> EngineRun? {
+        let e = a.engine
+        guard let model = e.servedModel, let address = e.address.flatMap({ try? ServerAddress.read($0) }) else { return nil }
+        guard Ports.isOpen(address.port) else { runs[e.id] = nil; lookedAt[e.id] = nil; lastExit[e.id] = nil; return nil }
+        if let last = lookedAt[e.id], Date().timeIntervalSince(last) < 20 { return runs[e.id] }
+        let look = await address.look(timeout: 2)
+        guard (adapter(e.id) as? CustomAdapter)?.engine == e else { return nil }   // changed or removed meanwhile
+        guard let offered = look.models else { return runs[e.id] }
+        lookedAt[e.id] = Date()
+        guard offered.contains(e.serves ?? "") else {
+            runs[e.id] = nil
+            lastExit[e.id] = "It no longer offers \(e.serves ?? "its model"). Press Edit, then Check, to choose one it has now."
+            return nil
+        }
+        lastExit[e.id] = nil
+        if runs[e.id] == nil {
+            var run = EngineRun(engineID: e.id, modelID: model.id, modelName: model.name, modelPath: model.path, port: address.port,
+                                servedModelName: e.serves ?? "", options: LaunchOptions(), pid: 0, startedAt: Date())
+            if address.path != "/v1" { run.apiPath = address.path }
+            runs[e.id] = run
+        }
+        return runs[e.id]
     }
 
     static func key(_ engineID: String) -> String { "engine.\(engineID)" }
@@ -267,7 +301,11 @@ public actor EngineManager {
             let key = Self.key(a.id)
             var run = runs[a.id]
             var status: EngineRunStatus = .stopped
-            if let svc = a as? any ServiceEngineAdapter {
+            let mine = (a as? CustomAdapter).flatMap { $0.engine.isServer ? $0 : nil }
+            if let mine {
+                run = await connect(mine)
+                status = run == nil ? .stopped : .running
+            } else if let svc = a as? any ServiceEngineAdapter {
                 if let r = run {
                     let loaded = Ports.isOpen(r.port) ? await svc.loadedModels(port: r.port) : []
                     if let loaded, !loaded.contains(r.servedModelName) {
@@ -291,7 +329,7 @@ public actor EngineManager {
                 }
             }
             // Apple's small server is only ever Ghost State's own: one left behind is replaced at the next start.
-            if status == .stopped, a.id != "apple", Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
+            if status == .stopped, a.id != "apple", mine == nil, Ports.isOpen(run?.port ?? a.defaultPort) { status = .external }
             if let t = transitions[a.id] { status = t }
             let working = run.flatMap { r in r.pid > 0 ? Processes.footprintOfGroup(r.pid) : nil }
             // The model's files as they sit in memory: a folder model's files, else the files on the
@@ -338,6 +376,11 @@ public actor EngineManager {
         guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
         guard a.detect().installed else { throw EngineError.notInstalled(a.displayName) }
         if case .incompatible(let why) = a.compatibility(with: model) { throw EngineError.incompatible(why) }
+        if let mine = a as? CustomAdapter, mine.engine.isServer {
+            if let run = await connect(mine) { return StartOutcome(run: run, stopped: []) }
+            throw EngineError.requestFailed(lastExit[engineID].map { "\(a.displayName): \($0)" }
+                ?? "\(a.displayName) isn't answering at \(mine.engine.address ?? "its address"). Start it where you run it, then try again.")
+        }
 
         transitions[engineID] = .starting
         defer { transitions[engineID] = nil }
@@ -460,7 +503,10 @@ public actor EngineManager {
     }
 
     private func stop(engineID: String, keepTransition: Bool) async throws -> StopResult {
-        guard adapter(engineID) != nil else { throw EngineError.unknownEngine(engineID) }
+        guard let a = adapter(engineID) else { throw EngineError.unknownEngine(engineID) }
+        if (a as? CustomAdapter)?.engine.isServer == true {
+            throw EngineError.requestFailed("Ghost State didn't start \(a.displayName), so it can't stop it. Stop it where you started it.")
+        }
         let tracked = await supervisor.process(Self.key(engineID)) != nil
         guard runs[engineID] != nil || pending[engineID] != nil || tracked else {
             throw EngineError.notRunning(adapter(engineID)?.displayName ?? engineID)
@@ -615,6 +661,7 @@ public actor EngineManager {
     /// Engines that have done nothing for `minutes`, with how long they have been idle.
     public func idleEngines(minutes: Int, now: Date = Date()) -> [(engineID: String, idleSeconds: Double)] {
         runs.keys.compactMap { id in
+            if (adapter(id) as? CustomAdapter)?.engine.isServer == true { return nil }   // not Ghost State's to stop
             // Engines with neither their own counters nor routed requests give no signal: never "idle".
             guard let last = lastActive(id) else { return nil }
             let busy = (activity[id]?.counters.activeRequests ?? 0) > 0 || (routedInFlight[id] ?? 0) > 0

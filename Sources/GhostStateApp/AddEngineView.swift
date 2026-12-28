@@ -17,6 +17,9 @@ struct AddEngineView: View {
     /// The file being downloaded.
     @State private var fetching: String?
     @State private var linkProblem: String?
+    /// What the server at the address said it has.
+    @State private var look: ServerAddress.Look?
+    @State private var checking = false
 
     private var isNew: Bool { draft.id.isEmpty }
     private var matches: [ModelRecord] {
@@ -26,7 +29,7 @@ struct AddEngineView: View {
     private var tryWith: ModelRecord? { matches.first { $0.id == modelID } ?? matches.first }
 
     var body: some View {
-        let matches = matches
+        let matches = draft.isServer ? [] : matches
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -37,12 +40,13 @@ struct AddEngineView: View {
                         .buttonStyle(.borderedProminent).disabled(draft.problem != nil || saving)
                         .help(draft.problem ?? "You can add it before testing it")
                 }
-                Text("A program on this Mac that loads a model and answers at an address like OpenAI's. Ghost State starts, stops and measures it.")
-                    .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-                project
-                fields(matches)
+                if isNew { kindChoice }
+                if draft.isServer { serverFields } else {
+                    project
+                    fields(matches)
+                }
                 test(matches)
-                Text("This program runs with your permissions, like any app you open. Ghost State hasn't checked what it does.")
+                Text(draft.isServer ? "Chat, Compare and your tools can send it your prompts. Ghost State hasn't checked what it does with them." : "This program runs with your permissions, like any app you open. Ghost State hasn't checked what it does.")
                     .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(Spectral.pageInset)
@@ -58,6 +62,94 @@ struct AddEngineView: View {
         .onChange(of: draft.program) { if !EngineFolder().keeps(draft), !EngineFolder().isDownloaded(draft.program) { draft.copied = EngineFolder.isPassing(draft.program) ? true : nil } }
         .onChange(of: kinds) {
             draft.kinds = kinds.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map { $0.lowercased() }
+        }
+    }
+
+    // MARK: a program, or a server
+
+    private var kindChoice: some View {
+        HStack(spacing: 10) {
+            choice("A program on this Mac", "Ghost State starts, stops and measures it.", on: !draft.isServer) { draft = CustomEngine() }
+            choice("A server that's already running", "You start and stop it. Ghost State only connects.", on: draft.isServer) { draft = .server(); look = nil }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func choice(_ title: String, _ detail: String, on: Bool, pick: @escaping () -> Void) -> some View {
+        Button { if !on { app.stopEngineTest(); pick() } } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Image(systemName: on ? "largecircle.fill.circle" : "circle").foregroundStyle(on ? Spectral.cobalt : Spectral.inkTertiary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.callout.weight(.semibold)).foregroundStyle(Spectral.ink)
+                    Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Spectral.surface, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(on ? Spectral.cobalt : Spectral.hairline, lineWidth: on ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title).accessibilityHint(detail).accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var address: Binding<String> {
+        Binding { draft.address ?? "" } set: { new in
+            guard new != draft.address else { return }
+            draft.address = new; draft.serves = nil; look = nil
+        }
+    }
+
+    private var serverFields: some View {
+        let models = look?.models ?? draft.serves.map { $0.isEmpty ? [] : [$0] } ?? []
+        return VStack(alignment: .leading, spacing: 12) {
+            row("Address") {
+                HStack(spacing: 8) {
+                    TextField("Address", text: address, prompt: Text("http://127.0.0.1:8080/v1")).font(.callout.monospaced()).onSubmit { check() }
+                    if checking { ProgressView().controlSize(.small).accessibilityLabel("Checking") }
+                    Button("Check") { check() }.disabled(checking || (draft.address ?? "").isEmpty)
+                }
+                if let why = look?.problem {
+                    Text(why).font(.caption).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+                } else if let n = look?.models?.count {
+                    Text(n == 0 ? "It answers, but has no models loaded." : n == 1 ? "It answers, with 1 model." : "It answers, with \(n) models.")
+                        .font(.caption).foregroundStyle(n == 0 ? Spectral.amber : Spectral.ok)
+                } else {
+                    Text("A server on this Mac with an API like OpenAI's. Its own window or instructions say which address it uses.")
+                        .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Divider()
+            row("Name") { TextField("Name", text: $draft.name, prompt: Text("My server")) }
+            Divider()
+            row("Model") {
+                if models.isEmpty {
+                    Text("Read from the server when you press Check.").font(.callout).foregroundStyle(Spectral.inkTertiary)
+                } else {
+                    Dropdown(models.map { ($0, $0) }, selection: Binding(get: { draft.serves ?? "" }, set: { draft.serves = $0 }), placeholder: "Choose a model")
+                }
+                Text("Works in Chat, Compare and Connect. Its memory isn't measured.").font(.caption).foregroundStyle(Spectral.inkTertiary)
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .spectralCard(padding: 16)
+    }
+
+    /// Asks the server for its models, and picks one when it can.
+    private func check() {
+        guard !checking, let typed = draft.address else { return }
+        let at: ServerAddress
+        do { at = try ServerAddress.read(typed) } catch { look = .init(problem: error.localizedDescription); return }
+        checking = true
+        Task {
+            let l = await at.look()
+            checking = false
+            guard draft.address == typed else { return }
+            look = l
+            guard let models = l.models else { return }
+            if !models.contains(draft.serves ?? "") { draft.serves = models.first { !$0.lowercased().contains("embed") } ?? models.first }
+            if draft.name.isEmpty { draft.name = "Server \(at.port)" }
         }
     }
 
@@ -240,7 +332,11 @@ struct AddEngineView: View {
 
     /// The last try, when it was of what the form says now.
     private var result: EngineTest? {
-        guard let t = app.engineTest, t.engine.program == draft.program, t.engine.copied == draft.copied, t.engine.arguments == draft.arguments.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if draft.isServer {
+            guard let t = app.engineTest, t.engine.isServer, t.engine.serves == draft.serves, t.engine.address == (try? ServerAddress.read(draft.address ?? ""))?.url else { return nil }
+            return t
+        }
+        guard let t = app.engineTest, !t.engine.isServer, t.engine.program == draft.program, t.engine.copied == draft.copied, t.engine.arguments == draft.arguments.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         return t
     }
 
@@ -249,15 +345,19 @@ struct AddEngineView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Test").font(.headline)
+                if !draft.isServer {
                 Text("with").foregroundStyle(Spectral.inkSecondary)
                 Dropdown(matches.map { ($0.id, $0.name) }, selection: Binding(get: { tryWith?.id ?? "" }, set: { modelID = $0 }), placeholder: "No model matches", compact: true)
                     .disabled(matches.isEmpty || busy)
+                }
                 Spacer(minLength: 8)
                 if busy {
                     Button("Stop") { app.stopEngineTest() }
                 } else {
-                    Button(r == nil ? "Test" : "Test Again") { if let m = tryWith { app.testEngine(draft, modelID: m.id) } }
-                        .disabled(draft.problem != nil || tryWith == nil)
+                    Button(r == nil ? "Test" : "Test Again") {
+                        if draft.isServer { app.testEngine(draft, modelID: "") } else if let m = tryWith { app.testEngine(draft, modelID: m.id) }
+                    }
+                    .disabled(draft.problem != nil || (!draft.isServer && tryWith == nil))
                 }
             }
             if let r {
@@ -270,9 +370,9 @@ struct AddEngineView: View {
                         Text("Allow it there if you trust it, then test again.").font(.caption).foregroundStyle(Spectral.inkSecondary)
                     }
                 }
-                if r.finished, !r.passed || !r.output.isEmpty { output(r.output) }
+                if !draft.isServer, r.finished, !r.passed || !r.output.isEmpty { output(r.output) }
             } else {
-                Text(draft.problem ?? "Starts it, asks one question, measures its speed and stops it.")
+                Text(draft.problem ?? (draft.isServer ? "Asks it one question and measures its speed." : "Starts it, asks one question, measures its speed and stops it."))
                     .font(.callout).foregroundStyle(Spectral.inkSecondary)
             }
         }
