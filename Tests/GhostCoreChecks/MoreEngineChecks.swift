@@ -152,8 +152,63 @@ func makeMoreEngineChecks() -> [Check] { [
             if case .exitedDuringStartup(_, let code, _) = e { expectEqual(code, 1) } else { expect(false, "\(e)") }
         }
     }),
+    ("access token: helpers starting at once on a new Mac agree on one, and a damaged one is replaced", {
+        for _ in 0..<10 {
+            let dir = URL(fileURLWithPath: tempDir())
+            let all = try await withThrowingTaskGroup(of: String.self) { g in
+                for _ in 0..<16 { g.addTask { try GhostService.loadOrCreateToken(in: dir) } }
+                var out = Set<String>(); for try await t in g { out.insert(t) }; return out
+            }
+            expectEqual(all.count, 1)
+            expectEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["token"])
+        }
+        let dir = URL(fileURLWithPath: tempDir())
+        try Data("short".utf8).write(to: dir.appendingPathComponent("token"))
+        let new = try GhostService.loadOrCreateToken(in: dir)
+        expectEqual(new.count, 64); expectEqual(try GhostService.loadOrCreateToken(in: dir), new)
+        expectEqual((try FileManager.default.attributesOfItem(atPath: dir.path + "/token")[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }),
+    ("first run: the best next step for what is on this Mac", {
+        let gb = 1_073_741_824.0
+        func mem(_ total: Double, _ free: Double) -> MemoryInfo { MemoryInfo(totalBytes: UInt64(total * gb), availableBytes: UInt64(free * gb)) }
+        func m(_ name: String, _ size: Double, engines: [String] = ["llamacpp"], kind: ModelKind = .text) -> ModelRecord {
+            var r = ModelRecord(id: name, name: name, path: "/m/" + name, sizeBytes: Int64(size * 1e9), format: .gguf, quant: "", source: "", sourceKind: .local, engines: engines, notes: "")
+            r.kind = kind; return r
+        }
+        func step(_ models: [ModelRecord], llama: Bool = true, memory: MemoryInfo, disk: Int64? = nil) -> FirstRun.Step {
+            FirstRun.plan(models: models, hasLlamaCpp: llama, hasHomebrew: false, memory: memory, freeDisk: disk,
+                          fits: { $0.sizeBytes < 10_000_000_000 }, engineFor: { $0.name.hasPrefix("odd") ? nil : "llamacpp" }).step
+        }
+        let s = StarterModel.all
+        // Nothing here: a model for this Mac, less when memory or disk is short, with llama.cpp when it is missing.
+        expectEqual(step([], llama: false, memory: mem(16, 10)), .download(s[1], other: s[0], engine: "llamacpp"))
+        expectEqual(step([], memory: mem(8, 3)), .download(s[0], other: nil, engine: nil))
+        expectEqual(step([], memory: mem(36, 20)), .download(s[2], other: s[1], engine: nil))
+        expectEqual(step([], memory: mem(36, 9)), .download(s[1], other: s[0], engine: nil))
+        expectEqual(step([], memory: mem(64, 50)), .download(s[3], other: s[2], engine: nil))
+        expectEqual(step([], memory: mem(64, 50), disk: 9_000_000_000), .download(s[1], other: s[0], engine: nil))
+        // Models here: the largest that fits, and the smallest. Too big, not text and Apple's own don't count.
+        let big = m("big", 20), good = m("good", 6), small = m("small", 1), voice = m("voice", 2, kind: .voice)
+        expectEqual(step([small, big, voice, good], memory: mem(36, 20)), .start(good, other: small))
+        expectEqual(step([big, voice], memory: mem(36, 20)), .download(s[2], other: s[1], engine: nil))
+        // Models but nothing to run them: only the engine is fetched.
+        let idle = m("idle", 6, engines: []), odd = m("odd", 7, engines: [])
+        expectEqual(step([idle, odd], llama: false, memory: mem(36, 20)), .installEngine("llamacpp", then: idle, other: nil))
+        expectEqual(step([odd], llama: false, memory: mem(36, 20)), .download(s[2], other: s[1], engine: "llamacpp"))
+    }),
     ("install: recipes, and websites are not run", {
-        expectEqual(LlamaCppAdapter().install?.command, ["brew", "install", "llama.cpp"])
+        // llama.cpp: Homebrew where it is there; the project's own build where it isn't, and that copy stays its own.
+        let home = tempDir(), brew: @Sendable (String) -> String? = { $0 == "brew" ? "/b/brew" : nil }
+        expectEqual(LlamaCppAdapter(home: home, onPath: brew).install?.command, ["brew", "install", "llama.cpp"])
+        let bare = LlamaCppAdapter(home: home, onPath: { _ in nil })
+        expectEqual(bare.install?.method, .release); expect(bare.releaseBuild != nil && !bare.detect().installed, "bare")
+        expect(LlamaCppAdapter(home: home, onPath: brew).releaseBuild == nil, "Homebrew's copy is Homebrew's to update")
+        writeFile(home + "/versions/b10/llama-server", bytes: 4)
+        try Files.writeAtomically(try JSONEncoder().encode(ReleaseSource.Installed(tag: "b10", executable: home + "/versions/b10/llama-server")), to: URL(fileURLWithPath: home + "/current.json"))
+        expectEqual(LlamaCppAdapter(home: home, onPath: brew).install?.method, .release)   // Homebrew came later
+        expectEqual(bare.detect().executablePath, home + "/versions/b10/llama-server")
+        expectEqual(LlamaCppAdapter(home: home, onPath: { $0 == "llama-server" ? "/x/llama-server" : nil }).detect().executablePath, "/x/llama-server")
+        expect(!bare.release.worthUpdating(from: "b100", to: "b110") && bare.release.worthUpdating(from: "b100", to: "b160"), "about weekly")
         expectEqual(MLXAdapter().install?.command, ["uv", "tool", "install", "mlx-lm"])
         expectEqual(LMStudioAdapter().install?.command, nil)
         expectEqual(LMStudioAdapter.modelKey(for: ModelRecord(id: "x", name: "Q", path: NSHomeDirectory() + "/.lmstudio/models/u/R/Q.gguf",

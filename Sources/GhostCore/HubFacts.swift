@@ -3,7 +3,7 @@ import Foundation
 /// What Discover can tell about a repository from its name and tags alone, before listing its
 /// files: size in parameters, what it is good at, who published it, and a rough memory need.
 public struct HubFacts: Codable, Sendable, Hashable {
-    public enum Capability: String, Codable, Sendable, CaseIterable { case coding, vision, reasoning, embedding, tools }
+    public enum Capability: String, Codable, Sendable, CaseIterable { case coding, vision, reasoning, embedding, tools, images }
 
     /// Total parameters, in billions (for mixture-of-experts models, all experts).
     public var billions: Double?
@@ -11,7 +11,8 @@ public struct HubFacts: Codable, Sendable, Hashable {
     public var activeBillions: Double?
     public var capabilities: [Capability]
     public var publisher: String
-    /// Approximate size of the usual Q4_K_M download, in bytes, from the parameter count.
+    /// The download's size where Hugging Face's list says it (HubModel.listedBytes); else about what the usual
+    /// Q4_K_M download takes, from the parameter count.
     public var typicalBytes: Int64?
 
     public init(model: HubModel) {
@@ -20,8 +21,24 @@ public struct HubFacts: Codable, Sendable, Hashable {
         publisher = parts.count > 1 ? String(parts[0]) : ""
         let name = String(parts.last ?? Substring(id))
         let (total, active) = Self.parameters(in: name)
-        billions = total; activeBillions = active
-        typicalBytes = total.map { Int64($0 * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
+        // The file Hugging Face describes may be a small helper beside the model (a picture reader, a steering file):
+        // its count is used only when it agrees with the name, or, where the name gives none, when it is 1B or more.
+        // (In steps, with their types said: Xcode 16 gives up on it as one expression.)
+        var counted: Double?
+        if let n = model.parameterCount {
+            let b = Double(n) / 1e9
+            let agrees: Bool
+            if let total { agrees = b > total * 0.6 && b < total * 1.6 } else { agrees = b >= 1 }
+            if agrees { counted = b }
+        }
+        var rounded: Double?
+        if let c = counted {
+            let r: Double = c >= 10 ? c.rounded() : (c * 10).rounded() / 10
+            if r > 0 { rounded = r }
+        }
+        billions = total ?? rounded
+        activeBillions = active
+        typicalBytes = model.listedBytes ?? (counted ?? total).map { (b: Double) -> Int64 in Int64(b * 1e9 * 4.85 / 8) }   // Q4_K_M averages about 4.85 bits a weight
         let lower = (name + " " + (model.tags ?? []).joined(separator: " ") + " " + (model.pipelineTag ?? "")).lowercased()
         var caps: [Capability] = []
         if ["coder", "code", "devstral", "codestral", "starcoder", "swe"].contains(where: lower.contains) { caps.append(.coding) }
@@ -29,7 +46,7 @@ public struct HubFacts: Codable, Sendable, Hashable {
         if ["reasoning", "thinking", "-r1", "r1-", "qwq", "magistral", "deepseek-r"].contains(where: lower.contains) { caps.append(.reasoning) }
         if ["embedding", "feature-extraction", "sentence-similarity", "embed"].contains(where: lower.contains) { caps.append(.embedding) }
         if ["tool", "function-calling", "agent"].contains(where: lower.contains) { caps.append(.tools) }
-        capabilities = caps
+        capabilities = model.isImage ? [.images] : caps
     }
 
     /// "Qwen3-30B-A3B" → (30, 3); "gemma-3-270m" → (0.27, nil); "Llama-3.1-8B" → (8, nil).
@@ -53,9 +70,9 @@ public struct HubFacts: Codable, Sendable, Hashable {
 
     /// Whether a typical (Q4) download can run on a Mac with `memoryBytes` in all, by the same
     /// rule Discover's card uses for each download.
-    public func likelyFits(memoryBytes: UInt64) -> Bool? {
+    public func likelyFits(_ memory: MemoryInfo) -> Bool? {
         guard let b = typicalBytes else { return nil }
-        return FitEstimate.macCanHold(FitEstimate.roughNeed(fileBytes: b), ramBytes: Int64(memoryBytes))
+        return FitEstimate.macCanHold(FitEstimate.roughNeed(fileBytes: b), memory)
     }
 }
 
@@ -125,6 +142,9 @@ extension Hub {
     public static func recommended(_ choices: [HubChoice]) -> String? {
         for verdict in [FitEstimate.Verdict.fits, .tight] {
             let ok = choices.filter { $0.fit.verdict == verdict && $0.unsupported == nil }
+            // The maker's own small format, when its engine is here: the model as it was made. The ordinary
+            // files beside it are unpacked copies, bigger and no better.
+            if let own = ok.filter({ $0.onlyEngine != nil && $0.needsEngine == nil }).max(by: { $0.variant.totalBytes < $1.variant.totalBytes }) { return own.variant.name }
             if let q4 = ok.first(where: { $0.variant.quant.uppercased() == "Q4_K_M" }) { return q4.variant.name }
             // Avoid the full-precision copies when a quantized one fits.
             let quantized = ok.filter { !["BF16", "F16", "F32"].contains($0.variant.quant.uppercased()) }

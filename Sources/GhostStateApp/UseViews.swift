@@ -15,6 +15,10 @@ struct ConnectView: View {
     /// When setup began: "Check it works" counts requests from then on (a tool or model picked now,
     /// or the last ten minutes when the screen opens), never yesterday's.
     @State private var setupSince = Date().addingTimeInterval(-600)
+    /// Whether OpenCode's own settings list Ghost State.
+    @State private var openCode: OpenCodeConfig.Status = .absent
+    /// Too narrow for the steps and the code side by side.
+    @State private var stacked = false
 
     private var models: [ModelRecord] { app.textModels }
     private var tool: ConnectGuide.Tool { ConnectGuide.Tool(rawValue: toolID) ?? .claudeCode }
@@ -25,8 +29,10 @@ struct ConnectView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 addressCard
+                ToolList(installed: installedTools, selected: tool, inOpenCode: inOpenCode) { t in
+                    withAnimation(Spectral.quick) { toolID = t.rawValue; toolChosen = true }
+                }
                 setupCard
-                ConnectedTools()
                 settingsCard
             }
             .padding(Spectral.pageInset)
@@ -36,6 +42,7 @@ struct ConnectView: View {
         .solidHeader()
         .navigationTitle("Connect")
         .onAppear {
+            refreshOpenCode()
             if modelName.isEmpty || !models.contains(where: { $0.name == modelName }) {
                 // The running model, else the largest that fits (tools do better with bigger models).
                 let fitting = models.filter { app.fit($0, context: context, options: LaunchOptions(contextTokens: context))?.verdict == .fits }
@@ -59,44 +66,36 @@ struct ConnectView: View {
         .onChange(of: modelName) { old, _ in if !old.isEmpty { setupSince = Date() } }
     }
 
-    /// Every other tool, by group, for the "Other apps" menu.
-    private func otherToolOptions(excluding found: [ConnectGuide.Tool]) -> [Dropdown<String>.Option] {
-        var out: [Dropdown<String>.Option] = []
-        for group in ConnectGuide.Tool.Group.allCases {
-            let tools = ConnectGuide.Tool.allCases.filter { $0.group == group && !found.contains($0) }
-            for (i, t) in tools.enumerated() {
-                out.append(.init(value: t.rawValue, title: "\(t.title)  ·  \(group.rawValue)", dividerAfter: i == tools.count - 1))
-            }
-        }
-        return out
-    }
-
     // MARK: 1. the address
 
     private var addressCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Circle().fill(Spectral.mint).frame(width: 8, height: 8).shadow(color: Spectral.mint, radius: 4)
-                Text("Your local AI address").font(.callout.weight(.semibold)).foregroundStyle(Spectral.inkSecondary)
-                TermHelp(.router, .context)
-                Spacer()
-                CompatBadge(text: "OpenAI API")
-                CompatBadge(text: "Anthropic API")
-                if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) { CompatBadge(text: "Audio API") }
-            }
-            HStack(spacing: 12) {
-                Text(address).font(Spectral.number(26)).textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.6)
-                Spacer()
-                CopyPill(text: address, title: "Copy address")
-            }
-            Text("Use this one address in any tool, with any model's name. Ghost State starts the model you ask for on the right engine, and makes room first if memory is short. Your prompts stay on this Mac.")
-                .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-            if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) {
-                Text("Voice: tools that read aloud or transcribe (Open WebUI, for one) use the same address. Text-to-speech and speech-to-text go to your voice and speech models on MLX Audio, which runs beside the language model.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { theAddress; Spacer(minLength: 16); badges }
+            VStack(alignment: .leading, spacing: 10) { theAddress; badges }
         }
-        .spectralCard(padding: 22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .spectralCard(padding: 18)
+    }
+
+    private var theAddress: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Spectral.mint).frame(width: 8, height: 8).shadow(color: Spectral.mint, radius: 4)
+            Text(address).font(Spectral.number(20)).textSelection(.enabled).lineLimit(1).fixedSize()
+                .help("Your local AI address. Use it in any tool, with any model's name: Ghost State starts the model you ask for on the right engine, and makes room first if memory is short. Your prompts stay on this Mac.")
+                .accessibilityLabel("Your local AI address, \(address)")
+            CopyPill(text: address, title: "Copy address")
+            TermHelp(.router, .context)
+        }
+    }
+
+    private var badges: some View {
+        HStack(spacing: 8) {
+            CompatBadge(text: "OpenAI API")
+            CompatBadge(text: "Anthropic API")
+            if app.models.contains(where: { $0.kind == .speech || $0.kind == .voice }) { CompatBadge(text: "Audio API").help("Tools that read aloud or transcribe, such as Open WebUI, use the same address. They get your voice and speech models on MLX Audio, which runs beside the language model.") }
+            if app.models.contains(where: { !ImageModelSet.engines.isDisjoint(with: $0.engines) }) { CompatBadge(text: "Images API").help("Tools that make pictures use the same address, and get your image models.") }
+        }
+        .fixedSize()
     }
 
     // MARK: 2. guided setup
@@ -104,104 +103,135 @@ struct ConnectView: View {
     private var setupCard: some View {
         let snip = ConnectGuide.snippet(for: tool, model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort, contextTokens: context,
                                         allModels: models.map(\.name))
-        // Each step is its own card, numbered, one under the other; everything stays on the page.
         return VStack(alignment: .leading, spacing: 16) {
-            Step(number: 1, title: "Choose your tool") {
-                // Tools found on this Mac as tiles; everything else in one menu, not 17 tiles (UX K1).
-                VStack(alignment: .leading, spacing: 10) {
-                    let found = installedTools
-                    if !found.isEmpty {
-                        Text("On this Mac").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
-                            ForEach(found) { t in
-                                ToolTile(tool: t, selected: t == tool, connected: lastRequest(from: t) != nil) {
-                                    withAnimation(Spectral.quick) { toolID = t.rawValue; toolChosen = true }
-                                }
-                            }
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        Text(found.isEmpty ? "Apps" : "Other apps").font(.callout).foregroundStyle(Spectral.inkSecondary)
-                        Dropdown(otherToolOptions(excluding: found), selection: Binding(
-                            get: { found.contains(tool) ? "" : toolID },
-                            set: { if !$0.isEmpty { toolID = $0; toolChosen = true } }), placeholder: "Choose from \(ConnectGuide.Tool.allCases.count - found.count) more")
-                            .frame(maxWidth: 260)
-                    }
+            HStack(spacing: 10) {
+                Text("Set up \(tool.title)").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if tool == .openCode, case .added(let listed) = openCode {
+                    Label("Added, with \(listed.count) model\(listed.count == 1 ? "" : "s")", systemImage: "checkmark")
+                        .font(.caption.weight(.semibold)).foregroundStyle(Spectral.ok).lineLimit(1)
+                        .padding(.horizontal, 9).padding(.vertical, 3).background(Capsule().fill(Spectral.ok.opacity(0.12)))
+                        .help("Ghost State keeps the list current as you add or remove models.")
+                }
+                Spacer(minLength: 8)
+                if let docs = tool.docs, let url = URL(string: docs) {
+                    Link(destination: url) { Label("\(tool.title)'s own guide", systemImage: "arrow.up.right.square").lineLimit(1) }.font(.callout)
+                }
+                if tool == .openCode, case .added(let listed) = openCode {
+                    if listed != models.map(\.name).sorted() { Button("Update List") { app.addToOpenCode(); refreshOpenCode() } }
+                    Button("Remove") { app.removeFromOpenCode(); refreshOpenCode() }
+                        .help("Takes Ghost State out of OpenCode's settings. Nothing else in them changes.")
                 }
             }
+            HStack(alignment: .top, spacing: 24) {
+                steps(snip).frame(maxWidth: stacked ? .infinity : 340, alignment: .leading)
+                if !stacked { code(snip).frame(maxWidth: .infinity, alignment: .leading) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .spectralCard(padding: 18)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 820 } action: { stacked = $0 }
+    }
 
-            Step(number: 2, title: "Choose a model") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Dropdown(app.modelPickerOptions().filter { o in models.contains { $0.name == o.value } }, selection: $modelName, placeholder: "Choose a model")
-                        .frame(maxWidth: 440)
-                    if let m = models.first(where: { $0.name == modelName }),
-                       let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {
-                        FitAdvice(fit: fit)
-                    }
-                    if tool == .claudeCode {
-                        Label("Claude Code leans on tool calls, so larger coding models do best. The first request waits while the model loads.",
-                              systemImage: "lightbulb").font(.caption).foregroundStyle(Spectral.inkSecondary)
-                    }
+    private func steps(_ snip: ConnectGuide.Snippet) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Step(number: 1, title: "Choose a model") {
+                Dropdown(app.modelPickerOptions().filter { o in models.contains { $0.name == o.value } }, selection: $modelName, placeholder: "Choose a model")
+                    .frame(maxWidth: 440)
+                if let m = models.first(where: { $0.name == modelName }),
+                   let fit = app.fit(m, context: context, options: LaunchOptions(contextTokens: context)) {
+                    FitAdvice(fit: fit)
+                }
+                if tool == .claudeCode {
+                    Label("Larger coding models do best here", systemImage: "lightbulb").font(.caption).foregroundStyle(Spectral.inkSecondary)
+                        .help("Claude Code leans on tool calls, which small models get wrong. The first request waits while the model loads.")
                 }
             }
-
             if let why = tool.unsupportedReason {
-                Step(number: 3, title: "Not yet") {
-                    Label(why, systemImage: "clock").font(.callout).foregroundStyle(Spectral.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                Step(number: 2, title: "Not yet") {
+                    Label(why, systemImage: "clock").font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-            Step(number: 3, title: tool == .openCode ? "Add it to OpenCode" : snip.stepTitle) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if tool == .openCode { OpenCodeSetup() }
-                    Text(snip.instructions).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-                    if let docs = tool.docs, let url = URL(string: docs) {
-                        Link(destination: url) { Label("\(tool.title)'s own setup guide", systemImage: "arrow.up.right.square") }
-                            .font(.callout)
+                if tool == .openCode { openCodeStep } else {
+                    Step(number: 2, title: snip.stepTitle) {
+                        Text(snip.instructions).font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text(snip.file ?? label(for: tool))
-                                .font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
-                            Spacer()
-                            CopyPill(text: snip.text, title: "Copy")
-                            CopyPill(text: ConnectGuide.curl(model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort), title: "Copy as curl")
-                                .help("A one-line test for Terminal: asks \(modelName.isEmpty ? "the model" : modelName) a short question through your address.")
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        Rectangle().fill(Spectral.hairline).frame(height: 1)
-                        ScrollView(.horizontal) {
-                            Text(snip.text)
-                                .font(.system(.callout, design: .monospaced))
-                                .textSelection(.enabled)
-                                .padding(14)
-                        }
-                    }
-                    .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.hairline))
+                }
+                if stacked { code(snip) }   // under the step that uses it
+                Step(number: 3, title: "Check it works") { checkRow }
+            }
+        }
+    }
 
+    /// OpenCode is the one tool Ghost State can add itself to.
+    @ViewBuilder private var openCodeStep: some View {
+        switch openCode {
+        case .added:
+            Step(number: 2, title: "Restart OpenCode and pick it") {
+                Text("Ghost State's models are in its model picker.").font(.callout).foregroundStyle(Spectral.inkSecondary)
+            }
+        case .absent, .notAdded:
+            Step(number: 2, title: "Add it to OpenCode") {
+                Button { app.addToOpenCode(); refreshOpenCode() } label: { Label("Add Ghost State to OpenCode", systemImage: "plus.circle.fill") }
+                    .buttonStyle(.borderedProminent).disabled(models.isEmpty)
+                Text(openCode == .absent
+                     ? "Creates ~/.config/opencode/opencode.json with only Ghost State in it."
+                     : "Adds all \(models.count) models to ~/.config/opencode/opencode.json. Nothing else in the file changes, your default model included, and the original is kept as opencode.json.ghoststate-backup.")
+                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                Text("Then restart OpenCode and pick a Ghost State model.").font(.callout).foregroundStyle(Spectral.inkSecondary)
+            }
+        case .unreadable(let why):
+            Step(number: 2, title: "Add it to OpenCode by hand") {
+                Label(why, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Spectral.amber).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var inOpenCode: Bool { if case .added = openCode { return true }; return false }
+    private func refreshOpenCode() { openCode = OpenCodeConfig().status() }
+
+    @ViewBuilder private func code(_ snip: ConnectGuide.Snippet) -> some View {
+        if tool.unsupportedReason == nil {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text(tool == .openCode ? "Or by hand · opencode.json" : snip.file ?? label(for: tool))
+                            .font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        CopyPill(text: snip.text, title: "Copy")
+                        CopyPill(text: ConnectGuide.curl(model: modelName.isEmpty ? "MODEL" : modelName, port: app.routerPort), title: "Copy as curl")
+                            .help("A one-line test for Terminal: asks \(modelName.isEmpty ? "the model" : modelName) a short question through your address.")
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    Rectangle().fill(Spectral.hairline).frame(height: 1)
+                    // As tall as the text, up to a point: past that it scrolls. Copy takes all of it.
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(snip.text)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled).fixedSize()
+                            .padding(14)
+                    }
+                    .defaultScrollAnchor(.topLeading)
+                    .frame(height: min(260, CGFloat(snip.text.split(separator: "\n", omittingEmptySubsequences: false).count) * 15.5 + 32))
+                }
+                .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous).strokeBorder(Spectral.hairline))
+                if tool == .openCode {
+                    Text(snip.instructions).font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
+                }
                 if tool == .claudeCode {
                     // The short command once it is on PATH (Settings › Command line), else the full path.
                     let cli = "\(app.commandLineName) claude \"\(modelName)\""
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Or use one short command").font(.callout.weight(.semibold)).padding(.top, 6)
-                        Text("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code (for example -- --resume).")
-                            .font(.callout).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
-                        HStack(alignment: .top) {
-                            Text(cli).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            CopyPill(text: cli, title: "Copy")
-                        }
-                        .padding(12)
-                        .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
+                    Text("Or use one short command").font(.callout.weight(.semibold))
+                        .help("Ghost State's command-line tool does the same for one session, and passes anything after -- on to Claude Code, for example -- --resume.")
+                    HStack(alignment: .top) {
+                        Text(cli).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        CopyPill(text: cli, title: "Copy")
                     }
+                    .padding(12)
+                    .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
                 }
-                Rectangle().fill(Spectral.hairline).frame(height: 1).padding(.top, 4)
-                Text("Check it works").font(.callout.weight(.semibold))
-                checkRow
-                }
-            }
             }
         }
     }
@@ -212,13 +242,6 @@ struct ConnectView: View {
         case .claudeCode, .aider, .goose, .curl, .llm, .openCode: "Terminal"
         default: "Settings"
         }
-    }
-
-    /// A tile's dot: a request answered in the last day.
-    private func lastRequest(from t: ConnectGuide.Tool) -> RequestRecord? {
-        let day = Date().addingTimeInterval(-86_400)
-        let names = t.requestNames
-        return app.requests.first { names.contains($0.tool) && $0.time > day && !$0.failed }
     }
 
     @ViewBuilder private var checkRow: some View {
@@ -331,48 +354,6 @@ struct ConnectView: View {
     }
 }
 
-/// One click to add Ghost State to OpenCode's settings (and keep its model list current), or take it out.
-private struct OpenCodeSetup: View {
-    @Environment(AppModel.self) private var app
-    @State private var status: OpenCodeConfig.Status = .absent
-
-    var body: some View {
-        let names = app.textModels.map(\.name).sorted()
-        VStack(alignment: .leading, spacing: 8) {
-            switch status {
-            case .absent, .notAdded:
-                HStack(spacing: 10) {
-                    Button { app.addToOpenCode(); refresh() } label: { Label("Add Ghost State to OpenCode", systemImage: "plus.circle.fill") }
-                        .buttonStyle(.borderedProminent).disabled(names.isEmpty)
-                    Text("All \(names.count) models, in its model picker")
-                        .font(.callout).foregroundStyle(Spectral.inkSecondary)
-                }
-                Text(status == .absent
-                     ? "Creates ~/.config/opencode/opencode.json with only Ghost State in it."
-                     : "Adds Ghost State to ~/.config/opencode/opencode.json. Nothing else in the file changes, your default model included, and the original is kept as opencode.json.ghoststate-backup.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            case .added(let listed):
-                HStack(spacing: 10) {
-                    Label("In OpenCode with \(listed.count) model\(listed.count == 1 ? "" : "s")", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(Spectral.ok).font(.callout.weight(.medium))
-                    Spacer()
-                    if listed != names { Button("Update List") { app.addToOpenCode(); refresh() } }
-                    Button("Remove") { app.removeFromOpenCode(); refresh() }
-                }
-                Text("Ghost State keeps the list current as you add or remove models. Restart OpenCode if it was open, then pick a Ghost State model.")
-                    .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
-            case .unreadable(let why):
-                Label(why, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Spectral.amber)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text("Or do it by hand:").font(.caption.weight(.semibold)).foregroundStyle(Spectral.inkTertiary).padding(.top, 6)
-        }
-        .onAppear(perform: refresh)
-    }
-
-    private func refresh() { status = OpenCodeConfig().status() }
-}
-
 /// A port number with an Apply button (the router restarts on the new port; if it cannot, it stays put).
 private struct PortField: View {
     let current: Int
@@ -400,7 +381,7 @@ private struct NetworkSharing: View {
         let on = app.router.routerShareOnNetwork == true
         VStack(alignment: .leading, spacing: 10) {
             SettingRow(title: "Share with other devices on my network",
-                       detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.") {
+                       detail: "Other computers can use these models with the key below. This Mac does the work and its memory is used. macOS may ask whether Ghost State can accept incoming connections.", shown: true) {
                 Toggle("Share with other devices on my network", isOn: Binding(get: { on }, set: { v in var s = GhostSettings(); s.routerShareOnNetwork = v; app.updateRouter(s) }))
                     .toggleStyle(.switch).labelsHidden()
             }
@@ -418,7 +399,7 @@ private struct NetworkSharing: View {
                         Text("This Mac is not on a network right now.").font(.caption).foregroundStyle(Spectral.inkSecondary)
                     }
                     HStack {
-                        Text("Key").foregroundStyle(Spectral.inkSecondary)
+                        Text("Key").foregroundStyle(Spectral.inkSecondary).help("Other devices use this as their API key. Requests from this Mac do not need it.")
                         Text(showKey ? (app.router.routerNetworkKey ?? "") : String(repeating: "•", count: 20))
                             .font(.system(.callout, design: .monospaced)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                         Spacer()
@@ -428,8 +409,6 @@ private struct NetworkSharing: View {
                             .help("Make a new key; devices using the old one stop working")
                     }
                     .font(.callout)
-                    Text("Other devices use the key as their API key. Requests from this Mac do not need it.")
-                        .font(.caption).foregroundStyle(Spectral.inkTertiary)
                 }
                 .padding(12)
                 .background(Spectral.inset, in: RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous))
@@ -438,87 +417,23 @@ private struct NetworkSharing: View {
     }
 }
 
-/// A numbered step in a guided setup, with a rail joining it to the next.
-/// One step of setting up a tool, as its own card: a number, a title, and what to do.
+/// One step of setting up a tool: a number, a title, and what to do.
 private struct Step<Content: View>: View {
     let number: Int
     let title: String
     @ViewBuilder let content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                Text("\(number)").font(Spectral.number(13)).foregroundStyle(Spectral.surface)
-                    .frame(width: 26, height: 26).background(Circle().fill(Spectral.ink))
-                Text(title).font(.title3.weight(.semibold)).foregroundStyle(Spectral.ink)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 9) {
+                Text("\(number)").font(Spectral.number(12)).foregroundStyle(Spectral.surface)
+                    .frame(width: 22, height: 22).background(Circle().fill(Spectral.ink))
+                Text(title).font(.callout.weight(.semibold)).foregroundStyle(Spectral.ink)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .spectralCard(padding: 22)
-    }
-}
-
-private struct ToolTile: View {
-    let tool: ConnectGuide.Tool
-    let selected: Bool
-    let connected: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: symbol).font(.title3).foregroundStyle(selected ? Spectral.cobalt : Spectral.inkSecondary)
-                        .frame(width: 26, height: 24, alignment: .leading)
-                    Spacer()
-                    if tool.unsupportedReason != nil {
-                        Text("Not yet").font(.caption2.weight(.semibold)).foregroundStyle(Spectral.inkTertiary)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(Spectral.inset))
-                    } else if connected {
-                        Circle().fill(Spectral.mint).frame(width: 7, height: 7).help("Used Ghost State in the last day")
-                    }
-                }
-                Text(tool.title).font(.callout.weight(.semibold)).foregroundStyle(Spectral.ink)
-                Text(tool.summary).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous)
-                .fill(selected ? Spectral.cobalt.opacity(0.10) : hovering ? Spectral.inset : .clear))
-            .overlay(RoundedRectangle(cornerRadius: Spectral.Radius.inner, style: .continuous)
-                .strokeBorder(selected ? Spectral.cobalt : Spectral.hairline, lineWidth: selected ? 1.5 : 1))
-            .contentShape(RoundedRectangle(cornerRadius: Spectral.Radius.inner))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .opacity(tool.unsupportedReason == nil ? 1 : 0.6)
-        .accessibilityHint(tool.summary)
-    }
-
-    private var symbol: String {
-        switch tool {
-        case .claudeCode: "asterisk"
-        case .openCode: "terminal"
-        case .aider: "person.2"
-        case .goose: "bird"
-        case .codex: "chevron.left.forwardslash.chevron.right"
-        case .xcode: "hammer"
-        case .zed: "bolt"
-        case .vscode: "square.split.2x1"
-        case .continueDev: "arrow.right.circle"
-        case .cline: "curlybraces"
-        case .roo: "hare"
-        case .openWebUI: "globe"
-        case .jan: "bubble.left.and.text.bubble.right"
-        case .raycast: "command"
-        case .python: "doc.text"
-        case .llm: "text.cursor"
-        case .curl: "network"
-        }
     }
 }
 
@@ -556,13 +471,15 @@ struct CopyPill: View {
 
 private struct SettingRow<Control: View>: View {
     let title: String
+    /// What it does, in a hover; `shown` for one that must be read before the setting is changed.
     let detail: String
+    var shown = false
     @ViewBuilder let control: Control
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.callout.weight(.medium)).help(shown ? "" : detail)
+                if shown { Text(detail).font(.caption).foregroundStyle(Spectral.inkSecondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 12)
             control
@@ -571,95 +488,6 @@ private struct SettingRow<Control: View>: View {
 }
 
 /// Coding test results: a row per task, a column per model.
-struct SuiteGrid: View {
-    let models: [String]
-    let results: [String: [CodingSuite.Result]]
-    let running: String?
-    var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
-            GridRow {
-                Text("Coding tests").font(.callout.weight(.semibold))
-                ForEach(models, id: \.self) { m in
-                    let r = results[m] ?? []
-                    HStack(spacing: 6) {
-                        Text(m).lineLimit(1).truncationMode(.middle)
-                        Text("\(r.filter(\.passed).count)/\(CodingSuite.tasks.count)").font(Spectral.number(15))
-                            .foregroundStyle(Spectral.mint)
-                        if running == m { ProgressView().controlSize(.mini) }
-                    }
-                    .font(.callout.weight(.semibold))
-                }
-            }
-            ForEach(CodingSuite.tasks, id: \.id) { t in
-                GridRow {
-                    Text(t.title).foregroundStyle(.secondary)
-                    ForEach(models, id: \.self) { m in
-                        if let r = results[m]?.first(where: { $0.taskID == t.id }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: r.passed ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .foregroundStyle(r.passed ? Spectral.ok : Spectral.danger)
-                                Text(String(format: "%.1f s", r.seconds)).monospacedDigit().foregroundStyle(.secondary)
-                            }
-                            .help(r.detail)
-                        } else {
-                            Text("—").foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-            }
-        }
-        .font(.callout)
-        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
-    }
-}
-
-/// The two answers side by side in numbers, the better one in each row marked.
-struct ResultStrip: View {
-    let left: (String, RouterChat.Stats)
-    let right: (String, RouterChat.Stats)
-    /// Load time and memory for each side, when Compare started them itself.
-    var measures: (CompareMeasure?, CompareMeasure?) = (nil, nil)
-    var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-            GridRow {
-                Text("")
-                Text(left.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                Text(right.0).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-            }
-            row("Speed", left.1.tokensPerSecond, right.1.tokensPerSecond, higherIsBetter: true) { Fmt.tps($0) }
-            row("First token", left.1.timeToFirstToken, right.1.timeToFirstToken, higherIsBetter: false) { String(format: "%.2f s", $0) }
-            row("Total time", left.1.seconds, right.1.seconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
-            row("Answer length", left.1.completionTokens.map(Double.init), right.1.completionTokens.map(Double.init), higherIsBetter: nil) { "\(Int($0)) tokens" }
-            if measures.0?.loadSeconds != nil || measures.1?.loadSeconds != nil {
-                row("Load time", measures.0?.loadSeconds, measures.1?.loadSeconds, higherIsBetter: false) { String(format: "%.1f s", $0) }
-            }
-            if measures.0?.memoryBytes != nil || measures.1?.memoryBytes != nil {
-                row("Memory", measures.0?.memoryBytes.map(Double.init), measures.1?.memoryBytes.map(Double.init), higherIsBetter: false) { Fmt.memory(UInt64($0)) }
-            }
-        }
-        .font(.callout)
-        .spectralCard(padding: 14, radius: Spectral.Radius.inner)
-    }
-
-    @ViewBuilder private func row(_ title: String, _ a: Double?, _ b: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            cell(a, other: b, higherIsBetter: higherIsBetter, f)
-            cell(b, other: a, higherIsBetter: higherIsBetter, f)
-        }
-    }
-
-    @ViewBuilder private func cell(_ v: Double?, other: Double?, higherIsBetter: Bool?, _ f: (Double) -> String) -> some View {
-        if let v {
-            let wins = higherIsBetter.flatMap { h in other.map { h ? v > $0 * 1.05 : v < $0 * 0.95 } } ?? false
-            HStack(spacing: 4) {
-                Text(f(v)).monospacedDigit()
-                if wins { Image(systemName: "checkmark.circle.fill").foregroundStyle(Spectral.mint) }
-            }
-        } else { Text("—").foregroundStyle(.tertiary) }
-    }
-}
-
 struct StatsLine: View {
     let stats: RouterChat.Stats
     var body: some View {
@@ -668,449 +496,5 @@ struct StatsLine: View {
                      stats.completionTokens.map { "\($0) tokens" },
                      String(format: "%.1f s total", stats.seconds)].compactMap { $0 }
         Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-    }
-}
-
-// MARK: - Compare
-
-/// A finished comparison, kept as JSON in Ghost State's data folder so it can be reopened later.
-/// One column of a comparison: a model, and optionally the engine and context to run it with.
-/// The same model can sit in both columns on different engines or contexts.
-struct CompareSide: Codable, Hashable {
-    var model: String
-    /// "" lets Ghost State pick the engine, as a tool's request would.
-    var engine: String = ""
-    /// nil uses the context the router would start the model with.
-    var context: Int? = nil
-
-    /// How results are keyed: the model's name alone for a plain column (as older comparisons were saved).
-    var key: String {
-        engine.isEmpty && context == nil ? model : [model, engine.isEmpty ? "auto" : engine, context.map { "\($0 / 1024)K" } ?? "default"].joined(separator: " · ")
-    }
-}
-
-/// What starting a column's setup cost.
-struct CompareMeasure: Codable, Hashable {
-    var engine: String?
-    var loadSeconds: Double?
-    var memoryBytes: UInt64?
-}
-
-struct SavedComparison: Identifiable, Codable, Hashable {
-    var id = UUID()
-    var prompt: String
-    var models: [String]
-    var answers: [String: ChatTurn]
-    var suite: [String: [CodingSuite.Result]]
-    var updated: Date
-    /// The model, engine and context each column ran with (older comparisons have none: models only).
-    var sides: [CompareSide]? = nil
-    /// Load time and memory for each column, keyed like `answers`.
-    var measures: [String: CompareMeasure]? = nil
-
-    var title: String {
-        let line = prompt.split(separator: "\n").first.map(String.init) ?? prompt
-        return line.count > 60 ? String(line.prefix(57)) + "…" : line
-    }
-
-    static var folder: URL { GhostPaths.defaultStateDirectory.appendingPathComponent("comparisons", isDirectory: true) }
-
-    static func loadAll() -> [SavedComparison] {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return urls.filter { $0.pathExtension == "json" }
-            .compactMap { try? GhostJSON.decoder().decode(SavedComparison.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.updated > $1.updated }
-    }
-
-    func save() {
-        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        if let data = try? GhostJSON.encoder().encode(self) {
-            try? data.write(to: Self.folder.appendingPathComponent(id.uuidString + ".json"), options: .atomic)
-        }
-    }
-
-    func delete() { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(id.uuidString + ".json")) }
-}
-
-/// The same prompt to two models, one after the other (they rarely fit in memory together).
-/// Every finished comparison is saved and listed on the left, so it can be reopened or run again.
-struct CompareView: View {
-    @Environment(AppModel.self) private var app
-    @State private var left = ""
-    @State private var right = ""
-    @State private var leftEngine = ""
-    @State private var rightEngine = ""
-    @State private var leftContext = 0
-    @State private var rightContext = 0
-    @State private var measures: [String: CompareMeasure] = [:]
-    @State private var prompt = "Write a Python function that returns the n-th Fibonacci number iteratively, with a docstring and two doctests."
-    @State private var results: [String: ChatTurn] = [:]
-    @State private var running: String?
-    @State private var task: Task<Void, Never>?
-    @State private var suite: [String: [CodingSuite.Result]] = [:]
-    @State private var suiteTask: Task<Void, Never>?
-    @State private var saved: [SavedComparison] = []
-    /// The saved comparison on screen, if any (a new run on the same prompt and models updates it).
-    @State private var currentID: UUID?
-    @State private var selection: UUID?
-
-    private var leftSide: CompareSide { CompareSide(model: left, engine: leftEngine, context: leftContext == 0 ? nil : leftContext) }
-    private var rightSide: CompareSide { CompareSide(model: right, engine: rightEngine, context: rightContext == 0 ? nil : rightContext) }
-    private var sides: [CompareSide] { [leftSide, rightSide] }
-    private var ready: Bool { !left.isEmpty && !right.isEmpty && leftSide.key != rightSide.key }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            savedList.frame(width: 200)
-            Divider()
-            comparison
-                // Never taller or wider than the window: the answers scroll inside their columns.
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-        }
-        .navigationTitle("Compare")
-        .onAppear {
-            saved = SavedComparison.loadAll()
-            guard left.isEmpty && right.isEmpty else { return }
-            // Files only (Apple's built-in model has no size to weigh), smallest first: each runs alone.
-            let files = app.textModels.filter { $0.sizeBytes > 0 }
-            let fitting = files.filter { app.fit($0, context: 8192, options: LaunchOptions(contextTokens: 8192))?.verdict != .tooBig }
-                .sorted { $0.sizeBytes < $1.sizeBytes }
-            // What only Ghost State can show: one model on two engines. Else the two smallest that fit.
-            if let m = fitting.first(where: { $0.engines.count >= 2 }) {
-                left = m.name; leftEngine = m.engines[0]
-                right = m.name; rightEngine = m.engines[1]
-                return
-            }
-            let rest = files.filter { m in !fitting.contains { $0.id == m.id } }.sorted { $0.sizeBytes < $1.sizeBytes }
-            let names = (fitting + rest).map(\.name)   // fitting first; if only one fits, the next smallest
-            left = names.first ?? ""
-            right = names.dropFirst().first ?? ""
-        }
-        .onChange(of: selection) {
-            guard let id = selection, id != currentID, let c = saved.first(where: { $0.id == id }) else { return }
-            open(c)
-        }
-        .onChange(of: leftSide) { detachIfChanged() }
-        .onChange(of: rightSide) { detachIfChanged() }
-        // A model change resets its engine to one that can run it.
-        .onChange(of: left) { if !engines(for: left).contains(leftEngine) { leftEngine = "" } }
-        .onChange(of: right) { if !engines(for: right).contains(rightEngine) { rightEngine = "" } }
-    }
-
-    // MARK: saved comparisons
-
-    private var savedList: some View {
-        VStack(spacing: 0) {
-            Button {
-                stopAll()
-                results = [:]; suite = [:]; measures = [:]; currentID = nil; selection = nil
-            } label: {
-                Label("New Comparison", systemImage: "square.and.pencil").frame(maxWidth: .infinity)
-            }
-            .padding(12)
-            List(selection: $selection) {
-                ForEach(saved) { c in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(c.title).lineLimit(2)
-                        Text((c.sides?.map(sideTitle) ?? c.models).joined(separator: " vs ")).font(.caption).foregroundStyle(Spectral.inkSecondary).lineLimit(1).truncationMode(.middle)
-                        HStack(spacing: 6) {
-                            Text(c.updated.formatted(.relative(presentation: .named)))
-                            if !c.suite.isEmpty {
-                                Text(c.models.map { m in "\(c.suite[m]?.filter(\.passed).count ?? 0)" }.joined(separator: " : ") + " tests")
-                                    .foregroundStyle(Spectral.mint)
-                            }
-                        }
-                        .font(.caption2).foregroundStyle(Spectral.inkTertiary)
-                    }
-                    .padding(.vertical, 2)
-                    .tag(c.id)
-                    .contextMenu {
-                        Button("Delete", role: .destructive) { delete(c) }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .overlay {
-                if saved.isEmpty {
-                    Text("Finished comparisons are saved here.").font(.caption).foregroundStyle(Spectral.inkSecondary)
-                        .multilineTextAlignment(.center).padding()
-                }
-            }
-        }
-    }
-
-    private func open(_ c: SavedComparison) {
-        stopAll()
-        prompt = c.prompt
-        currentID = c.id   // set first, so the model changes below keep it
-        let s = c.sides ?? c.models.map { CompareSide(model: $0) }
-        left = s.first?.model ?? ""; leftEngine = s.first?.engine ?? ""; leftContext = s.first?.context ?? 0
-        right = s.dropFirst().first?.model ?? ""; rightEngine = s.dropFirst().first?.engine ?? ""; rightContext = s.dropFirst().first?.context ?? 0
-        results = c.answers
-        suite = c.suite
-        measures = c.measures ?? [:]
-    }
-
-    private func delete(_ c: SavedComparison) {
-        c.delete()
-        saved.removeAll { $0.id == c.id }
-        if currentID == c.id { currentID = nil; selection = nil }
-    }
-
-    /// Picking other models starts a new comparison rather than changing a saved one.
-    private func detachIfChanged() {
-        guard let id = currentID, let c = saved.first(where: { $0.id == id }),
-              (c.sides ?? c.models.map { CompareSide(model: $0) }) != sides else { return }
-        currentID = nil; selection = nil; results = [:]; suite = [:]; measures = [:]
-    }
-
-    /// Saves what is on screen: a new record, or the open one when the prompt and models match.
-    private func save() {
-        guard !results.isEmpty || !suite.isEmpty else { return }
-        let models = [left, right]
-        var record: SavedComparison
-        if let id = currentID, let i = saved.firstIndex(where: { $0.id == id }), saved[i].prompt == prompt,
-           (saved[i].sides ?? saved[i].models.map { CompareSide(model: $0) }) == sides {
-            record = saved[i]
-            saved.remove(at: i)
-        } else {
-            record = SavedComparison(prompt: prompt, models: models, answers: [:], suite: [:], updated: Date())
-        }
-        if !results.isEmpty { record.answers = results }
-        if !suite.isEmpty { record.suite = suite }
-        record.sides = sides
-        if !measures.isEmpty { record.measures = measures }
-        record.updated = Date()
-        record.save()
-        saved.insert(record, at: 0)
-        currentID = record.id
-        selection = record.id
-    }
-
-    private func stopAll() {
-        task?.cancel(); task = nil
-        suiteTask?.cancel(); suiteTask = nil
-        running = nil
-    }
-
-    // MARK: the comparison
-
-    private var comparison: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                column(selection: $left, engine: $leftEngine, context: $leftContext, side: leftSide)
-                column(selection: $right, engine: $rightEngine, context: $rightContext, side: rightSide)
-            }
-            .frame(minHeight: 0, maxHeight: .infinity)
-            if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), results: suite, running: suiteTask != nil ? running : nil) }
-            if let a = results[leftSide.key]?.stats, let b = results[rightSide.key]?.stats, running == nil {
-                ResultStrip(left: (sideTitle(leftSide), a), right: (sideTitle(rightSide), b),
-                            measures: (measures[leftSide.key], measures[rightSide.key]))
-            }
-            // The prompt sits at the bottom, as in Chat, so the answers get the middle of the screen.
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask both the same thing", text: $prompt, axis: .vertical)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
-                if suiteTask != nil {
-                    Button("Stop Tests", systemImage: "stop.fill") { suiteTask?.cancel(); suiteTask = nil; running = nil }
-                } else {
-                    Button("Coding Tests", systemImage: "checklist") { runSuite() }
-                        .disabled(!ready || task != nil)
-                        .help("\(CodingSuite.tasks.count) small Python tasks for each model; their code is checked in a sandbox (no network, no writes outside a scratch folder)")
-                }
-                if task != nil {
-                    Button("Stop", systemImage: "stop.fill") { task?.cancel(); task = nil; running = nil }
-                } else {
-                    Button("Compare", systemImage: "play.fill", action: run)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!ready || prompt.isEmpty || suiteTask != nil)
-                }
-            }
-            Text("Starts each side with its engine and context and asks it, one after the other, so each has the whole Mac.")
-                .font(.caption).foregroundStyle(Spectral.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
-    }
-
-    /// Engines that can run a model, by id.
-    private func engines(for model: String) -> [String] {
-        app.textModels.first { $0.name == model }?.engines ?? []
-    }
-
-    /// "Qwen3-0.6B on llama.cpp, 16K", for headers and the saved list.
-    private func sideTitle(_ side: CompareSide) -> String {
-        let name = app.textModels.first { $0.name == side.model }.map(ModelNames.title) ?? ModelNames.title(name: side.model)
-        var parts = [name]
-        if !side.engine.isEmpty { parts.append("on " + app.engineName(side.engine)) }
-        if let c = side.context { parts.append("\(c / 1024)K") }
-        return parts.joined(separator: " ")
-    }
-
-    private func column(selection: Binding<String>, engine: Binding<String>, context: Binding<Int>, side: CompareSide) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            let gone = !selection.wrappedValue.isEmpty && !app.textModels.contains(where: { $0.name == selection.wrappedValue })
-            Dropdown(app.modelPickerOptions() + (gone ? [.init(value: selection.wrappedValue, title: "\(selection.wrappedValue) (no longer on this Mac)")] : []),
-                     selection: selection, placeholder: "Choose a model")
-            // The same model can be raced against itself on another engine or context.
-            VStack(alignment: .leading, spacing: 6) {
-                Dropdown([("", "Engine: Ghost State picks")] + engines(for: selection.wrappedValue).map { ($0, "Engine: \(app.engineName($0))") },
-                         selection: engine, compact: true)
-                Dropdown([(0, "Context: default")] + [8192, 16384, 32768, 65536, 131072].map { ($0, "Context: \($0 / 1024)K") },
-                         selection: context, compact: true)
-            }
-            .font(.callout)
-            if let m = measures[side.key], running != side.key {
-                Text([m.engine.map { "Ran on \(app.engineName($0))" }, m.loadSeconds.map { String(format: "loaded in %.1f s", $0) },
-                      m.memoryBytes.map { Fmt.memory($0) + " in memory" }].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(Spectral.inkSecondary)
-            }
-            ScrollView {
-                Group {
-                    if let r = results[side.key] {
-                        TurnView(turn: r)
-                    } else if running == side.key {
-                        HStack { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(Spectral.inkSecondary) }
-                    } else {
-                        Text("No answer yet.").foregroundStyle(Spectral.inkTertiary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .glassCard(cornerRadius: Spectral.Radius.inner, padding: 12)
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-    }
-
-    /// Starts a side's model on its engine and context, and notes how long that took. Returns the
-    /// engine it runs on, or nil (with the reason in `results`) when it could not start.
-    private func prepare(_ side: CompareSide) async -> String? {
-        guard let model = app.textModels.first(where: { $0.name == side.model }) else {
-            results[side.key] = ChatTurn(role: "assistant", text: "", error: "\(side.model) is no longer on this Mac.")
-            return nil
-        }
-        guard let engine = side.engine.isEmpty ? app.preferredEngine(model) : side.engine else {
-            results[side.key] = ChatTurn(role: "assistant", text: "", error: "No installed engine can run \(ModelNames.title(model)).")
-            return nil
-        }
-        let context = side.context ?? app.router.routerModelContext?[model.id] ?? app.router.routerContextTokens ?? 32768
-        do {
-            let seconds = try await app.startAndWait(model, on: engine, options: LaunchOptions(contextTokens: context))
-            measures[side.key] = CompareMeasure(engine: engine, loadSeconds: seconds)
-            return engine
-        } catch is CancellationError {
-            return nil
-        } catch {
-            results[side.key] = ChatTurn(role: "assistant", text: "", error: error.localizedDescription)
-            return nil
-        }
-    }
-
-    private func runSuite() {
-        suite = [:]; measures = [:]
-        let sides = sides, port = app.routerPort
-        suiteTask = Task {
-            for side in sides {
-                if Task.isCancelled { break }
-                running = side.key
-                guard await prepare(side) != nil else { continue }
-                suite[side.key] = []
-                let key = side.key
-                _ = await CodingSuite.run(model: side.model, port: port) { r in
-                    Task { @MainActor in suite[key, default: []].append(r) }
-                }
-            }
-            let finished = !Task.isCancelled
-            running = nil
-            suiteTask = nil
-            if finished {
-                try? await Task.sleep(for: .milliseconds(200))   // let the last result land
-                save()
-            }
-        }
-    }
-
-    private func run() {
-        results = [:]; measures = [:]
-        let sides = sides, text = prompt, port = app.routerPort
-        task = Task {
-            for side in sides {
-                if Task.isCancelled { break }
-                let m = side.key
-                running = m
-                // Start this side's exact setup first: the router then answers on it.
-                guard let engine = await prepare(side) else { continue }
-                results[m] = ChatTurn(role: "assistant", text: "")
-                do {
-                    for try await event in RouterChat.stream(model: side.model, messages: [.init(role: "user", content: text)], temperature: 0, port: port, client: "Ghost State Compare") {
-                        switch event {
-                        case .thinking(let t): results[m]?.thinking += t
-                        case .text(let t): results[m]?.text += t
-                        case .done(let s): results[m]?.stats = s
-                        }
-                    }
-                } catch is CancellationError {
-                } catch {
-                    results[m]?.error = error.localizedDescription
-                }
-                // Memory once it has answered, so the context it filled is counted.
-                measures[m]?.memoryBytes = await app.engineMemory(engine)
-            }
-            let finished = !Task.isCancelled
-            running = nil
-            task = nil
-            if finished { save() }
-        }
-    }
-}
-
-/// Which tools have used the router lately: a pill per tool, live (particle border) when it sent
-/// a request in the last 10 minutes.
-struct ConnectedTools: View {
-    @Environment(AppModel.self) private var app
-
-    struct ToolUse { var tool: String; var last: Date; var tokens: Int; var count: Int }
-
-    static func summarize(_ requests: [RequestRecord]) -> [ToolUse] {
-        var byTool: [String: ToolUse] = [:]
-        for r in requests {
-            var u = byTool[r.tool] ?? ToolUse(tool: r.tool, last: r.time, tokens: 0, count: 0)
-            u.last = max(u.last, r.time)
-            u.tokens += r.completionTokens ?? 0
-            u.count += 1
-            byTool[r.tool] = u
-        }
-        return byTool.values.sorted { $0.last > $1.last }
-    }
-    var body: some View {
-        let day = Date().addingTimeInterval(-86_400)
-        let recent = app.requests.filter { $0.time > day }
-        let tools: [ToolUse] = Self.summarize(recent)
-        VStack(alignment: .leading, spacing: 12) {
-            CardTitle(title: "Tools using Ghost State", systemImage: "dot.radiowaves.left.and.right")
-            if tools.isEmpty {
-                Text("None in the last 24 hours. Set one up above and it shows up here.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            FlowRow(spacing: 10) {
-                ForEach(tools, id: \.tool) { t in
-                    let live = Date().timeIntervalSince(t.last) < 600
-                    let own = t.tool.hasPrefix("Ghost State")
-                    HStack(spacing: 10) {
-                        Circle().fill(live ? Spectral.mint : Spectral.inkTertiary).frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(t.tool + (live && !own ? " connected" : "")).font(.callout.weight(.semibold))
-                            Text("\(t.count) request\(t.count == 1 ? "" : "s") · \(t.tokens) tokens · \(t.last.formatted(.relative(presentation: .named)))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Capsule().fill(Spectral.inset))
-                    .particleBorder(radius: 30, active: live)
-                }
-            }
-        }
-        .spectralCard(padding: 22)
     }
 }

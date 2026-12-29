@@ -62,11 +62,91 @@ func makeLibraryChecks() -> [Check] { [
           {"name":"llama-prism-b2-abc-bin-macos-arm64.tar.gz","browser_download_url":"https://x/m.tar.gz","size":13000000,"digest":"sha256:AB12"}]},
          {"tag_name":"prism-b1-old","draft":false,"assets":[{"name":"llama-prism-b1-old-bin-macos-arm64.tar.gz","browser_download_url":"https://x/o.tar.gz","size":3}]}]
         """
-        let r = PrismMLRelease.parse(Data(json.utf8))
+        let r = PrismMLRelease.source().parse(Data(json.utf8))
         expectEqual(r?.tag, "prism-b2-abc")
         expectEqual(r?.url.absoluteString, "https://x/m.tar.gz")
         expectEqual(r?.sha256, "AB12")
-        expect(PrismMLRelease.parse(Data("[]".utf8)) == nil, "no releases")
+        expect(PrismMLRelease.source().parse(Data("[]".utf8)) == nil, "no releases")
+    }),
+    ("loyal: only its engine takes Loyal 6GB's rotated files, read from the header; other engines say which does", {
+        // A GGUF header with one setting and no tensors.
+        func gguf(_ mode: String) throws -> String {
+            var d = Data("GGUF".utf8)
+            func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func u64(_ v: UInt64) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+            func text(_ t: String) { u64(UInt64(t.utf8.count)); d.append(contentsOf: t.utf8) }
+            u32(3); u64(0); u64(1); text("prism.hadamard.sign_mode"); u32(8); text(mode)
+            let path = tempDir() + "/m.gguf"
+            try d.write(to: URL(fileURLWithPath: path)); return path
+        }
+        expectEqual(GGUFHeader.customTensorTypes(path: try gguf("explicit-post")), [GGUFHeader.loyalRotation])
+        expectEqual(GGUFHeader.customTensorTypes(path: try gguf("identity")), [])
+        func model(_ types: [Int]) -> ModelRecord {
+            var m = ModelRecord(id: "m", name: "loyal-6gb", path: "/x/loyal-6gb.gguf", sizeBytes: 1000, format: .gguf, quant: "",
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text, architecture: "qwen35")
+            m.customTensorTypes = types
+            return m
+        }
+        let mark = GGUFHeader.loyalRotation, home = tempDir() + "/loyal", loyal = LoyalAdapter(home: home)
+        expect(!loyal.offered, "listed with nothing to install")
+        for types in [[mark], [143, mark]] { expect(loyal.compatibility(with: model(types)).isCompatible, "\(types)") }
+        for types in [[], [143], [146, mark]] { expect(!loyal.compatibility(with: model(types)).isCompatible, "\(types)") }
+        for other in [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter()] as [any EngineAdapter] { expect(!other.compatibility(with: model([143, mark])).isCompatible, other.id) }
+        expect(model([mark]).customQuantReason?.contains("Loyal llama.cpp") == true, "names the engine")
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: home + "/llama-server", contents: Data("#!/bin/sh\n".utf8))
+        try JSONEncoder().encode(ReleaseSource.Installed(tag: "t", executable: home + "/llama-server")).write(to: URL(fileURLWithPath: home + "/current.json"))
+        let spec = try loyal.launchSpec(for: model([mark]), port: 8100, options: LaunchOptions())
+        expect(loyal.offered && spec.executable == home + "/llama-server" && spec.arguments.contains("--jinja"), "\(spec)")
+    }),
+    ("puli: its engine takes only Loyal's TQ1_G files, answers carry the credit, and engines keep ports of their own", {
+        func model(_ types: [Int]) -> ModelRecord {
+            var m = ModelRecord(id: "m", name: "Loyal-Puli-1.5-30B-TQ1_G", path: "/x/p.gguf", sizeBytes: 1000, format: .gguf, quant: "",
+                                source: "", sourceKind: .local, engines: [], notes: "", kind: .text, architecture: "muse-glimmer")
+            m.customTensorTypes = types
+            return m
+        }
+        let puli = PuliAdapter(home: tempDir() + "/puli")
+        expect(!puli.offered && puli.compatibility(with: model([144])).isCompatible, "takes TQ1_G")
+        for types in [[], [143], [144, 146], [GGUFHeader.loyalRotation]] { expect(!puli.compatibility(with: model(types)).isCompatible, "\(types)") }
+        for other in [LlamaCppAdapter(), SplashAdapter(), PrismMLAdapter(), LoyalAdapter()] as [any EngineAdapter] { expect(!other.compatibility(with: model([144])).isCompatible, other.id) }
+        expectEqual(ModelCredit.of("Loyal-Puli-1.5-30B-TQ1_G"), "Powered by Loyal Puli 1.5 by Loyal"); expectEqual(ModelCredit.of("loyal-6gb"), nil)
+        let ports = ([LoyalAdapter(), PuliAdapter()] as [any EngineAdapter] + EngineManager.standardAdapters().filter { !["loyal", "puli"].contains($0.id) && $0.defaultPort > 0 }).map(\.defaultPort)
+        expectEqual(ports.filter { p in ports.filter { $0 == p }.count > 1 && [8105, 8106].contains(p) }, [])
+        let choice = { (n: String, only: String?) in HubChoice(variant: HubVariant(name: n, quant: "", files: [HubFile(path: n + ".gguf", size: 5000)]), fit: FitEstimate.estimate(model: model([]), contextTokens: 4096, memory: SystemStats.memory(), freedByStopping: 0), downloaded: false, onlyEngine: only) }
+        let both = HubSize([choice("a", "puli"), choice("b", nil)])
+        expect(both?.only == ["puli"] && both?.ordinary == true, "a repository with both kinds")
+    }),
+    ("discover: sizes and kinds come from Hugging Face's list, and engines that can't load a model aren't offered", {
+        func model(_ json: String) throws -> HubModel { try JSONDecoder().decode(HubModel.self, from: Data(json.utf8)) }
+        let one = try model(#"{"id":"LoyalAI/loyal-6gb","tags":["gguf"],"gguf":{"total":26895998464,"architecture":"qwen35","totalFileSize":6163839520},"siblings":[{"rfilename":"README.md"},{"rfilename":"loyal-6gb.gguf"}]}"#)
+        expectEqual(one.facts.typicalBytes, 6_163_839_520); expectEqual(one.facts.billions, 27)
+        // Several sizes: the one listed could be any of them, so the usual one is worked out from the parameters.
+        let several = try model(#"{"id":"o/Puli-30B-GGUF","tags":["gguf"],"gguf":{"total":27854794240,"architecture":"llama","totalFileSize":55725521120},"siblings":[{"rfilename":"a-Q4_K_M.gguf"},{"rfilename":"a-F16.gguf"}]}"#)
+        expect(several.listedBytes == nil && abs(Double(several.facts.typicalBytes ?? 0) / 1e9 - 16.9) < 0.1, "\(several.facts)")
+        let draft = try model(#"{"id":"o/M-9B-gguf","tags":["gguf"],"gguf":{"total":1470621184,"architecture":"dflash","totalFileSize":1},"siblings":[{"rfilename":"d.gguf"}]}"#)
+        expect(draft.modelType == nil && draft.listedBytes == nil && draft.facts.billions == 9, "a draft model's size taken for the model's")
+        // A picture reader beside a 35B model, and a tiny file where the name says no size.
+        let helper = try model(#"{"id":"o/Qwen4-35B-A3B-GGUF","tags":["gguf"],"gguf":{"total":26000000,"architecture":"clip"},"siblings":[{"rfilename":"a.gguf"},{"rfilename":"b.gguf"}]}"#)
+        expect(helper.facts.billions == 35 && (helper.facts.typicalBytes ?? 0) > 20_000_000_000, "\(helper.facts)")
+        let tiny = try model(#"{"id":"o/DeepSeek-V9-GGUF","tags":["gguf"],"gguf":{"total":115000000,"architecture":"x"},"siblings":[{"rfilename":"a.gguf"},{"rfilename":"b.gguf"}]}"#)
+        expect(tiny.facts.typicalBytes == nil && tiny.facts.billions == nil, "\(tiny.facts)")
+        let mlx = try model(#"{"id":"LoyalAI/Loyal-Puli-30B-MLX","library_name":"mlx","pipeline_tag":"text-generation","tags":["mlx"],"config":{"model_type":"puli"},"safetensors":{"total":6916315016,"totalFileSize":6969393848}}"#)
+        expectEqual(mlx.listedBytes, 6_969_393_848); expectEqual(mlx.modelType, "puli")
+        // It survives the trip from the helper to the app.
+        let again = try GhostJSON.decoder().decode(HubModel.self, from: GhostJSON.encoder().encode(mlx))
+        expect(again.modelType == "puli" && again.listedBytes == mlx.listedBytes, "\(again)")
+        func runs(_ m: HubModel) -> Set<String> { Set(EngineManager.standardAdapters().filter { $0.runsHubRepo(m) }.map(\.id)) }
+        expectEqual(runs(several), ["llamacpp", "magnitude"])
+        expectEqual(runs(one).subtracting(["loyal"]), [])
+        expect(runs(LoyalAdapter.asOrdinary(one)).isSuperset(of: ["llamacpp", "splash"]), "a copy in an ordinary format")
+        expect(!runs(mlx).contains("splash"), "\(runs(mlx))")
+        let root = tempDir(), home = root + "/lib/python3.13/site-packages/mlx_lm"
+        try FileManager.default.createDirectory(atPath: home + "/models", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: home + "/models/llama.py", contents: Data())
+        try Data("MODEL_REMAPPING = {\n    \"mistral\": \"llama\",  # same\n}\n".utf8).write(to: URL(fileURLWithPath: home + "/utils.py"))
+        let known = MLXModelTypes.types(python: root, package: "mlx_lm")
+        expect(known == ["llama", "mistral"] && MLXModelTypes.loads("mistral", known: known) && !MLXModelTypes.loads("puli", known: known) && MLXModelTypes.loads("puli", known: nil), "\(known)")
     }),
     ("prismml: runs files in PrismML's formats; llama.cpp and Splash refuse PQ2_0 but try PTQ1_0", {
         func model(_ types: [Int]) -> ModelRecord {
@@ -90,10 +170,10 @@ func makeLibraryChecks() -> [Check] { [
         // An installed build is found through current.json and started with llama.cpp's flags.
         try FileManager.default.createDirectory(atPath: home + "/versions/t/bin", withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: home + "/versions/t/bin/llama-server", contents: Data("#!/bin/sh\n".utf8))
-        let installed = PrismMLRelease.Installed(tag: "t", executable: home + "/versions/t/bin/llama-server")
+        let installed = ReleaseSource.Installed(tag: "t", executable: home + "/versions/t/bin/llama-server")
         try JSONEncoder().encode(installed).write(to: URL(fileURLWithPath: home + "/current.json"))
         expectEqual(prism.detect().executablePath, installed.executable)
-        expectEqual(PrismMLRelease.findServer(in: home + "/versions/t"), installed.executable)
+        expectEqual(PrismMLRelease.source().findProgram(in: home + "/versions/t"), installed.executable)
         let spec = try prism.launchSpec(for: model([142]), port: 8096, options: LaunchOptions())
         expectEqual(spec.executable, installed.executable)
         expect(spec.arguments.contains("--jinja") && spec.arguments.contains("8096"), "llama-server flags")

@@ -22,13 +22,13 @@ struct CommandPalette: View {
 
     private var items: [Item] {
         var out: [Item] = []
-        for e in app.engines where e.run != nil && e.status != .stopping {
+        for e in app.engines where e.run != nil && e.status != .stopping && !e.isTheirs {
             let name = e.run?.modelName ?? e.name
             out.append(Item(id: "stop-\(e.id)", title: "Stop \(name)", detail: e.name, symbol: "stop.fill") { app.stop(e.id) })
         }
         for m in app.textModels where !app.isRunning(m) {
             guard let engine = app.preferredEngine(m) else { continue }
-            out.append(Item(id: "start-\(m.id)", title: "Start \(ModelNames.line(m))", detail: "\(Fmt.disk(m.sizeBytes)) · \(app.engineName(engine))", symbol: "play.fill") {
+            out.append(Item(id: "start-\(m.id)", title: "\(m.isServed ? "Connect to" : "Start") \(ModelNames.line(m))", detail: "\(m.hasNoFile ? "" : Fmt.disk(m.sizeBytes) + " · ")\(app.engineName(engine))", symbol: "play.fill") {
                 app.requestStart(m, on: engine)
             })
         }

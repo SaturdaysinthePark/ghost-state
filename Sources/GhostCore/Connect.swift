@@ -363,8 +363,19 @@ public enum RouterChat {
     public struct Message: Codable, Sendable, Hashable {
         public var role: String
         public var content: String
-        public init(role: String, content: String) { self.role = role; self.content = content }
+        /// Pictures shown with the text, as JPEG (see ChatImage.prepared).
+        public var images: [Data] = []
+        public init(role: String, content: String, images: [Data] = []) { self.role = role; self.content = content; self.images = images }
+
+        public var json: JSONValue {
+            guard !images.isEmpty else { return ["role": .string(role), "content": .string(content)] }
+            let text: [JSONValue] = content.isEmpty ? [] : [["type": "text", "text": .string(content)]]
+            return ["role": .string(role), "content": .array(images.map(ChatImage.part) + text)]
+        }
     }
+
+    /// How Ghost State's own Chat names itself to the router.
+    public static let clientName = "Ghost State Chat"
 
     public enum Event: Sendable, Hashable {
         case thinking(String)
@@ -382,6 +393,8 @@ public enum RouterChat {
         public var tokensPerSecond: Double?
         /// The engine stopped because it reached the token limit, not because the answer was finished.
         public var stoppedAtLimit: Bool?
+        /// How long the model thought before its answer began.
+        public var thinkingSeconds: Double?
     }
 
     /// The most a chat answer may run to. Engines differ when none is sent (mlx_lm.server stops at 512),
@@ -389,11 +402,11 @@ public enum RouterChat {
     public static let answerTokenLimit = 32768
 
     public static func stream(model: String, messages: [Message], maxTokens: Int = answerTokenLimit, temperature: Double? = nil,
-                              port: Int = ModelRouter.defaultPort, client: String = "Ghost State Chat") -> AsyncThrowingStream<Event, Error> {
+                              port: Int = ModelRouter.defaultPort, client: String = clientName) -> AsyncThrowingStream<Event, Error> {
         var body: [String: JSONValue] = [
             "model": .string(model), "stream": true, "max_tokens": .number(Double(maxTokens)),
             "stream_options": ["include_usage": true],
-            "messages": .array(messages.map { ["role": .string($0.role), "content": .string($0.content)] }),
+            "messages": .array(messages.map(\.json)),
         ]
         if let temperature { body["temperature"] = .number(temperature) }
         let request = JSONValue.object(body)
@@ -405,6 +418,12 @@ public enum RouterChat {
                 var chunks = 0
                 var usage: (Int?, Int?) = (nil, nil)
                 var stoppedAtLimit = false
+                var tags = ThinkTags()
+                var thought: Date?, answered: Date?
+                func say(_ part: (thinking: String, text: String)) {
+                    if !part.thinking.isEmpty { if thought == nil { thought = Date() }; continuation.yield(.thinking(part.thinking)) }
+                    if !part.text.isEmpty { if answered == nil { answered = Date() }; continuation.yield(.text(part.text)) }
+                }
                 do {
                     for try await line in HTTPClient.streamLines(url, json: request, timeout: 3600, headers: ["X-GhostState-Client": client]) {
                         if line.hasPrefix("status: ") {
@@ -433,15 +452,16 @@ public enum RouterChat {
                             if let r = delta[key]?.stringValue, !r.isEmpty {
                                 if first == nil { first = Date() }
                                 chunks += 1
-                                continuation.yield(.thinking(r))
+                                say((r, ""))
                             }
                         }
                         if let t = delta["content"]?.stringValue, !t.isEmpty {
                             if first == nil { first = Date() }
                             chunks += 1
-                            continuation.yield(.text(t))
+                            say(tags.take(t))
                         }
                     }
+                    say(tags.finish())
                     let end = Date()
                     let tokens = usage.1 ?? chunks
                     let decode = first.map { end.timeIntervalSince($0) } ?? 0
@@ -449,7 +469,8 @@ public enum RouterChat {
                                                    timeToFirstToken: first.map { $0.timeIntervalSince(t0) },
                                                    seconds: end.timeIntervalSince(t0),
                                                    tokensPerSecond: decode > 0 ? Double(max(0, tokens - 1)) / decode : nil,
-                                                   stoppedAtLimit: stoppedAtLimit ? true : nil)))
+                                                   stoppedAtLimit: stoppedAtLimit ? true : nil,
+                                                   thinkingSeconds: thought.map { (answered ?? end).timeIntervalSince($0) })))
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

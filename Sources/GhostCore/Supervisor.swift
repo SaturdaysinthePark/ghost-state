@@ -212,6 +212,8 @@ public actor Supervisor {
         }
         // Apps started from Finder get a minimal PATH, so also look where installers put engines.
         let home = NSHomeDirectory()
+        // For trying Ghost State as a new Mac would run it: tools outside the (pretend) home folder are not there.
+        if ProcessInfo.processInfo.environment["GHOSTSTATE_BARE_MAC"] != nil { return nil }
         for dir in ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.lmstudio/bin", "\(home)/.magnitude/bin"]
         where access("\(dir)/\(name)", X_OK) == 0 {
             return "\(dir)/\(name)"

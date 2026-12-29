@@ -55,6 +55,7 @@ public enum ModelNames {
     /// The short facts beside a title: "Q4_K_M · merged", "4-bit", "Built into macOS".
     public static func chip(_ m: ModelRecord) -> String {
         if m.id == AppleOnDevice.modelID || m.path.hasPrefix("apple://") { return "Built into macOS" }
+        if m.isServed { return "on \(m.source)" }
         var parts: [String] = []
         let q = m.quant.isEmpty ? quantInName(m.name) : m.quant
         if !q.isEmpty { parts.append(q) }
@@ -90,16 +91,28 @@ extension ModelRecord {
         return out.joined(separator: " · ")
     }
 
-    /// Where the file came from, in words: "LM Studio", "Hugging Face", "Ollama", "Folder".
+    /// Where the file came from, in words: "LM Studio", "Hugging Face", "Ollama", "Your folder".
     public var sourceLabel: String {
         if path.hasPrefix("apple://") { return "Built into macOS" }
+        if isServed { return "Your server" }
         switch sourceKind {
         case .lmstudio: return "LM Studio"
         case .huggingface: return "Hugging Face"
         case .ollama: return "Ollama"
         case .comfyui: return "ComfyUI"
-        case .local: return "Folder"
+        case .local: return "Your folder"
         }
+    }
+
+    /// The line under a model's name: who published it, for one Ghost State downloaded (kept as publisher/model/file
+    /// in its models folder, or known by its page on Hugging Face), else where the file came from.
+    public func publisherLabel(downloads: String = GhostPaths.modelsDirectory) -> String {
+        guard sourceKind == .local else { return sourceLabel }
+        for (text, root) in [(source, "https://huggingface.co/"), (path, downloads + "/")] where text.hasPrefix(root) {
+            let parts = text.dropFirst(root.count).split(separator: "/")
+            if parts.count >= 2, let owner = parts.first { return String(owner) }
+        }
+        return sourceLabel
     }
 }
 

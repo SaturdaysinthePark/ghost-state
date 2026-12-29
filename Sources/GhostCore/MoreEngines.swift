@@ -65,6 +65,7 @@ public enum Exec {
 public struct MLXAdapter: EngineAdapter {
     public let id = "mlx"
     public let displayName = "MLX"
+    public var runsSeveral: Bool { true }
     public var hubFormats: Set<HubFormat> { [.mlx] }
     public let defaultPort = 8092
     public let startupTimeout: Double = 300
@@ -179,7 +180,10 @@ public struct ComfyUIAdapter: EngineAdapter {
     }
 
     public func compatibility(with model: ModelRecord) -> Compatibility {
-        model.kind == .image ? .compatible : .incompatible("ComfyUI is used here for image models.")
+        guard model.kind == .image else { return .incompatible("ComfyUI is used here for image models.") }
+        // It reads its own folders, not Ghost State's, and GGUF only with an add-on.
+        if model.format == .gguf, model.sourceKind == .local { return .incompatible("ComfyUI reads image models from its own folders.") }
+        return .compatible
     }
 
     public func servedModelName(for model: ModelRecord) -> String { model.name }
@@ -363,8 +367,8 @@ public struct LMStudioAdapter: ServiceEngineAdapter {
     /// Drops terminal colour codes and spinner lines from `lms` output.
     public static func clean(_ s: String) -> String {
         let noAnsi = s.replacingOccurrences(of: #"\u{1B}\[[0-9;?]*[A-Za-z]"#, with: "", options: .regularExpression)
-        return noAnsi.split(separator: "\n").map { $0.split(separator: "\r").last.map(String.init) ?? "" }
-            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(15).joined(separator: "\n")
+        let lines: [String] = noAnsi.split(separator: "\n").map { (l: Substring) -> String in l.split(separator: "\r").last.map(String.init) ?? "" }
+        return lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(15).joined(separator: "\n")
     }
 }
 
@@ -576,7 +580,7 @@ public struct MLXAudioAdapter: EngineAdapter {
             return .incompatible("MLX Audio runs speech-to-text and text-to-speech models.")
         }
         guard model.format == .safetensors, Files.isDirectory(atPath: model.path), Files.isFile(atPath: model.path + "/config.json") else {
-            return .incompatible("MLX Audio runs MLX model folders (a config.json and safetensors weights).")
+            return .incompatible("MLX Audio runs MLX model folders (a config.json and safetensors weights). whisper.cpp runs ggml-….bin files.")
         }
         return .compatible
     }

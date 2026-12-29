@@ -35,6 +35,11 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     public var contextMemory: ContextMemory?
     /// Part of `sizeBytes` that is read sparsely (per-layer embedding tables) and mostly stays on disk.
     public var sparseBytes: Int64?
+    /// An MLX model's table of word pieces (Qwen4), a third of its size, which some engines leave on the SSD (EngineMemory.asHeld).
+    public var tableBytes: Int64?
+    /// Whether Splash itself said it runs this MLX model. Asked once, by the helper: finding out runs a program, and
+    /// the app must never wait for one while it draws.
+    public var splashRuns: Bool?
     /// GGUF tensor types that no standard engine reads (a fork's own quantization); empty for ordinary files.
     public var customTensorTypes: [Int] = []
     /// The other files of a model split into numbered shards (the first shard is `path`).
@@ -63,7 +68,7 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, path, sizeBytes, format, quant, source, sourceKind, engines, notes
         case kind, architecture, contextLength, parameters, group, vocabSize, parts, companions
-        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes, customTensorTypes
+        case enginesAfterJoining, enginesNotInstalled, joinedCopyPath, contextMemory, sparseBytes, tableBytes, splashRuns, customTensorTypes
     }
 
     /// Fields added after 0.1 decode with defaults, so older helpers still talk to newer apps.
@@ -88,6 +93,8 @@ public struct ModelRecord: Codable, Sendable, Hashable, Identifiable {
         joinedCopyPath = try c.decodeIfPresent(String.self, forKey: .joinedCopyPath)
         contextMemory = try c.decodeIfPresent(ContextMemory.self, forKey: .contextMemory)
         sparseBytes = try c.decodeIfPresent(Int64.self, forKey: .sparseBytes)
+        tableBytes = try c.decodeIfPresent(Int64.self, forKey: .tableBytes)
+        splashRuns = try c.decodeIfPresent(Bool.self, forKey: .splashRuns)
         customTensorTypes = try c.decodeIfPresent([Int].self, forKey: .customTensorTypes) ?? []
     }
 
@@ -107,8 +114,10 @@ public struct ModelCompanions: Codable, Sendable, Hashable {
     public var visionProjector: String?
     /// Ids of draft models that fit this model (same family and vocabulary), best first.
     public var draftIDs: [String]
+    /// The files an image model runs with, by what they do (see ImageModelSet): only those found on this Mac.
+    public var imageParts: [String: String] = [:]
 
-    enum CodingKeys: String, CodingKey { case engram, visionProjector, draftIDs = "draftIds" }
+    enum CodingKeys: String, CodingKey { case engram, visionProjector, draftIDs = "draftIds", imageParts }
     public init(engram: String? = nil, visionProjector: String? = nil, draftIDs: [String] = []) {
         self.engram = engram; self.visionProjector = visionProjector; self.draftIDs = draftIDs
     }
@@ -117,8 +126,11 @@ public struct ModelCompanions: Codable, Sendable, Hashable {
         engram = try c.decodeIfPresent(String.self, forKey: .engram)
         visionProjector = try c.decodeIfPresent(String.self, forKey: .visionProjector)
         draftIDs = try c.decodeIfPresent([String].self, forKey: .draftIDs) ?? []
+        imageParts = try c.decodeIfPresent([String: String].self, forKey: .imageParts) ?? [:]
     }
-    public var isEmpty: Bool { engram == nil && visionProjector == nil && draftIDs.isEmpty }
+    public var isEmpty: Bool { engram == nil && visionProjector == nil && draftIDs.isEmpty && imageParts.isEmpty }
+    /// How much the image model's other files add to it.
+    public var imagePartBytes: Int64 { imageParts.values.reduce(0) { $0 + Files.size(atPath: $1) } }
 }
 
 /// User-supplied corrections for a model, keyed by path (for example: "this is an image model").
@@ -198,13 +210,18 @@ public enum Registry {
                 parameters: meta.parameters, vocabSize: meta.vocabSize, parts: parts)
             record.contextMemory = meta.contextMemory
             record.sparseBytes = meta.sparseBytes
+            if format == .safetensors, meta.architecture.hasPrefix("Qwen4") {
+                let table = Safetensors.bytes(in: path) { $0.contains(".ngram_embedding.") }
+                if table > 0 { record.tableBytes = table }
+            }
             record.customTensorTypes = meta.customTensorTypes
             if let o = overrides[path] {
                 if let s = o.source { record.source = s }
                 if let n = o.notes { record.notes = n }
                 if let k = o.kind { record.kind = k }
             }
-            record.engines = overrides[path]?.engines ?? engines(for: record.format, kind: record.kind)
+            // Told by the file itself: other tools' Whisper folders (faster-whisper) have the same kind and format.
+            record.engines = overrides[path]?.engines ?? (format == .other && record.kind == .speech && WhisperCppAdapter.isModel(path) ? ["whispercpp"] : engines(for: record.format, kind: record.kind))
             results.append(record)
         }
 
@@ -224,6 +241,29 @@ public enum Registry {
             }
         }
 
+        // a0) The same folders: Whisper models for whisper.cpp, one file each.
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            for file in Files.walkFiles(dir) where WhisperCppAdapter.isModel(file) {
+                let folder = (file as NSString).deletingLastPathComponent
+                let repo = folder.hasPrefix(dir + "/") ? String(folder.dropFirst(dir.count + 1)) : ""
+                accept(path: file, name: WhisperCppAdapter.modelName(file: file), format: .other, quant: Quant.guess((file as NSString).lastPathComponent),
+                       source: repo.split(separator: "/").count == 2 ? "https://huggingface.co/\(repo)" : "", kind: .local, forcedKind: .speech)
+            }
+        }
+
+        // a1) The same folders: image models mflux saved, each a folder of parts with everything it needs.
+        var imageFolders: [String] = []
+        for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
+            for file in Files.walkFiles(dir) where file.hasSuffix("/transformer/0.safetensors") {
+                let folder = String(file.dropLast("/transformer/0.safetensors".count))
+                guard folder.hasPrefix(dir + "/"), MFluxAdapter.isModel(folder) else { continue }
+                imageFolders.append(folder)
+                let rel = String(folder.dropFirst(dir.count + 1))
+                accept(path: folder, name: rel, format: .safetensors, quant: Quant.guess(rel), source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "",
+                       kind: .local, size: Files.walkFiles(folder).filter { $0.hasSuffix(".safetensors") }.reduce(Int64(0)) { $0 + Files.size(atPath: $1) })
+            }
+        }
+
         // a2) The same folders: MLX models, each a folder with a config.json and safetensors weights
         //     (Discover downloads them to <root>/<owner>/<repo>).
         for dir in [roots.ghostStateModels].compactMap({ $0 }) + roots.localDirectories where !dir.isEmpty && Files.isDirectory(atPath: dir) {
@@ -234,7 +274,7 @@ public enum Registry {
                 if base == "config.json" { configs.insert(folder) }
                 if base.hasSuffix(".safetensors") { weights.insert(folder) }
             }
-            for folder in configs.intersection(weights).sorted() {
+            for folder in configs.intersection(weights).sorted() where !imageFolders.contains(where: { folder.hasPrefix($0 + "/") }) {
                 let rel = folder.hasPrefix(dir + "/") ? String(folder.dropFirst(dir.count + 1)) : (folder as NSString).lastPathComponent
                 let size = Files.walkFiles(folder).filter { $0.hasSuffix(".safetensors") }.reduce(Int64(0)) { $0 + Files.size(atPath: $1) }
                 accept(path: folder, name: rel, format: .safetensors, quant: Quant.guess(rel), source: rel.split(separator: "/").count == 2 ? "https://huggingface.co/\(rel)" : "",
@@ -292,6 +332,14 @@ public enum Registry {
                     .filter { Files.isDirectory(atPath: $0) }
                 guard let newest = snaps.max(by: { Files.modificationTime(atPath: $0) < Files.modificationTime(atPath: $1) }) else { continue }
                 let files = Files.walkFiles(newest)
+                let whisper = files.filter { WhisperCppAdapter.isModel($0) }
+                if !whisper.isEmpty {   // a repository of many sizes: each file is a model
+                    for file in whisper {
+                        accept(path: file, name: WhisperCppAdapter.modelName(file: file), format: .other, quant: Quant.guess((file as NSString).lastPathComponent),
+                               source: "https://huggingface.co/\(owner)/\(repo)", kind: .huggingface, forcedKind: .speech)
+                    }
+                    continue
+                }
                 let format: ModelFormat = files.contains { $0.hasSuffix(".gguf") } ? .gguf
                     : files.contains { $0.hasSuffix(".safetensors") } ? .safetensors : .other
                 var quant = Quant.guess(repo)
@@ -346,6 +394,7 @@ public enum Registry {
         }
 
         Companions.attach(&results)
+        ImageModelSet.attach(&results, folders: [roots.ghostStateModels].compactMap { $0 } + roots.localDirectories + roots.comfyUIModels)
         return results.sorted { $0.sizeBytes != $1.sizeBytes ? $0.sizeBytes > $1.sizeBytes : $0.name < $1.name }
     }
 

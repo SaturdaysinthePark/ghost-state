@@ -101,6 +101,7 @@ extension FitEstimate {
     public static func estimate(model: ModelRecord, contextTokens: Int, options: LaunchOptions = LaunchOptions(),
                                 draft: ModelRecord? = nil, memory: MemoryInfo, freedByStopping: Int64,
                                 measured: [MemoryMeasurement], engineID: String? = nil, streamsWeights: Bool = false) -> FitEstimate {
+        let model = EngineMemory.asHeld(model, on: engineID, memoryBytes: memory.totalBytes)
         // llama.cpp keeps a prompt cache beside the model (see LlamaCppAdapter.promptCacheMiB).
         let cache = engineID == "llamacpp" ? Int64(LlamaCppAdapter.promptCacheMiB(totalBytes: memory.totalBytes)) << 20 : 0
         var e = estimate(model: model, contextTokens: contextTokens, options: options, draft: draft, memory: memory,
@@ -117,7 +118,8 @@ extension FitEstimate {
         let ram = Int64(memory.totalBytes), budget = e.budgetBytes
         e.overheadBytes = max(0, total - e.weightsBytes - e.contextBytes)
         e.totalBytes = total
-        if !FitEstimate.macCanHold(total, ramBytes: ram) { e.verdict = .tooBig }
+        e.overGPULimit = nil
+        if !FitEstimate.macCanHold(total, memory) { e.verdict = .tooBig; if FitEstimate.overGPULimit(total, memory) { e.overGPULimit = true } }
         else if total + FitEstimate.roomToSpare <= budget { e.verdict = .fits }
         else if total <= budget + total / 4 { e.verdict = .tight }
         else { e.verdict = .tooBig }
@@ -126,7 +128,7 @@ extension FitEstimate {
         switch e.verdict {
         case .fits: e.message = "\(need). \(gb(budget)) is free."
         case .tight: e.message = "\(need), but only \(gb(budget)) is free: macOS will compress or swap other apps' memory."
-        case .tooBig: e.message = FitEstimate.macCanHold(total, ramBytes: ram)
+        case .tooBig: e.message = e.overGPULimit == true ? limitMessage(need, memory) : FitEstimate.macCanHold(total, memory)
             ? "\(need), but only \(gb(budget)) is free. Close other apps, choose a shorter context, or a smaller model."
             : "\(need), more than this Mac's \(ByteFormat.macMemory(UInt64(ram))) can hold. Choose a shorter context or a smaller model."
         }

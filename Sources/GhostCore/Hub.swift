@@ -5,8 +5,8 @@ import Foundation
 /// (`EngineAdapter.hubFormats`); Discover's "Runs on" column and filter come from that, so a new
 /// engine appears there without Discover being changed.
 public enum HubFormat: String, Codable, Sendable, CaseIterable {
-    case gguf, mlx, muse
-    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse" } }
+    case gguf, mlx, muse, mflux, whisper
+    public var title: String { switch self { case .gguf: "GGUF"; case .mlx: "MLX"; case .muse: "Muse"; case .mflux: "mflux"; case .whisper: "Whisper" } }
 }
 
 /// A model repository on Hugging Face, as search returns it.
@@ -23,8 +23,44 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
     public var trendingScore: Double?
     /// The library the repository is for ("transformers", "mlx", "ml-flito"…).
     public var libraryName: String?
+    /// The size of its one download, when Hugging Face's list says it; nil when it has several sizes, or none is given.
+    public var listedBytes: Int64?
+    /// Parameters counted from a GGUF file, not read from the name.
+    public var parameterCount: Int64?
+    /// The kind of model inside, as the files name it ("qwen35", "llama", "puli").
+    public var modelType: String?
 
-    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt }
+    enum CodingKeys: String, CodingKey { case id, downloads, likes, pipelineTag = "pipeline_tag", tags, gated, lastModified, trendingScore, libraryName = "library_name", createdAt, listedBytes, parameterCount, modelType }
+
+    private enum OwnKeys: String, CodingKey { case pipelineTag, libraryName }
+
+    /// The parts of Hugging Face's answer those last three come from.
+    private struct Listed: Decodable {
+        struct Weights: Decodable { var total: Int64?; var totalFileSize: Int64?; var architecture: String? }
+        struct Config: Decodable { var model_type: String? }
+        struct Sibling: Decodable { var rfilename: String }
+        var gguf: Weights?, safetensors: Weights?, config: Config?, siblings: [Sibling]?
+        enum CodingKeys: String, CodingKey { case gguf, safetensors, config, siblings }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            gguf = try? c.decodeIfPresent(Weights.self, forKey: .gguf); safetensors = try? c.decodeIfPresent(Weights.self, forKey: .safetensors)
+            config = try? c.decodeIfPresent(Config.self, forKey: .config); siblings = try? c.decodeIfPresent([Sibling].self, forKey: .siblings)
+        }
+    }
+
+    private mutating func read(_ l: Listed) {
+        switch hubFormat {
+        case .gguf:
+            // Of a repository's GGUF files the list describes one, sometimes the draft model beside the real one.
+            guard let g = l.gguf, g.architecture != "dflash" else { return }
+            modelType = g.architecture; parameterCount = g.total
+            let ggufs = (l.siblings ?? []).map(\.rfilename).filter { $0.lowercased().hasSuffix(".gguf") }
+            if ggufs.count == 1 { listedBytes = g.totalFileSize }
+        case .mlx:
+            modelType = l.config?.model_type; listedBytes = l.safetensors?.totalFileSize
+        default: break
+        }
+    }
 
     /// What Ghost State can do with this repository.
     public enum Runnable: Equatable, Sendable {
@@ -34,21 +70,36 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         case mlx
         /// A Muse model in ExecuTorch format: runs on Meta's Muse Inference engine (the Mac variants only).
         case muse
+        /// An image model saved by mflux, one Ghost State knows the settings of.
+        case mflux
+        /// Whisper models as whisper.cpp's single files, several sizes to a repository.
+        case whisper
         /// Nothing here runs it; the reason in plain words.
         case no(String)
     }
 
     public var runnable: Runnable {
         let t = Set((tags ?? []).map { $0.lowercased() })
-        if t.contains("gguf") || libraryName == "gguf" { return .gguf }
+        if id.lowercased().hasSuffix("/whisper.cpp") || (id.lowercased().contains("whisper") && id.lowercased().contains("ggml")) { return .whisper }
+        if libraryName == "mflux" || t.contains("mflux") {
+            return ImageModelSet.of(folder: id) != nil ? .mflux
+                : .no("This is an image model for mflux that Ghost State doesn't know the settings of yet. On mflux it runs \(ImageModelSet.names(on: "mflux")).")
+        }
+        if t.contains("gguf") || libraryName == "gguf" {
+            // An image model's GGUF file is one of three it needs: offered only when Ghost State knows the others.
+            guard isImage, ImageModelSet.of(repo: id) == nil else { return .gguf }
+            return .no("This is an image model Ghost State doesn't know how to run yet. In this format it runs \(ImageModelSet.names(on: "sdcpp")).")
+        }
         if t.contains("executorch") && t.contains("muse-inference") { return .muse }
         let task = pipelineTag ?? ""
         let textTasks = ["text-generation", "image-text-to-text", "text2text-generation", "conversational"]
         // MLX only when the repository is for MLX itself: other tools also tag their files "mlx"
         // (trellis, rapid-mlx, mlx-serve…) in formats the MLX engine cannot load.
         let audioTasks = ["text-to-speech", "automatic-speech-recognition"]
-        if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == nil && t.contains("mlx")))
+        if (libraryName == "mlx" || libraryName == "mlx-audio" || (libraryName == "omlx" && t.contains("mlx")) || (libraryName == nil && t.contains("mlx")))
             && (textTasks.contains(task) || audioTasks.contains(task) || task.isEmpty) { return .mlx }
+        // Some publishers (LM Studio's community) name the library their MLX copies came from: the name says MLX.
+        if libraryName == "transformers", t.contains("mlx"), id.lowercased().contains("mlx"), textTasks.contains(task) || task.isEmpty { return .mlx }
         // A model's original release, in the format GPU servers load (Transformers safetensors).
         if (libraryName == "transformers" || t.contains("transformers")) && t.contains("safetensors")
             && (textTasks.contains(task) || task.isEmpty) {
@@ -60,12 +111,23 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         return .no("This is \(what)\(lib).")
     }
 
+    /// A model as its makers published it, for GPU servers: Macs run copies of it.
+    public var isOriginal: Bool {
+        guard case .no = runnable else { return false }
+        // Trained further from another model it is still an original; made smaller or added on, it is not.
+        let t = tags ?? []
+        return !t.contains { $0.hasPrefix("base_model:quantized:") || $0.hasPrefix("base_model:adapter:") }
+            && (["transformers", "diffusers"].contains(libraryName ?? "") || t.contains("transformers") || t.contains("diffusers"))
+    }
+
     /// The kind of download this repository is, when Ghost State has an engine for it.
     public var hubFormat: HubFormat? {
         switch runnable {
         case .gguf: return .gguf
         case .mlx: return .mlx
         case .muse: return .muse
+        case .mflux: return .mflux
+        case .whisper: return .whisper
         case .no: return nil
         }
     }
@@ -75,8 +137,14 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         ["text-to-speech", "automatic-speech-recognition"].contains(pipelineTag ?? "") || AudioKinds.isVoice(id) || AudioKinds.isSpeech(id)
     }
 
+    /// Repositories of models that make or change pictures. (One that answers questions about them is "image-text-to-text".)
+    public var isImage: Bool {
+        ["text-to-image", "image-to-image", "text-to-video", "image-to-video", "unconditional-image-generation"].contains(pipelineTag ?? "") || libraryName == "mflux"
+            || (pipelineTag == nil && ImageModelSet.isImageModel(file: (id as NSString).lastPathComponent))
+    }
+
     /// What Ghost State runs, shown under any "can't run" reason.
-    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech and voice models as MLX (MLX Audio), and image models through ComfyUI."
+    public static let whatRuns = "Ghost State runs language models as GGUF (llama.cpp, Splash, LM Studio, Ollama) or MLX, speech models with whisper.cpp or as MLX (MLX Audio), voices as MLX, and image models through stable-diffusion.cpp and mflux (the Images screen lists them) or ComfyUI."
 
     /// The repository's model name without its format or size suffix, to find other versions of it:
     /// "Muse-Glimmer-1.5-30B-GGUF" and "…-30B-INT4" → "Muse-Glimmer-1.5-30B".
@@ -129,7 +197,9 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         downloads = try c.decodeIfPresent(Int.self, forKey: .downloads)
         likes = try c.decodeIfPresent(Int.self, forKey: .likes)
-        pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag)
+        // Ghost State's own JSON turns "pipeline_tag" into "pipelineTag" before the keys are looked up.
+        let own = try decoder.container(keyedBy: OwnKeys.self)
+        pipelineTag = try c.decodeIfPresent(String.self, forKey: .pipelineTag) ?? own.decodeIfPresent(String.self, forKey: .pipelineTag)
         tags = try c.decodeIfPresent([String].self, forKey: .tags)
         func date(_ key: CodingKeys) -> Date? {
             if let s = try? c.decodeIfPresent(String.self, forKey: key) {
@@ -141,7 +211,11 @@ public struct HubModel: Codable, Sendable, Hashable, Identifiable {
         lastModified = date(.lastModified)
         createdAt = date(.createdAt)
         trendingScore = try? c.decodeIfPresent(Double.self, forKey: .trendingScore)
-        libraryName = try? c.decodeIfPresent(String.self, forKey: .libraryName)
+        libraryName = (try? c.decodeIfPresent(String.self, forKey: .libraryName)) ?? (try? own.decodeIfPresent(String.self, forKey: .libraryName))
+        listedBytes = try? c.decodeIfPresent(Int64.self, forKey: .listedBytes)
+        parameterCount = try? c.decodeIfPresent(Int64.self, forKey: .parameterCount)
+        modelType = try? c.decodeIfPresent(String.self, forKey: .modelType)
+        if listedBytes == nil, parameterCount == nil, modelType == nil, let listed = try? Listed(from: decoder) { read(listed) }
         // "gated" is false, or a string such as "auto" / "manual".
         if let b = try? c.decodeIfPresent(Bool.self, forKey: .gated) { gated = b }
         else { gated = (try? c.decodeIfPresent(String.self, forKey: .gated)) != nil }
@@ -175,11 +249,18 @@ public struct HubVariant: Codable, Sendable, Hashable, Identifiable {
         guard let top = folder?.split(separator: "/").first else { return base }
         return base + " · " + top
     }
+    /// `label` without the model's own name in front, for a list under that name: "TQ1_G", not "Loyal-Puli-1.5-30B-TQ1_G".
+    public func shortLabel(repo: String) -> String {
+        var base = (repo as NSString).lastPathComponent
+        for end in ["-GGUF", "-gguf"] where base.hasSuffix(end) { base = String(base.dropLast(end.count)) }
+        guard label.lowercased().hasPrefix(base.lowercased() + "-"), label.count > base.count + 1 else { return label }
+        return String(label.dropFirst(base.count + 1))
+    }
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
     /// Where this choice's files go: the model's folder, or the copy's own folder inside it.
     public func directory(in modelFolder: String) -> String {
         guard let folder else { return modelFolder }
-        let parts = folder.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let parts = folder.split(separator: "/").map(String.init).filter { (p: String) -> Bool in !["", ".", ".."].contains(p) }
         return parts.isEmpty ? modelFolder : modelFolder + "/" + parts.joined(separator: "/")
     }
     public init(name: String, quant: String, files: [HubFile], format: String? = nil, folder: String? = nil) {
@@ -206,7 +287,7 @@ public enum HubError: Error, LocalizedError, Equatable {
             default: return "Hugging Face answered HTTP \(s) for \(what)."
             }
         case .needsAccess(let repo):
-            return "\(repo) is gated: accept its license on huggingface.co, then sign in with `hf auth login` (or set HF_TOKEN)."
+            return "\(repo) is gated: accept its terms on its Hugging Face page, and sign in under Settings › Hugging Face (or with `hf auth login`)."
         case .checksumMismatch(let f): return "\(f) did not match its published checksum; the download was discarded. Try again."
         case .incomplete(let f): return "\(f) stopped part way; downloading it again picks up where it left off."
         case .notEnoughSpace(let need, let free):
@@ -268,16 +349,19 @@ public enum Hub {
                               library: String = "gguf", task: String? = nil, base: URL = defaultBase) async throws -> [HubModel] {
         var c = URLComponents(url: base.appendingPathComponent("api/models"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sort", value: sort.apiValue), .init(name: "direction", value: "-1"), .init(name: "limit", value: String(limit))]
-        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : library == "muse" ? "muse-inference" : "gguf"), at: 0) }
+        if !anyFormat { c.queryItems!.insert(.init(name: "filter", value: library == "mlx" ? "mlx" : library == "muse" ? "muse-inference" : library == "mflux" ? "mflux" : "gguf"), at: 0) }
         // MLX's tag also covers image, speech and other models: keep to ones that write text.
         // `task` picks another kind (text-to-speech, automatic-speech-recognition).
         if !anyFormat, library == "mlx" { c.queryItems!.append(.init(name: "pipeline_tag", value: task ?? "text-generation")) }
         if !query.isEmpty { c.queryItems!.insert(.init(name: "search", value: query), at: 0) }
-        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name", "createdAt"] {
+        for field in ["downloads", "likes", "pipeline_tag", "tags", "gated", "lastModified", "trendingScore", "library_name", "createdAt"] + sizeFields {
             c.queryItems!.append(.init(name: "expand[]", value: field))
         }
         return try JSONDecoder().decode([HubModel].self, from: try await get(c.url!))
     }
+
+    /// What the sizes and the kind of model are read from (HubModel.Listed).
+    static let sizeFields = ["gguf", "safetensors", "config", "siblings"]
 
     /// One repository's facts, whatever its format (for a pasted link).
     public static func model(repo: String, base: URL = defaultBase) async throws -> HubModel {
@@ -308,6 +392,25 @@ public enum Hub {
     public static func variants(from files: [HubFile], repo: String? = nil) -> [HubVariant] {
         let ggufs = files.filter { $0.path.hasSuffix(".gguf") }
         if ggufs.isEmpty, files.contains(where: { $0.path.hasSuffix(".pte") }) { return museVariants(from: files) }
+        // Whisper models: one file per size and quality.
+        let whisper = files.filter { f in
+            let n = (f.path as NSString).lastPathComponent.lowercased()
+            return n.hasPrefix("ggml-") && n.hasSuffix(".bin") && !n.contains("silero")
+        }
+        if ggufs.isEmpty, !whisper.isEmpty {
+            return whisper.map { HubVariant(name: WhisperCppAdapter.modelName(file: $0.path), quant: Quant.guess($0.path), files: [$0], format: "whisper") }
+                .sorted { ($0.totalBytes, $0.name) < ($1.totalBytes, $1.name) }
+        }
+        // An image model mflux saved: every part in its own folder, all needed.
+        if ggufs.isEmpty, files.contains(where: { $0.path == "transformer/0.safetensors" }) {
+            let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "mflux"
+            let keep = files.filter { f in
+                let lower = f.path.lowercased()
+                return !lower.hasPrefix("assets/") && lower != ".gitattributes" && ![".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: lower.hasSuffix)
+            }
+            let quant = Quant.guess(name)
+            return [HubVariant(name: name, quant: quant.isEmpty ? "mflux" : quant, files: keep.sorted { $0.path < $1.path }, format: "mflux")]
+        }
         // An MLX model is a folder: config, tokenizer and safetensors weights, downloaded together.
         if ggufs.isEmpty, files.contains(where: { $0.path == "config.json" }), files.contains(where: { $0.path.hasSuffix(".safetensors") }) {
             let name = repo.map { String($0.split(separator: "/").last ?? Substring($0)) } ?? "MLX"
@@ -370,9 +473,9 @@ public enum Hub {
                                                  .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed]
 
     /// A draft model for speculative decoding, by its file name.
-    static func isDraft(_ path: String) -> Bool {
+    public static func isDraft(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
-        return name.contains("dflash") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
+        return name.contains("dflash") || name.contains("dspark") || name.contains("eagle") || name.range(of: #"(^|[-_])draft($|[-_.])"#, options: .regularExpression) != nil
     }
 
     /// Parts of a model that are not a model: multi-token prediction heads (`mtp-*.gguf`, an `MTP/`
@@ -423,7 +526,7 @@ public enum Hub {
     /// folder means nothing once downloaded); other models keep their folders (Kokoro's voices/).
     /// Never outside the folder.
     public static func localPath(_ repoPath: String) -> String {
-        let parts = repoPath.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+        let parts = repoPath.split(separator: "/").map(String.init).filter { (p: String) -> Bool in !["", ".", ".."].contains(p) }
         guard let last = parts.last else { return "file" }
         return repoPath.lowercased().hasSuffix(".gguf") ? last : parts.joined(separator: "/")
     }

@@ -8,13 +8,17 @@ struct AppsMemoryCard: View {
     @Environment(AppModel.self) private var app
     @State private var showAll = false
 
+    private var figures: String {
+        "Activity Monitor's figures. They include memory macOS has compressed, so they add up to more than Apps on the Memory card. Quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now."
+    }
+
     var body: some View {
         let apps = app.appUsage
         let cats = AppMemory.byCategory(apps)
         let shown = Array(apps.filter { $0.bundlePath != nil }.prefix(showAll ? 20 : 6))
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                CardTitle(title: "What's using memory", systemImage: "square.stack.3d.up")
+                CardTitle(title: "What's using memory", systemImage: "square.stack.3d.up").help(figures)
                 Spacer()
                 if let t = app.appsUpdated {
                     Text("Updated \(t.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(Spectral.inkTertiary)
@@ -25,13 +29,13 @@ struct AppsMemoryCard: View {
             } else {
                 HalftoneBar(segments: segments(cats))
                 FlowRow(spacing: 14) {
-                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c)) }
+                    ForEach(cats, id: \.0) { c, b in LegendItem(name: c.title, value: Fmt.memory(b), color: Self.color(c), info: figures) }
                     if let models = modelsBytes, models > 0 {
-                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: Spectral.lilac)
+                        LegendItem(name: modelsOnDisk ? "Models (partly on disk)" : "Models", value: Fmt.memory(models), color: MemoryTint.models, info: "The models running now: their weights, context and working memory.")
                     }
                     if let wired = wiredBytes, wired > 0 {
-                        LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor)
-                            .help("Wired memory: the kernel, graphics and system extensions. No app owns it and nothing can quit it.")
+                        LegendItem(name: "macOS itself", value: Fmt.memory(Int64(wired)), color: Self.macOSColor,
+                                   info: "Wired memory: the kernel, graphics and system extensions. No app owns it and nothing can quit it.")
                     }
                 }
                 let background = AppMemory.biggestBackground(apps)
@@ -47,8 +51,6 @@ struct AppsMemoryCard: View {
                     }
                 }
                 HStack {
-                    Text("Figures are Activity Monitor's. They include memory macOS has compressed, so they add up to more than Apps on the Memory card, and quitting an app frees about \(Int(app.reclaimShare * 100))% of its figure right now.")
-                        .font(.caption).foregroundStyle(Spectral.inkTertiary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if apps.filter({ $0.bundlePath != nil }).count > 6 {
                         Button(showAll ? "Show Fewer" : "Show More") { withAnimation(Spectral.quick) { showAll.toggle() } }
@@ -78,7 +80,7 @@ struct AppsMemoryCard: View {
         let wired = m.wiredBytes > models ? m.wiredBytes - models : 0
         return min(wired, m.totalBytes - min(m.totalBytes, m.availableBytes))
     }
-    static let macOSColor = Spectral.ink.opacity(0.7)
+    static let macOSColor = MemoryTint.macOS   // models and macOS look as they do on the Memory card
 
     /// Memory in use right now (what is not free).
     private var inUse: Double { app.memory.map { Double($0.totalBytes) - Double($0.availableBytes) } ?? 0 }
@@ -96,7 +98,7 @@ struct AppsMemoryCard: View {
         let models = Double(modelsBytes ?? 0)
         let sum = models + Double(cats.reduce(UInt64(0)) { $0 + $1.1 })
         let scale = sum > 0 ? max(0, used - wired) / sum : 0
-        var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: Spectral.lilac)]
+        var out: [HalftoneBar.Segment] = [.init(fraction: models * scale / total, color: MemoryTint.models)]
         for (c, b) in cats { out.append(.init(fraction: Double(b) * scale / total, color: Self.color(c))) }
         out.append(.init(fraction: wired / total, color: Self.macOSColor))
         return out
@@ -104,10 +106,10 @@ struct AppsMemoryCard: View {
 
     static func color(_ c: AppCategory) -> Color {
         switch c {
-        case .browsers: Spectral.cobalt
+        case .browsers: Spectral.rose
         case .office: Spectral.amber
         case .communication: Spectral.cyan
-        case .creative: Spectral.rose
+        case .creative: Spectral.dynamic(light: Spectral.hex(0x74841A), dark: Spectral.hex(0xC5D86D))
         case .developer: Spectral.mint
         case .other: Spectral.inkSecondary
         case .background: Spectral.inkTertiary

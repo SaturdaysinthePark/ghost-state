@@ -14,16 +14,18 @@ public struct HistorySample: Codable, Sendable, Hashable {
     /// Generation speed over the last interval, when the engine reports it.
     public var tokensPerSecond: Double?
     public var engineID: String?
+    /// macOS's own share: wired memory no app or model holds. Nil in samples from before it was recorded.
+    public var macOSBytes: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case time, availableBytes, swapUsedBytes, compressedBytes, pressure, engineBytes, tokensPerSecond, engineID = "engineId"
+        case time, availableBytes, swapUsedBytes, compressedBytes, pressure, engineBytes, tokensPerSecond, engineID = "engineId", macOSBytes = "macosBytes"
     }
 
     public init(time: Date, availableBytes: UInt64, swapUsedBytes: UInt64, compressedBytes: UInt64, pressure: Int,
-                engineBytes: UInt64? = nil, tokensPerSecond: Double? = nil, engineID: String? = nil) {
+                engineBytes: UInt64? = nil, tokensPerSecond: Double? = nil, engineID: String? = nil, macOSBytes: UInt64? = nil) {
         self.time = time; self.availableBytes = availableBytes; self.swapUsedBytes = swapUsedBytes
         self.compressedBytes = compressedBytes; self.pressure = pressure; self.engineBytes = engineBytes
-        self.tokensPerSecond = tokensPerSecond; self.engineID = engineID
+        self.tokensPerSecond = tokensPerSecond; self.engineID = engineID; self.macOSBytes = macOSBytes
     }
 }
 
@@ -101,6 +103,7 @@ public actor HistoryStore {
         }
         // Added later: why a request was refused. Fails harmlessly when the column is already there.
         sqlite3_exec(handle, "ALTER TABLE requests ADD COLUMN error TEXT", nil, nil, nil)
+        sqlite3_exec(handle, "ALTER TABLE samples ADD COLUMN macos INTEGER", nil, nil, nil)   // and macOS's own share of memory
         return handle
     }
 
@@ -115,7 +118,7 @@ public actor HistoryStore {
     }
 
     public func record(_ s: HistorySample) throws {
-        let stmt = try prepare("INSERT INTO samples VALUES (?,?,?,?,?,?,?,?)")
+        let stmt = try prepare("INSERT INTO samples (t, available, swap_used, compressed, pressure, engine, engine_bytes, tps, macos) VALUES (?,?,?,?,?,?,?,?,?)")
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, s.time.timeIntervalSince1970)
         sqlite3_bind_int64(stmt, 2, Int64(clamping: s.availableBytes))
@@ -126,6 +129,7 @@ public actor HistoryStore {
         if let e = s.engineID { sqlite3_bind_text(stmt, 6, e, -1, transient) } else { sqlite3_bind_null(stmt, 6) }
         if let b = s.engineBytes { sqlite3_bind_int64(stmt, 7, Int64(clamping: b)) } else { sqlite3_bind_null(stmt, 7) }
         if let t = s.tokensPerSecond { sqlite3_bind_double(stmt, 8, t) } else { sqlite3_bind_null(stmt, 8) }
+        if let m = s.macOSBytes { sqlite3_bind_int64(stmt, 9, Int64(clamping: m)) } else { sqlite3_bind_null(stmt, 9) }
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw HistoryError.sqlite(String(cString: sqlite3_errmsg(db))) }
     }
 
@@ -230,7 +234,7 @@ public actor HistoryStore {
         let bucket = max(1, span / Double(max(points, 1)))
         let stmt = try prepare("""
             SELECT CAST(t / ?1 AS INTEGER) AS b, AVG(t), AVG(available), MAX(swap_used), AVG(compressed), MAX(pressure),
-                   AVG(engine_bytes), AVG(tps), MAX(engine)
+                   AVG(engine_bytes), AVG(tps), MAX(engine), AVG(macos)
             FROM samples WHERE t >= ?2 AND t <= ?3 GROUP BY b ORDER BY b
             """)
         defer { sqlite3_finalize(stmt) }
@@ -248,7 +252,8 @@ public actor HistoryStore {
                 pressure: Int(sqlite3_column_int(stmt, 5)),
                 engineBytes: optDouble(6).map { UInt64(max(0, $0)) },
                 tokensPerSecond: optDouble(7),
-                engineID: sqlite3_column_text(stmt, 8).map { String(cString: $0) }))
+                engineID: sqlite3_column_text(stmt, 8).map { String(cString: $0) },
+                macOSBytes: optDouble(9).map { UInt64(max(0, $0)) }))
         }
         return out
     }

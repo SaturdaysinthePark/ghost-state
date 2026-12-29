@@ -49,12 +49,15 @@ extension AppModel {
         return a.runModal() == .alertFirstButtonReturn
     }
 
-    private func runAsAdministrator(_ source: String) {
+    /// Settings › GPU memory limit; nil puts macOS's own back. macOS asks for the password.
+    func setGPULimit(gigabytes: Int?) { runAsAdministrator(GPUMemory.appleScript(gigabytes: gigabytes), failed: "The GPU memory limit could not be changed") }
+
+    private func runAsAdministrator(_ source: String, failed: String = "The command could not be installed") {
         var error: NSDictionary?
         NSAppleScript(source: source)?.executeAndReturnError(&error)
         // -128: the person cancelled macOS's password prompt.
         if let error, (error[NSAppleScript.errorNumber] as? Int) != -128 {
-            alert = "The command could not be installed: \(error[NSAppleScript.errorMessage] as? String ?? "unknown error")"
+            alert = "\(failed): \(error[NSAppleScript.errorMessage] as? String ?? "unknown error")"
         }
     }
 }

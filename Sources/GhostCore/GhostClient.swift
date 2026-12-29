@@ -126,15 +126,29 @@ public struct GhostClient: Sendable {
     private struct HubModels: Decodable { var models: [HubModel] }
     private struct HubChoices: Decodable { var variants: [HubChoice] }
     /// Searches GGUF repositories; an empty query lists them all in `sort` order.
-    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, task: String? = nil) async throws -> [HubModel] {
+    public func hubSearch(_ query: String, sort: HubSort = .downloads, limit: Int = 30, anyFormat: Bool = false, mlx: Bool = false, muse: Bool = false, mflux: Bool = false, task: String? = nil) async throws -> [HubModel] {
         let q = (query.isEmpty ? "*" : query).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? query
-        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : muse ? "&format=muse" : "")\(task.map { "&task=" + $0 } ?? "")",
+        return try await call("/hub/search?q=\(q)&sort=\(sort.rawValue)&limit=\(limit)\(anyFormat ? "&all=1" : "")\(mlx ? "&format=mlx" : mflux ? "&format=mflux" : muse ? "&format=muse" : "")\(task.map { "&task=" + $0 } ?? "")",
                               timeout: 30, as: HubModels.self).models
     }
     private struct HubFiles: Decodable { var files: [HubFile] }
     /// Every file in a repository, with sizes.
     public func hubFiles(repo: String) async throws -> [HubFile] {
         try await call("/hub/files?repo=\(repo)", timeout: 30, as: HubFiles.self).files
+    }
+    private struct HubSizes: Decodable { var sizes: [String: HubSize] }
+    /// What the downloads of up to 50 repositories take; any that could not be read are left out.
+    public func hubSizes(repos: [String]) async throws -> [String: HubSize] {
+        try await call("/hub/sizes?repos=\(repos.joined(separator: ","))", timeout: 60, as: HubSizes.self).sizes
+    }
+    /// Copies of a repository that Ghost State can run.
+    public func hubCopies(repo: String) async throws -> [HubModel] {
+        try await call("/hub/copies?repo=\(repo)", timeout: 40, as: HubModels.self).models
+    }
+    /// The models `user` has liked, with facts for the newest `limit` that match `query`.
+    public func hubLikes(user: String, query: String = "", limit: Int = 100, refresh: Bool = false) async throws -> HubLikes {
+        let q = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return try await call("/hub/likes?user=\(user)&q=\(q)&limit=\(limit)\(refresh ? "&refresh=1" : "")", timeout: 90, as: HubLikes.self)
     }
     public func hubModel(repo: String) async throws -> HubModel {
         try await call("/hub/model?repo=\(repo)", timeout: 30, as: HubModel.self)
@@ -208,13 +222,15 @@ public struct GhostClient: Sendable {
         try await call("/requests?after=\(after.timeIntervalSince1970)", as: RequestsBody.self).requests
     }
     /// Tokens generated, bucketed, filtered to some models and tools (nil: all).
-    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil) async throws -> UsageReport {
+    public func usage(hours: Double, buckets: Int, models: Set<String>? = nil, tools: Set<String>? = nil, since: Date? = nil, until: Date? = nil) async throws -> UsageReport {
         func list(_ s: Set<String>) -> String {
             s.sorted().map { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0 }.joined(separator: ",")
         }
         var path = "/usage?hours=\(hours)&buckets=\(buckets)"
         if let models { path += "&models=" + list(models) }
         if let tools { path += "&tools=" + list(tools) }
+        if let since { path += "&since=\(since.timeIntervalSince1970)" }
+        if let until { path += "&until=\(until.timeIntervalSince1970)" }
         return try await call(path, as: UsageReport.self)
     }
     public func update(_ settings: GhostSettings) async throws -> GhostSettings {
@@ -227,6 +243,26 @@ public struct GhostClient: Sendable {
     }
 
     /// Installs a missing engine with its Homebrew or uv recipe (runs as a job).
+    /// Engines the person added: save (new without an id), forget, and try with a model.
+    public func saveEngine(_ e: CustomEngine) async throws -> CustomEngine {
+        try await call("/custom-engines", method: "POST", body: ["engine": try JSONValue.from(e)], timeout: 60, as: CustomEngine.self)
+    }
+    public func removeEngine(_ id: String) async throws { _ = try await call("/custom-engines/\(id)/remove", method: "POST", timeout: 60, as: JSONValue.self) }
+    public func testEngine(_ e: CustomEngine, modelID: String) async throws -> EngineTest {
+        try await call("/custom-engines/test", method: "POST", body: ["engine": try JSONValue.from(e), "model_id": .string(modelID)], timeout: 60, as: EngineTest.self)
+    }
+    /// A GitHub project's files for this Mac; and fetching one, which describes the engine.
+    public func findEngine(_ link: String) async throws -> EngineLink {
+        try await call("/custom-engines/find?link=" + (link.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""), timeout: 40, as: EngineLink.self)
+    }
+    public func fetchEngine(_ link: String, file: String) async throws -> CustomEngine {
+        var job = try await call("/custom-engines/fetch", method: "POST", body: ["link": .string(link), "file": .string(file)], timeout: 40, as: JobRecord.self)
+        while job.status == .running { try await Task.sleep(nanoseconds: 300_000_000); job = try await self.job(job.id) }
+        guard job.status == .done, let r = job.result else { throw EngineError.requestFailed(job.error ?? "The download failed.") }
+        return try GhostJSON.decoder().decode(CustomEngine.self, from: GhostJSON.encoder().encode(r))
+    }
+    public func engineTest() async throws -> EngineTest { try await call("/custom-engines/test", as: EngineTest.self) }
+    public func stopEngineTest() async throws { _ = try await call("/custom-engines/test/stop", method: "POST", timeout: 30, as: JSONValue.self) }
     public func install(engineID: String) async throws -> JobRecord {
         try await call("/engines/\(engineID)/install", method: "POST", as: JobRecord.self)
     }

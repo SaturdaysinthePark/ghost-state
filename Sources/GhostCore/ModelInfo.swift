@@ -57,8 +57,22 @@ public struct ModelMetadata: Sendable, Hashable {
 }
 
 public enum ModelInspector {
+    /// What was read from each file, kept while the file is unchanged. Reading every header again took
+    /// about a second with 40 models, and a request waits for it whenever the list is a minute old.
+    private static let known = LockedBox<[String: ModelMetadata]>([:])
+
     /// Reads metadata for a model path: a GGUF file, or a folder (Hugging Face snapshot).
     public static func inspect(path: String, name: String, format: ModelFormat) -> ModelMetadata {
+        // A folder's own date says nothing about the files in it: read those each time (small JSON files).
+        guard Files.isFile(atPath: path) else { return read(path: path, name: name, format: format) }
+        let key = "\(path)|\(name)|\(format.rawValue)|\(Files.size(atPath: path))|\(Files.modificationTime(atPath: path))"
+        if let m = known.get()[key] { return m }
+        let m = read(path: path, name: name, format: format)
+        known.update { if $0.count > 2000 { $0 = [:] }; $0[key] = m }
+        return m
+    }
+
+    private static func read(path: String, name: String, format: ModelFormat) -> ModelMetadata {
         var meta: ModelMetadata
         if Files.isDirectory(atPath: path) {
             meta = inspectFolder(path)
@@ -73,6 +87,9 @@ public enum ModelInspector {
             meta.kind = .component
         } else if lower.contains("dflash") || lower.contains("eagle") || lower.range(of: #"(^|[-_/])draft($|[-_])"#, options: .regularExpression) != nil {
             meta.kind = .draft
+        } else if format == .gguf, ImageModelSet.isImageModel(file: (path as NSString).lastPathComponent) {
+            // Image models' GGUF files often name no architecture, or one no language model has.
+            meta.kind = .image
         } else if meta.kind == .unknown {
             if lower.contains("whisper") { meta.kind = .speech }
             else if lower.contains("embed") { meta.kind = .embedding }
@@ -92,6 +109,10 @@ public enum ModelInspector {
 
     static func inspectFolder(_ dir: String) -> ModelMetadata {
         var meta = ModelMetadata()
+        if MFluxAdapter.isModel(dir) {
+            meta.kind = .image; meta.architecture = "mflux"
+            return meta
+        }
         if let index = readJSON(dir + "/model_index.json") {
             // A diffusers pipeline: a set of models that together make images (or video).
             meta.kind = .image
@@ -243,6 +264,19 @@ public enum GGUFHeader {
     /// The fork types PrismML's build reads (see PrismMLAdapter), by name.
     public static let prismMLTypes: [Int: String] = [142: "PQ2_0", 143: "PTQ1_0"]
 
+    /// What a file's name says of Loyal's Puli formats: TQ1_G is Loyal's own, PULI_T1 someone else's, which no engine
+    /// here reads. Only a hint for lists: opening the model reads the file's own header.
+    public enum PuliName { case loyal, other }
+    public static func puliName(_ path: String) -> PuliName? {
+        let n = (path as NSString).lastPathComponent.uppercased()
+        guard n.hasSuffix(".GGUF") else { return nil }
+        return n.contains("TQ1_G") ? .loyal : n.contains("PULI_T1") ? .other : nil
+    }
+
+    /// Not a tensor type: a mark kept with them for a file whose weights are rotated the way Loyal 6GB's are
+    /// ("explicit-post" signs), which only the Loyal build of llama.cpp reads (LoyalAdapter).
+    public static let loyalRotation = 10_001
+
     /// Of a file's fork types, the ones stock llama.cpp and Splash refuse. PTQ1_0 (143) is left out:
     /// current llama.cpp builds know it, so it is tried rather than turned away.
     public static func stockRefuses(_ types: [Int]) -> [Int] { types.filter { $0 == 142 || $0 >= 144 } }
@@ -256,10 +290,11 @@ public enum GGUFHeader {
         guard let magic = r.bytes(4), magic == Array("GGUF".utf8),
               let version = r.u32(), (2...3).contains(version),
               let tensorCount = r.u64(), let kvCount = r.u64(), kvCount < 100_000, tensorCount < 1_000_000 else { return nil }
-        for _ in 0..<kvCount {
-            guard r.string() != nil, let type = r.u32(), r.value(type: type) != nil else { return nil }
-        }
         var found = Set<Int>()
+        for _ in 0..<kvCount {
+            guard let key = r.string(), let type = r.u32(), let value = r.value(type: type) else { return nil }
+            if key == "prism.hadamard.sign_mode", value.stringValue == "explicit-post" { found.insert(loyalRotation) }
+        }
         for _ in 0..<tensorCount {
             guard r.string() != nil, let dims = r.u32(), dims <= 8 else { return nil }
             for _ in 0..<dims { guard r.u64() != nil else { return nil } }
@@ -278,8 +313,16 @@ public enum GGUFHeader {
             let names = refused.compactMap { prismMLTypes[$0] }.joined(separator: ", ")
             return "This file is in PrismML's \(names) format. llama.cpp and Splash can't read it; the PrismML engine can."
         }
-        let list = refused.map(String.init).joined(separator: ", ")
-        return "Custom quantization (tensor type \(list)): no engine here can read it. It needs the patched build it was made with, or a copy re-quantized to a standard type such as Q4_K_M."
+        if LoyalAdapter.reads(types) {
+            return "This file is stored the way Loyal 6GB is, which llama.cpp and Splash can't read. It needs the Loyal llama.cpp engine"
+                + (LoyalAdapter().offered ? "." : ", which Ghost State can't install for you yet.")
+        }
+        if PuliAdapter.reads(types) {
+            return "This file is in Loyal's Puli format, which llama.cpp and Splash can't read. It needs the Loyal Puli llama.cpp engine"
+                + (PuliAdapter().offered ? "." : ", which Ghost State can't install for you yet.")
+        }
+        let list = refused.filter { $0 != loyalRotation }.map(String.init).joined(separator: ", ")
+        return "This file is in its maker's own format (tensor type \(list)), which no engine here can read. It needs the patched build it was made with, or a copy in a standard format such as Q4_K_M."
     }
 
     struct Reader {
