@@ -44,9 +44,12 @@ every tool one address.
 
 ## Download
 
-> **Status: early development.** A signed, notarized `.dmg` will be published on the
-> [Releases](https://github.com/SaturdaysinthePark/ghost-state/releases) page. Until then,
-> [build from source](#build-from-source) — it takes about a minute.
+**[Download the latest beta](https://github.com/SaturdaysinthePark/ghost-state/releases)**: open the `.dmg` and drag
+Ghost State into Applications. It is signed and notarized by Apple.
+
+Needs an Apple silicon Mac (M1 or later) with macOS 14 or later. Ghost State is in early development, so
+[tell us](https://github.com/SaturdaysinthePark/ghost-state/issues/new/choose) if something breaks. You can also
+[build it from source](#build-from-source).
 
 ## Features
 
