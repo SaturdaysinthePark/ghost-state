@@ -77,6 +77,8 @@ public enum UpdateCheck {
         public var answered: Date?
         public var asked: Date?
         public var release: Release?
+        /// The version the person has been told about, by a notification or by asking.
+        public var told: String?
         public init(answered: Date? = nil, asked: Date? = nil, release: Release? = nil) {
             self.answered = answered; self.asked = asked; self.release = release
         }
@@ -89,6 +91,11 @@ public enum UpdateCheck {
                 return age >= 0 && age < seconds
             }
             return !within(86_400, of: answered) && !within(3_600, of: asked)
+        }
+
+        /// The release to send a notification about, once for each version.
+        public func news(previews: Bool, current: String = ghostStateVersion) -> Release? {
+            offer(previews: previews, current: current).flatMap { $0.version == told ? nil : $0 }
         }
 
         /// The release to offer: only one newer than the version running now, and a preview only to those who want them.

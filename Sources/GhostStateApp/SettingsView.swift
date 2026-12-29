@@ -27,6 +27,7 @@ struct SettingsView: View {
     @AppStorage("notifyDownloads") private var notifyDownloads = true
     @AppStorage("notifyFinished") private var notifyFinished = true
     @AppStorage("notifyMemory") private var notifyMemory = true
+    @AppStorage("notifyUpdates") private var notifyUpdates = true
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(AppIconChoice.key) private var appIcon = AppIconChoice.violet
     @State private var toolStatus: CommandLineTool.Status = .notInstalled
@@ -82,8 +83,8 @@ struct SettingsView: View {
         case .folders:
             return folders.isEmpty ? "The usual places" : folders.count == 1 ? "1 folder added" : "\(folders.count) folders added"
         case .notifications:
-            let on = [notifyDownloads, notifyFinished, notifyMemory].filter { $0 }.count
-            return on == 3 ? "All on" : on == 0 ? "All off" : "\(on) of 3 on"
+            let on = [notifyDownloads, notifyFinished, notifyMemory, notifyUpdates].filter { $0 }.count
+            return on == 4 ? "All on" : on == 0 ? "All off" : "\(on) of 4 on"
         case .huggingFace:
             switch hub {
             case nil: return "Checking…"
@@ -203,6 +204,7 @@ struct SettingsView: View {
             Toggle("When a download finishes", isOn: $notifyDownloads).accessibilityLabel("When a download finishes")
             Toggle("When a start, benchmark or other task finishes", isOn: $notifyFinished).accessibilityLabel("When a start, benchmark or other task finishes")
             Toggle("When memory is short while a model runs (at most once an hour)", isOn: $notifyMemory).accessibilityLabel("When memory is short while a model runs (at most once an hour)")
+            Toggle("When a new version of Ghost State is out", isOn: $notifyUpdates).accessibilityLabel("When a new version of Ghost State is out")
             Text("Failures are always shown. Notifications appear only while Ghost State is in the background.")
                 .font(.caption).foregroundStyle(.secondary)
         }

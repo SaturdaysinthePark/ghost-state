@@ -1,5 +1,6 @@
 import AppKit
 import GhostCore
+import UserNotifications
 
 extension AppModel {
     /// Ghost State › Check for Updates…: asks GitHub now, and always says what it found.
@@ -39,6 +40,16 @@ extension AppModel {
             case .later, .ok: break
             }
         }
+    }
+
+    /// Says a new version is out, while Ghost State is in the background. False when it couldn't be said now.
+    func notifyUpdate(_ release: UpdateCheck.Release) -> Bool {
+        guard Self.isBundled, !Self.isTooling, !NSApp.isActive, UserDefaults.standard.object(forKey: "notifyUpdates") as? Bool ?? true else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = UpdateNotice(release: release, way: .install).title
+        content.body = "Click to see what's new or install it."
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: NotificationHandler.updateID, content: content, trigger: nil))
+        return true
     }
 
     private func open(_ link: String?, else other: String?) {

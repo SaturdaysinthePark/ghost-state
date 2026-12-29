@@ -2,6 +2,11 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- **Updates**: a notification says when a new version of Ghost State is out, once for each version. Click it to see what's
+  new or install it. Its switch is in Settings › Notifications.
+
 ## 0.3.5-beta.4
 
 - **Preview and main releases**: **Include preview versions** in Settings › Updates offers versions that are still being

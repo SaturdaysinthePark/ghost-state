@@ -119,6 +119,7 @@ final class AppModel {
             let stop = UNNotificationAction(identifier: "stop", title: "Stop Model")
             let keep = UNNotificationAction(identifier: "keep", title: "Keep Running")
             center.setNotificationCategories([UNNotificationCategory(identifier: "idle", actions: [stop, keep], intentIdentifiers: [])])
+            NotificationHandler.shared.onUpdate = { [weak self] in self?.checkForUpdatesFromMenu() }
             NotificationHandler.shared.onStop = { [weak self] engineID in self?.stop(engineID) }
             center.delegate = NotificationHandler.shared
         }
@@ -579,6 +580,9 @@ final class AppModel {
         let previews = previewUpdates
         let known = memory.offer(previews: previews)
         if update != known { update = known }
+        // Found while Ghost State was in front: said once it isn't.
+        func tell() { if let r = memory.news(previews: previews), force || notifyUpdate(r) { memory.told = r.version; keep() } }
+        if !force { tell() }
         guard force || (autoCheckUpdates && memory.isDue()) else { return .success(memory.release) }
         memory.asked = Date()
         keep()
@@ -588,6 +592,7 @@ final class AppModel {
             memory.release = r
             keep()
             update = memory.offer(previews: previews)
+            tell()
             lastUpdateCheck = r == nil ? "No releases published yet." : r!.isNewer ? "Version \(r!.version) is available." : "Ghost State is up to date."
             return .success(r)
         } catch {
@@ -1052,16 +1057,22 @@ final class AppModel {
     }
 }
 
-/// Handles the buttons on Ghost State's notifications.
+/// Handles clicks on Ghost State's notifications, and their buttons.
 final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = NotificationHandler()
+    static let updateID = "update"
     @MainActor var onStop: ((String) -> Void)?
+    @MainActor var onUpdate: (() -> Void)?
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler done: @escaping () -> Void) {
         let engine = response.notification.request.content.userInfo["engine"] as? String
-        let action = response.actionIdentifier
+        let action = response.actionIdentifier, id = response.notification.request.identifier
         done()
+        if id == Self.updateID, action == UNNotificationDefaultActionIdentifier {
+            Task { @MainActor in self.onUpdate?() }
+            return
+        }
         guard action == "stop", let engine else { return }
         Task { @MainActor in self.onStop?(engine) }
     }

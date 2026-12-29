@@ -801,6 +801,15 @@ func makeHubChecks() -> [Check] { [
         expectEqual(kept.offer(previews: true, current: "0.3.5-beta.2")?.version, "v0.3.5-beta.3")
         expect(kept.offer(previews: true, current: "0.3.5-beta.3") == nil, "installed")
         expect(kept.offer(previews: true, current: "0.3.5") == nil, "a later version is running")
+        // The notification: once for each version, and never for one that isn't offered.
+        var said = kept
+        expectEqual(said.news(previews: true, current: "0.3.5-beta.2")?.version, "v0.3.5-beta.3")
+        expect(said.news(previews: false, current: "0.3.5-beta.2") == nil && said.news(previews: true, current: "0.3.5-beta.3") == nil, "not offered")
+        said.told = "v0.3.5-beta.3"
+        said = try JSONDecoder().decode(Memory.self, from: JSONEncoder().encode(said))
+        expect(said.news(previews: true, current: "0.3.5-beta.2") == nil && said.offer(previews: true, current: "0.3.5-beta.2") != nil, "said once, still on offer")
+        said.release?.version = "v0.3.5-beta.4"
+        expectEqual(said.news(previews: true, current: "0.3.5-beta.2")?.version, "v0.3.5-beta.4")
     }),
     ("updates: Check for Updates… says what it found and offers the way that works for this copy", {
         func release(_ v: String, dmg: String? = "https://example.com/a.dmg") -> UpdateCheck.Release {
