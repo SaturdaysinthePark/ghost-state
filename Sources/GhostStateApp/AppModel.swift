@@ -140,7 +140,7 @@ final class AppModel {
                 if let s = try? await c.settings() { router = s; idleMinutes = s.idleUnloadMinutes }
                 Task { await checkForUpdates() }
                 Task { await refreshVersions() }
-                var lastRetireCheck = Date()
+                var lastRetireCheck = Date(), lastVersions = Date()
                 for try await s in c.events() {
                     apply(s)
                     connection = .connected
@@ -149,6 +149,9 @@ final class AppModel {
                     // serving; try again every few minutes, so it does not wait for the next launch (LIFE-02).
                     if Date().timeIntervalSince(lastRetireCheck) > 300 {
                         lastRetireCheck = Date()
+                        // People leave the app open for weeks: look for updates while it runs, not only as it opens.
+                        Task { await checkForUpdates() }
+                        if Date().timeIntervalSince(lastVersions) > 3_600 { lastVersions = Date(); Task { await refreshVersions() } }
                         if await HelperInfo.retireOutdated(helper: Self.helperPath) { break }   // reconnect to the new one
                     }
                 }
@@ -553,15 +556,22 @@ final class AppModel {
     var autoCheckUpdates: Bool { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
     var lastUpdateCheck: String?
 
-    /// Checks GitHub Releases at most once a day unless asked.
+    /// Checks GitHub Releases at most once a day unless asked; called every few minutes while the app is open.
     func checkForUpdates(force: Bool = false) async {
-        guard force || autoCheckUpdates else { return }
-        let key = "lastUpdateCheck"
-        if !force, let last = UserDefaults.standard.object(forKey: key) as? Date, Date().timeIntervalSince(last) < 86_400 { return }
-        UserDefaults.standard.set(Date(), forKey: key)
+        let key = "updateMemory", store = UserDefaults.standard
+        var memory = store.data(forKey: key).flatMap { try? JSONDecoder().decode(UpdateCheck.Memory.self, from: $0) } ?? UpdateCheck.Memory()
+        func keep() { if let data = try? JSONEncoder().encode(memory) { store.set(data, forKey: key) } }
+        let known = memory.offer()
+        if update != known { update = known }
+        guard force || (autoCheckUpdates && memory.isDue()) else { return }
+        memory.asked = Date()
+        keep()
         do {
             let r = try await UpdateCheck.latest()
-            update = r?.isNewer == true ? r : nil
+            memory.answered = Date()
+            memory.release = r
+            keep()
+            update = memory.offer()
             lastUpdateCheck = r == nil ? "No releases published yet." : r!.isNewer ? "Version \(r!.version) is available." : "Ghost State is up to date."
         } catch {
             lastUpdateCheck = "Could not check: \(error.localizedDescription)"

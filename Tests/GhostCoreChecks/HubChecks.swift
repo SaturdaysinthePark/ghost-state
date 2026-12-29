@@ -767,6 +767,22 @@ func makeHubChecks() -> [Check] { [
         expect(UpdateCheck.isNewer("0.3.5-beta.1", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.4.0", than: "0.3.5"), "0.3.5 sits between 0.3.0 and 0.4")
         expect(UpdateCheck.isNewer("0.4.0", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.3.0", than: "0.3.0-beta.2"), "a release after a beta")
     }),
+    ("updates: a found update stays on offer, and a failed check is tried again within the day", {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func ago(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3_600) }
+        typealias Memory = UpdateCheck.Memory
+        expect(Memory().isDue(now: now), "never checked")
+        expect(!Memory(answered: ago(5), asked: ago(5)).isDue(now: now), "answered today")
+        expect(Memory(answered: ago(25), asked: ago(25)).isDue(now: now), "answered yesterday")
+        expect(!Memory(answered: ago(30), asked: ago(0.5)).isDue(now: now), "failed just now")
+        expect(Memory(answered: ago(30), asked: ago(2)).isDue(now: now), "failed two hours ago")
+        expect(Memory(answered: ago(-48), asked: ago(-48)).isDue(now: now), "a clock that was set back")
+        let found = UpdateCheck.Release(version: "v0.3.5-beta.3", pageURL: "https://example.com", downloadURL: nil, isNewer: true)
+        let kept = try JSONDecoder().decode(Memory.self, from: JSONEncoder().encode(Memory(answered: ago(1), asked: ago(1), release: found)))
+        expectEqual(kept.offer(current: "0.3.5-beta.2")?.version, "v0.3.5-beta.3")
+        expect(kept.offer(current: "0.3.5-beta.3") == nil, "installed")
+        expect(kept.offer(current: "0.3.5") == nil, "a later version is running")
+    }),
 ] }
 
 /// A small valid GGUF model file, as bytes.

@@ -4,6 +4,12 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+## 0.3.5-beta.3
+
+- **Updates**: Ghost State looks for a new version every day while it is open, not only when it starts, and keeps offering
+  one until it is installed. A check that fails is tried again within the hour.
+- The app is signed and notarized by Apple, so macOS opens it without a trip to Privacy & Security.
+
 ## 0.3.5-beta.2 (for testers)
 
 - **Add Engine**: use an engine Ghost State doesn't include. On the Engines page, choose its program, say how it is started and which models it reads, and press Test: Ghost State starts it, asks one question, measures it and stops it, and says in plain words what went wrong if it fails. Once added it starts, stops and is measured like the others. A program in Downloads is copied to Ghost State's engines folder, so the download can be deleted.

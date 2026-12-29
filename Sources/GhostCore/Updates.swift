@@ -10,6 +10,9 @@ public enum UpdateCheck {
         /// The .dmg asset, when the release has one.
         public var downloadURL: String?
         public var isNewer: Bool
+        public init(version: String, pageURL: String, downloadURL: String?, isNewer: Bool) {
+            self.version = version; self.pageURL = pageURL; self.downloadURL = downloadURL; self.isNewer = isNewer
+        }
     }
 
     /// Compares dotted versions numerically ("0.10.0" > "0.9.1"); a pre-release suffix sorts lower,
@@ -49,5 +52,34 @@ public enum UpdateCheck {
         }
         return Release(version: tag, pageURL: json["html_url"]?.stringValue ?? "https://github.com/\(repository)/releases",
                        downloadURL: dmg, isNewer: isNewer(tag, than: current))
+    }
+
+    /// What earlier checks found, kept between launches: a newer version stays on offer until it is
+    /// installed, and a check that failed is tried again sooner than one that worked.
+    public struct Memory: Codable, Sendable, Equatable {
+        /// When GitHub last answered, and when it was last asked.
+        public var answered: Date?
+        public var asked: Date?
+        public var release: Release?
+        public init(answered: Date? = nil, asked: Date? = nil, release: Release? = nil) {
+            self.answered = answered; self.asked = asked; self.release = release
+        }
+
+        /// Once a day, and an hour after a check that failed. A date in the future (the clock was changed) doesn't count.
+        public func isDue(now: Date = Date()) -> Bool {
+            func within(_ seconds: TimeInterval, of date: Date?) -> Bool {
+                guard let date else { return false }
+                let age = now.timeIntervalSince(date)
+                return age >= 0 && age < seconds
+            }
+            return !within(86_400, of: answered) && !within(3_600, of: asked)
+        }
+
+        /// The release to offer: only one newer than the version running now.
+        public func offer(current: String = ghostStateVersion) -> Release? {
+            guard var r = release, UpdateCheck.isNewer(r.version, than: current) else { return nil }
+            r.isNewer = true
+            return r
+        }
     }
 }
