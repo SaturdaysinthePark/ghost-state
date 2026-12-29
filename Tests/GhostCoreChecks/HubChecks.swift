@@ -783,6 +783,24 @@ func makeHubChecks() -> [Check] { [
         expect(kept.offer(current: "0.3.5-beta.3") == nil, "installed")
         expect(kept.offer(current: "0.3.5") == nil, "a later version is running")
     }),
+    ("updates: Check for Updates… says what it found and offers the way that works for this copy", {
+        func release(_ v: String, dmg: String? = "https://example.com/a.dmg") -> UpdateCheck.Release {
+            UpdateCheck.Release(version: v, pageURL: "https://example.com", downloadURL: dmg, isNewer: true)
+        }
+        func notice(_ r: UpdateCheck.Release?, _ way: SelfUpdate.Way = .install) -> UpdateNotice { UpdateNotice(release: r, way: way, current: "0.3.5-beta.3") }
+        let new = notice(release("v0.3.5-beta.4"))
+        expectEqual(new.title, "Ghost State 0.3.5-beta.4 is out")
+        expect(new.detail.contains("You have 0.3.5-beta.3."), new.detail)
+        expectEqual(new.actions, [.install, .whatsNew, .later])
+        expectEqual(notice(release("v0.3.5-beta.4", dmg: nil)).actions, [.whatsNew, .later])
+        expectEqual(notice(release("v0.3.5-beta.4"), .manual("Unsigned.")).actions, [.download, .whatsNew, .later])
+        expectEqual(notice(release("v0.3.5-beta.4"), .homebrew(command: "brew x")).actions, [.copyCommand("brew x"), .whatsNew, .later])
+        for r in [nil, release("v0.3.5-beta.3"), release("v0.3.0")] {
+            expectEqual(notice(r).title, "You're up to date")
+            expectEqual(notice(r).actions, [.ok])
+        }
+        expectEqual(UpdateNotice(failure: "No internet.").detail, "No internet.")
+    }),
 ] }
 
 /// A small valid GGUF model file, as bytes.

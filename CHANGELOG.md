@@ -8,6 +8,7 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 - **Updates**: Ghost State looks for a new version every day while it is open, not only when it starts, and keeps offering
   one until it is installed. A check that fails is tried again within the hour.
+- **Check for Updates…** is in the Ghost State menu, under About. It always says what it found.
 - The app is signed and notarized by Apple, so macOS opens it without a trip to Privacy & Security.
 
 ## 0.3.5-beta.2 (for testers)

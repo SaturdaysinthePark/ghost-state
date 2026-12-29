@@ -24,6 +24,8 @@ struct GhostStateApp: App {
                 Button("About Ghost State") {
                     NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: NSApp.applicationIconImage as Any])
                 }
+                Button(app.installingUpdate ? "Downloading Update…" : "Check for Updates…") { app.checkForUpdatesFromMenu() }
+                    .disabled(app.checkingForUpdates || app.installingUpdate)
             }
             CommandGroup(after: .appSettings) {
                 Button("Install Command Line Tool…") { app.installCommandLineTool() }

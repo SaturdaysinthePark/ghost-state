@@ -537,6 +537,8 @@ final class AppModel {
     /// asked. Off, nothing is checked until Check Now or an engine's refresh button.
     /// Set while an update is being downloaded and checked.
     var installingUpdate = false
+    /// Set while Check for Updates… waits for GitHub.
+    var checkingForUpdates = false
 
     /// Downloads and checks the update, swaps it in and reopens Ghost State. Models keep running.
     func installUpdate(_ release: UpdateCheck.Release) {
@@ -557,13 +559,15 @@ final class AppModel {
     var lastUpdateCheck: String?
 
     /// Checks GitHub Releases at most once a day unless asked; called every few minutes while the app is open.
-    func checkForUpdates(force: Bool = false) async {
+    /// Returns the latest published release, or why GitHub couldn't be asked.
+    @discardableResult
+    func checkForUpdates(force: Bool = false) async -> Result<UpdateCheck.Release?, any Error> {
         let key = "updateMemory", store = UserDefaults.standard
         var memory = store.data(forKey: key).flatMap { try? JSONDecoder().decode(UpdateCheck.Memory.self, from: $0) } ?? UpdateCheck.Memory()
         func keep() { if let data = try? JSONEncoder().encode(memory) { store.set(data, forKey: key) } }
         let known = memory.offer()
         if update != known { update = known }
-        guard force || (autoCheckUpdates && memory.isDue()) else { return }
+        guard force || (autoCheckUpdates && memory.isDue()) else { return .success(memory.release) }
         memory.asked = Date()
         keep()
         do {
@@ -573,8 +577,10 @@ final class AppModel {
             keep()
             update = memory.offer()
             lastUpdateCheck = r == nil ? "No releases published yet." : r!.isNewer ? "Version \(r!.version) is available." : "Ghost State is up to date."
+            return .success(r)
         } catch {
             lastUpdateCheck = "Could not check: \(error.localizedDescription)"
+            return .failure(error)
         }
     }
 
