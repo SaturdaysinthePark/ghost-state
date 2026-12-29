@@ -2,7 +2,7 @@
 
 All notable changes to Ghost State. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.3.5-beta.4
 
 - **Preview and main releases**: **Include preview versions** in Settings › Updates offers versions that are still being
   tested. It is on for anyone who installed a preview, and off for everyone else.
