@@ -6,6 +6,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 - **Settings** has a sidebar: General, Memory, Model Folders, Notifications, Hugging Face, Updates and Command Line, each
   showing how it is set now. **GPU Memory Limit…** buttons elsewhere open straight on Memory.
+- **Compare** says less and shows more: the result is a few words, and the charts and figures say the rest. With two
+  different models, their answers come first and neither is marked as the winner for being faster.
 
 ## 0.3.5-beta.3
 

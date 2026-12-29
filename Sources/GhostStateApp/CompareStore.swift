@@ -126,12 +126,14 @@ extension AppModel {
         let f = zip(sides, names).map { s, name in
             var f = CompareFigures(name: name)
             let stats = answers[s.key]?.stats, m = measures[s.key]
-            f.tokensPerSecond = stats?.tokensPerSecond; f.firstToken = stats?.timeToFirstToken; f.cutOff = stats?.stoppedAtLimit == true
-            f.memoryBytes = m?.memoryBytes; f.levels = m?.levels ?? []
+            f.tokensPerSecond = stats?.tokensPerSecond; f.cutOff = stats?.stoppedAtLimit == true
+            f.levels = m?.levels ?? []
             // Older comparisons may hold both an answer and tests: the answer is what the page leads with.
-            if answers.isEmpty, let r = suite[s.key] { f.passed = r.filter(\.passed).count; f.testSeconds = r.reduce(0) { $0 + $1.seconds } }
+            if answers.isEmpty, let r = suite[s.key] { f.passed = r.filter(\.passed).count }
             return f
         }
-        return CompareVerdict.of(f[0], f[1])
+        var v = CompareVerdict.of(f[0], f[1])
+        v?.plain = f[0].passed == nil && Set(sides.map(\.model)).count > 1
+        return v
     }
 }

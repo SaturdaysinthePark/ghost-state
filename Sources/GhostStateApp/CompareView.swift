@@ -263,6 +263,9 @@ struct CompareView: View {
     private var busy: Bool { task != nil || suiteTask != nil }
     /// Nothing has been run: the page says what it will find out.
     private var before: Bool { !busy && results.isEmpty && suite.isEmpty }
+    private var twoModels: Bool { leftSide.model != rightSide.model }
+    /// Whether the better figure is ticked: once both are done, and not for two models, where faster isn't better.
+    private var judged: Bool { !busy && (kind == .tests || !twoModels) }
     private var names: [String] { app.compareNames(sides, measures) }
 
     private var comparison: some View {
@@ -275,11 +278,13 @@ struct CompareView: View {
                     headline
                     ForEach(untold) { warning($0) }
                     if before { starters }
+                    // Two models: what they wrote comes first.
+                    if !before, kind == .one, twoModels { answers }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 12)], spacing: 12) {
-                        ForEach(CompareFigure.main(kind, columns, requests: shownRequests)) { CompareTile(figure: $0, names: columns.map(\.name), judged: !busy) }
+                        ForEach(CompareFigure.main(kind, columns, requests: shownRequests)) { CompareTile(figure: $0, names: columns.map(\.name), judged: judged) }
                     }
                     if !before {
-                        if kind == .one { answers }
+                        if kind == .one, !twoModels { answers }
                         charts(columns)
                         if kind == .several, measures.values.contains(where: { ($0.answers?.count ?? 0) > 1 }) { RequestChart(sides: columns, chosen: $request) }
                         if !suite.isEmpty { SuiteGrid(models: sides.map(\.key), names: columns.map(\.name), results: suite, running: suiteTask != nil ? running : nil, chosen: $test) }
@@ -329,16 +334,15 @@ struct CompareView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if busy {
                     Text(progress).font(.system(size: 22, weight: .semibold))
-                    Text("Each side runs alone, one after the other, so each has the whole Mac.").foregroundStyle(Spectral.inkSecondary)
+                    Text("One after the other").foregroundStyle(Spectral.inkSecondary)
                 } else if before {
                     Text(question).font(.system(size: 22, weight: .semibold))
-                    Text(notReady ?? plan).foregroundStyle(notReady == nil ? Spectral.inkSecondary : Spectral.amber)
+                    if let said = notReady ?? tooBig { Text(said).foregroundStyle(Spectral.amber) }
                 } else if let verdict {
                     VerdictText(verdict: verdict)
                     if !verdict.note.isEmpty { Text(verdict.note).foregroundStyle(Spectral.inkSecondary) }
                 } else {
-                    Text("There’s no result to compare").font(.system(size: 22, weight: .semibold))
-                    Text("One side didn’t finish. Its answer below says why, if it knows.").foregroundStyle(Spectral.inkSecondary)
+                    Text("One side didn’t finish").font(.system(size: 22, weight: .semibold))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -361,27 +365,20 @@ struct CompareView: View {
 
     private var question: String {
         switch kind {
-        case .one: "Which answers faster?"
-        case .several: "Which copes better with \(requests) requests at once?"
-        case .tests: "Which writes code that works?"
+        case .one: "One question"
+        case .several: "\(requests) requests at once"
+        case .tests: "\(CodingSuite.tasks.count) coding tests"
         }
     }
 
-    private var plan: String {
-        let how = switch kind {
-        case .one: "Each side answers your prompt alone, one after the other."
-        case .several where stepUp && requests > 2: "Each side runs alone, with \(LoadTest.steps(to: requests).dropLast().map(String.init).joined(separator: ", ")) and then \(requests) requests."
-        case .several: "Each side runs alone, with \(requests) requests sent together."
-        case .tests: "\(CodingSuite.tasks.count) small Python tasks each. The code they write is run and checked, with no network."
+    /// Said before a run only when one of them may not fit.
+    private var tooBig: String? {
+        for (s, n) in zip(sides, names) {
+            let tokens = s.context ?? 8192
+            guard let m = app.textModels.first(where: { $0.name == s.model }), let f = app.fit(m, context: tokens, options: LaunchOptions(contextTokens: tokens)) else { continue }
+            if f.verdict == .tooBig { return "\(n) may not fit in memory" }
         }
-        // Whether they fit, when that is known for both.
-        let fits = zip(sides, names).compactMap { s, n -> (String, FitEstimate.Verdict)? in
-            let options = LaunchOptions(contextTokens: s.context ?? 8192)
-            guard let m = app.textModels.first(where: { $0.name == s.model }), let f = app.fit(m, context: s.context ?? 8192, options: options) else { return nil }
-            return (n, f.verdict)
-        }
-        if let big = fits.first(where: { $0.1 == .tooBig }) { return how + " \(big.0) may not fit in this Mac’s memory." }
-        return fits.count == 2 && fits.allSatisfy { $0.1 == .fits } ? how + " Both fit in this Mac’s memory." : how
+        return nil
     }
 
     private var progress: String {
@@ -438,15 +435,10 @@ struct CompareView: View {
             Text("Start from").fontWeight(.semibold)
             let layout = narrow ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
             layout {
-                starter(.one, "One question", "See both answers side by side")
-                starter(.several, "Several at once", "For agents working at the same time")
-                starter(.tests, "Coding tests", "Small Python tasks, checked for you")
+                starter(.one, "One question", "Side by side")
+                starter(.several, "Several at once", "Like agents working together")
+                starter(.tests, "Coding tests", "Small Python tasks")
             }
-            HStack(spacing: 4) {
-                Text("What you’ll see").fontWeight(.semibold)
-                Text("· fills in while it runs").foregroundStyle(Spectral.inkTertiary)
-            }
-            .padding(.top, 8)
         }
     }
 
@@ -473,8 +465,8 @@ struct CompareView: View {
         let layout = narrow ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         return layout {
             if let c = CompareCharts.steps(columns) { chart(c) }
-            if kind != .tests { chart(CompareCharts.trail(columns)) }
-            CompareDetails(kind: kind, sides: columns, requests: shown, judged: !busy, queueSaid: !busy && verdict?.note.contains("at a time") == true)
+            if kind != .tests { chart(CompareCharts.trail(columns, running: busy)) }
+            CompareDetails(kind: kind, sides: columns, requests: shown, judged: judged, queueSaid: !busy && verdict?.note.contains("at a time") == true)
                 .glassCard(cornerRadius: Spectral.Radius.inner, padding: 14)
                 .frame(maxWidth: narrow || kind == .tests ? .infinity : 390)
         }

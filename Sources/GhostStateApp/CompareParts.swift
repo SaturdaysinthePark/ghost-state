@@ -169,7 +169,7 @@ struct CompareDetails: View {
 
     @ViewBuilder private var warnings: some View {
         ForEach(0..<2, id: \.self) { i in
-            if !queueSaid, let n = sides[i].level(requests)?.queuedAt { warning("\(sides[i].name) answered \(n) at a time, so the others waited their turn.") }
+            if !queueSaid, let n = sides[i].level(requests)?.queuedAt { warning("\(sides[i].name) answered \(n) at a time.") }
             if let p = sides[i].measure?.levels?.compactMap(\.problem).last { warning("\(sides[i].name): \(p)") }
         }
     }
@@ -226,12 +226,12 @@ enum CompareCharts {
         return DotChart(title: "All requests together", detail: "tokens per second, by how many at once", lines: lines,
                         marks: most.enumerated().map { (Double($0), "\($1.requests)") }, dots: true)
     }
-    static func trail(_ s: [CompareColumn]) -> DotChart {
+    static func trail(_ s: [CompareColumn], running: Bool) -> DotChart {
         let lines = s.enumerated().map { i, c in
             let points = (c.measure?.trail ?? []).enumerated().map { n, v in CGPoint(x: Double(n) * CompareMeasure.trailStep, y: v) }
             return DotChart.Line(name: c.name, color: CompareColumn.colors[i], points: points)
         }
-        return DotChart(title: "Speed while answering", detail: "tokens per second, over time", lines: lines, marks: nil, dots: false)
+        return DotChart(title: "Speed while answering", detail: "tokens per second, over time", lines: lines, marks: nil, dots: false, empty: running ? "" : "Not recorded")
     }
 }
 
@@ -239,7 +239,7 @@ enum CompareCharts {
 struct VerdictText: View {
     let verdict: CompareVerdict
     var body: some View {
-        let color = verdict.winner.map { CompareColumn.colors[$0] } ?? Spectral.ink
+        let color = verdict.plain ? Spectral.ink : verdict.winner.map { CompareColumn.colors[$0] } ?? Spectral.ink
         (Text(verdict.lead) + Text(verdict.emphasis).foregroundStyle(color) + Text(verdict.tail))
             .font(.system(size: 22, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
     }
@@ -290,10 +290,10 @@ struct SavedRow: View {
     @ViewBuilder private func side(_ i: Int) -> some View {
         if entry.names.indices.contains(i) {
             Circle().fill(CompareColumn.colors[i]).frame(width: 7, height: 7).accessibilityHidden(true)
-            let won = verdict?.winner == i
+            let ahead = verdict?.winner == i, won = ahead && verdict?.plain == false
             Text(entry.names[i]).fontWeight(won ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
                 .foregroundStyle(won ? CompareColumn.colors[i] : Spectral.ink)
-            if won, let f = verdict?.figure { Text(f).fontWeight(.semibold).foregroundStyle(CompareColumn.colors[i]).fixedSize() }
+            if ahead, let f = verdict?.figure { Text(f).fontWeight(won ? .semibold : .regular).foregroundStyle(won ? CompareColumn.colors[i] : Spectral.inkSecondary).fixedSize() }
         }
     }
 }
@@ -317,7 +317,7 @@ struct ComparePicture: View {
             if let chart = CompareCharts.steps(sides) { chart.frame(height: 270) }
             HStack(alignment: .top, spacing: 12) {
                 // The chart already shows the first.
-                ForEach(CompareCharts.steps(sides) == nil ? figures : Array(figures.dropFirst())) { CompareTile(figure: $0, names: sides.map(\.name), judged: true) }
+                ForEach(CompareCharts.steps(sides) == nil ? figures : Array(figures.dropFirst())) { CompareTile(figure: $0, names: sides.map(\.name), judged: !verdict.plain) }
             }
             HStack {
                 if !verdict.note.isEmpty { Text(verdict.note).foregroundStyle(Spectral.inkSecondary) }
@@ -350,9 +350,11 @@ struct DotChart: View, Equatable {
     let marks: [(Double, String)]?
     /// A larger dot at each point.
     let dots: Bool
+    /// Said in place of the lines when there are none.
+    var empty = ""
 
     nonisolated static func == (a: DotChart, b: DotChart) -> Bool {
-        a.title == b.title && a.detail == b.detail && a.lines == b.lines && a.dots == b.dots && a.marks?.map(\.1) == b.marks?.map(\.1)
+        a.title == b.title && a.detail == b.detail && a.lines == b.lines && a.dots == b.dots && a.empty == b.empty && a.marks?.map(\.1) == b.marks?.map(\.1)
     }
 
     /// The next round number above.
@@ -368,7 +370,7 @@ struct DotChart: View, Equatable {
             Text(detail).font(.caption).foregroundStyle(Spectral.inkTertiary).lineLimit(1)
             Canvas { c, size in draw(c, size) }
                 .frame(minHeight: 50, maxHeight: .infinity)
-                .overlay { if lines.allSatisfy(\.points.isEmpty) { Text("Fills in as each side answers.").font(.caption).foregroundStyle(Spectral.inkTertiary) } }
+                .overlay { if lines.allSatisfy(\.points.isEmpty) { Text(empty).font(.caption).foregroundStyle(Spectral.inkTertiary) } }
                 .accessibilityElement()
                 .accessibilityLabel(title + ". " + lines.map { "\($0.name): up to \(Int($0.points.map(\.y).max() ?? 0))" }.joined(separator: ", "))
         }

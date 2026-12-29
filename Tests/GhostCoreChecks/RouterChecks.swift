@@ -243,39 +243,39 @@ func makeRouterChecks() -> [Check] { [
         let s2 = await stopped.value
         expectEqual([s2.finished, s2.failed], [0, 0])
     }),
-    ("compare: the verdict says who won, by how much, and what the other does better", {
-        func side(_ name: String, _ speed: Double? = nil, gb: Double = 4, levels: [(Int, Double)] = []) -> CompareFigures {
-            var f = CompareFigures(name: name); f.tokensPerSecond = speed; f.memoryBytes = UInt64(gb * 1_073_741_824)
+    ("compare: the result is said in a few words", {
+        func side(_ name: String, _ speed: Double? = nil, levels: [(Int, Double)] = []) -> CompareFigures {
+            var f = CompareFigures(name: name); f.tokensPerSecond = speed;
             f.levels = levels.map { n, t in var l = LoadLevel(requests: n); l.finished = n; l.tokensPerSecond = t; l.together = n; return l }
             return f
         }
         // One request.
-        var v = CompareVerdict.of(side("A", 100), side("B", 130, gb: 6))
-        expectEqual(v?.winner, 1); expectEqual(v?.sentence, "B answered 1.3× as fast"); expectEqual(v?.note, "A uses 2.0 GB less memory."); expectEqual(v?.short, "B 1.3×")
+        var v = CompareVerdict.of(side("A", 100), side("B", 130))
+        expectEqual(v?.winner, 1); expectEqual(v?.sentence, "B is faster"); expectEqual(v?.note, ""); expectEqual(v?.short, "B 1.3×")
         v = CompareVerdict.of(side("A", 100), side("B", 103))
-        expectEqual(v?.winner, nil); expectEqual(v?.sentence, "A and B are about equally fast"); expectEqual(v?.note, "")
+        expectEqual(v?.winner, nil); expectEqual(v?.sentence, "A and B are about the same"); expectEqual(v?.note, "")
         var cut = side("A", 200); cut.cutOff = true
-        expectEqual(CompareVerdict.of(cut, side("B", 100))?.note, "A’s answer was cut off at its length limit.")
+        expectEqual(CompareVerdict.of(cut, side("B", 100))?.note, "A’s answer was cut off.")
         expect(CompareVerdict.of(side("A", 100), side("B")) == nil, "one side hasn't answered")
         // Several: the owner's own run of llama.blood against llama.cpp.
-        let blood = side("llama.blood", gb: 7.8, levels: [(1, 220), (2, 358), (4, 712), (8, 1408), (12, 1772)])
-        let cpp = side("llama.cpp", gb: 4.3, levels: [(1, 277), (2, 472), (4, 712), (8, 984), (12, 1065)])
+        let blood = side("llama.blood", levels: [(1, 220), (2, 358), (4, 712), (8, 1408), (12, 1772)])
+        let cpp = side("llama.cpp", levels: [(1, 277), (2, 472), (4, 712), (8, 984), (12, 1065)])
         v = CompareVerdict.of(blood, cpp)
-        expectEqual(v?.sentence, "llama.blood got 1.7× as much done with 12 requests at once")
-        expectEqual(v?.note, "llama.cpp is faster with 1 or 2, and uses 3.5 GB less memory.")
+        expectEqual(v?.sentence, "llama.blood is faster with 12 requests")
+        expectEqual(v?.figure, "1.7×"); expectEqual(v?.note, "")
         // It queued: that comes first.
         var slow = side("Q", levels: [(12, 239)]); slow.levels[0].together = 1
-        expectEqual(CompareVerdict.of(slow, side("B", levels: [(12, 943)]))?.note, "Q answered 1 at a time, so the others waited their turn.")
+        expectEqual(CompareVerdict.of(slow, side("B", levels: [(12, 943)]))?.note, "Q answered 1 at a time.")
         // One stopped early, and one that never ran.
         var short = cpp; short.levels = Array(cpp.levels.prefix(2))
-        expectEqual(CompareVerdict.of(blood, short)?.sentence, "Only llama.blood answered all 12 requests at once")
+        expectEqual(CompareVerdict.of(blood, short)?.sentence, "Only llama.blood finished all 12 requests")
         expect(CompareVerdict.of(blood, side("B")) == nil, "nothing to compare with")
         // Coding tests.
-        func tests(_ n: String, _ p: Int, _ s: Double) -> CompareFigures { var f = side(n); f.passed = p; f.testSeconds = s; return f }
-        v = CompareVerdict.of(tests("A", 6, 10), tests("B", 8, 30), tests: 8)
-        expectEqual(v?.sentence, "B passed 8 of 8 coding tests; A passed 6"); expectEqual(v?.note, "A finished sooner."); expectEqual(v?.short, "B 8 to 6")
-        v = CompareVerdict.of(tests("A", 8, 10), tests("B", 8, 30), tests: 8)
-        expectEqual(v?.sentence, "Both passed 8 of 8 coding tests"); expectEqual(v?.note, "A finished them 3.0× as fast.")
+        func tests(_ n: String, _ p: Int) -> CompareFigures { var f = side(n); f.passed = p; return f }
+        v = CompareVerdict.of(tests("A", 6), tests("B", 8), tests: 8)
+        expectEqual(v?.sentence, "B passed more tests"); expectEqual(v?.short, "B 8 to 6")
+        v = CompareVerdict.of(tests("A", 8), tests("B", 8), tests: 8)
+        expectEqual(v?.sentence, "Both passed 8 of 8 tests")
     }),
     ("compare: the list can be searched, filtered and sorted", {
         func e(_ name: String, _ kind: CompareKind, _ day: Double, _ by: Double?) -> CompareEntry {
