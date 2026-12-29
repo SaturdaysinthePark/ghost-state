@@ -9,6 +9,9 @@ name: Release
 #   DEVELOPER_ID              "Developer ID Application: Your Name (TEAMID)"
 #   NOTARY_APPLE_ID, NOTARY_TEAM_ID, NOTARY_PASSWORD   (an app-specific password)
 # Without them the DMG is signed ad hoc and macOS will warn people who download it.
+#
+# A release made by hand (signed and notarized on a Mac) creates its tag when it is published, which
+# starts this workflow too. It then finds the release already there and builds nothing.
 
 on:
   push:
@@ -18,7 +21,20 @@ permissions:
   contents: write
 
 jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.release.outputs.exists }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          COUNT="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' | grep -cxF "$GITHUB_REF_NAME" || true)"
+          if [ "$COUNT" -gt 0 ]; then echo "exists=true"; else echo "exists=false"; fi | tee -a "$GITHUB_OUTPUT"
   dmg:
+    needs: look
+    if: ${{ needs.look.outputs.exists == 'false' }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
