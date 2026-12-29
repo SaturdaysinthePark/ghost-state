@@ -52,11 +52,11 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var app = app
+        // Everything stays below the title bar: macOS draws it solid in a Settings window, over whatever is behind it.
         HStack(spacing: 0) {
             SettingsSidebar(selection: $app.settingsPane, state: state)
                 .frame(maxHeight: .infinity).background(Spectral.hairline.opacity(0.6))
             Divider()
-            // The page's name takes the title bar's place, so the form scrolls below it.
             VStack(alignment: .leading, spacing: 0) {
                 Text(app.settingsPane.title).font(.title2.weight(.semibold)).padding(.leading, 22).padding(.top, 16)
                     .accessibilityAddTraits(.isHeader)
@@ -66,8 +66,6 @@ struct SettingsView: View {
             .background(Spectral.canvas)
         }
         .frame(width: 780).frame(minHeight: 560, idealHeight: 600, maxHeight: .infinity)
-        .ignoresSafeArea()
-        .background(ClearTitleBar())
         .onAppear { reload(); loginItem = app.opensAtLogin; toolStatus = app.commandLineStatus }
         .task { hub = await HubAccount.status() }
     }

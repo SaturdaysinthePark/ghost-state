@@ -398,7 +398,7 @@ final class UnseenWindow: NSWindow {
     /// Clicks each page of Settings where its row is drawn, in a window like the real one, whose title bar lies over the rows.
     private static func settingsClicks(_ app: AppModel) async -> [String] {
         var failures: [String] = [], drawn: [CGFloat] = []
-        let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: settingsSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: settingsSize), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.contentView = NSHostingView(rootView: SettingsView().environment(app))
         w.orderFrontRegardless()
@@ -409,6 +409,7 @@ final class UnseenWindow: NSWindow {
             guard let y = selectedRow(w) else { return ["settings: \(pane.title) is not drawn as selected"] }
             if let last = drawn.last, y <= last { failures.append("settings: \(pane.title) is drawn above the page before it") }
             drawn.append(y)
+            if !clearUnderTitleBar(w) { failures.append("settings: the title bar covers the top of \(pane.title)") }
         }
         for (pane, y) in zip(SettingsPane.allCases, drawn).reversed() {
             guard let v = w.contentView else { break }
@@ -534,6 +535,21 @@ final class UnseenWindow: NSWindow {
     }
 
     /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.
+    /// Whether nothing is drawn where a solid title bar would cover it: one colour across the page's part of it.
+    private static func clearUnderTitleBar(_ window: NSWindow) -> Bool {
+        guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return false }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsHigh) / v.bounds.height, bar = v.bounds.height - window.contentLayoutRect.height
+        guard bar > 10 else { return false }   // no title bar over the page: this window tests nothing
+        var seen = Set<Int>()
+        for y in stride(from: 0, to: Int(bar * scale), by: 1) {
+            for x in stride(from: Int((SettingsSidebar.width + 6) * scale), to: rep.pixelsWide - 4, by: 2) {
+                if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) { seen.insert(Int((c.redComponent + c.greenComponent + c.blueComponent) / 3 * 20)) }
+            }
+        }
+        return seen.count <= 2
+    }
+
     private static func selectedRow(_ window: NSWindow) -> CGFloat? {
         guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
         v.cacheDisplay(in: v.bounds, to: rep)

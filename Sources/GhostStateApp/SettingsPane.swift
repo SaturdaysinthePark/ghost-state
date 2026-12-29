@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 /// A page of Settings.
@@ -49,9 +48,9 @@ struct SettingsSidebar: View {
     static let width: CGFloat = 216
 
     var body: some View {
-        // No scroll view under the clear title bar: see `Sidebar`. `--check` clicks every row.
+        // `--check` clicks every row.
         VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 42)
+            Color.clear.frame(height: 10)
             ForEach(SettingsPane.allCases) { pane in
                 SettingsRow(pane: pane, state: state(pane), selected: selection == pane) { selection = pane }
             }
@@ -102,19 +101,4 @@ private struct SettingsRow: View {
         .accessibilityValue(state)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
-}
-
-/// Lets the sidebar reach the top of the window, behind its close button.
-struct ClearTitleBar: NSViewRepresentable {
-    final class Finder: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            window.styleMask.insert(.fullSizeContentView)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-        }
-    }
-    func makeNSView(context: Context) -> Finder { Finder() }
-    func updateNSView(_ view: Finder, context: Context) {}
 }
