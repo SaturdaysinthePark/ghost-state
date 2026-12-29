@@ -158,7 +158,7 @@ private struct SidebarRow: View {
 }
 
 /// The selected row: cobalt, with the app's dots thickening towards its end, faint enough to read the figure over.
-private struct SelectedDots: View {
+struct SelectedDots: View {
     var body: some View {
         Canvas { g, size in
             g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(SidebarItem.overview.tint))

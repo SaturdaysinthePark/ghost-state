@@ -537,6 +537,8 @@ final class AppModel {
     /// asked. Off, nothing is checked until Check Now or an engine's refresh button.
     /// Set while an update is being downloaded and checked.
     var installingUpdate = false
+    /// The page Settings is on, so buttons elsewhere can open it where they mean.
+    var settingsPane = SettingsPane.general
     /// Set while Check for Updates… waits for GitHub.
     var checkingForUpdates = false
 

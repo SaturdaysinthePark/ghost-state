@@ -123,12 +123,13 @@ enum HistoryShapes {
 /// The fit estimate as one coloured line.
 struct FitLine: View {
     let fit: FitEstimate
+    @Environment(AppModel.self) private var app
     @Environment(\.openSettings) private var openSettings
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 6) {
                 Text(fit.message).fixedSize(horizontal: false, vertical: true)
-                if fit.overGPULimit == true { Button("GPU Memory Limit…") { openSettings() }.controlSize(.small) }
+                if fit.overGPULimit == true { Button("GPU Memory Limit…") { app.settingsPane = .memory; openSettings() }.controlSize(.small) }
             }
         } icon: {
             Image(systemName: icon).foregroundStyle(color)

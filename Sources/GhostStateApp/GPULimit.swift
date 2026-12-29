@@ -4,6 +4,7 @@ import SwiftUI
 /// The GPU memory limit in one quiet line, on the Memory card; hovering says who set it and what it leaves.
 struct GPULimitLine: View {
     let memory: MemoryInfo
+    @Environment(AppModel.self) private var app
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
@@ -11,7 +12,7 @@ struct GPULimitLine: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("GPU memory limit \(GPULimitText.gb(limit)) of \(GPULimitText.gb(memory.totalBytes))").foregroundStyle(Spectral.inkTertiary)
                     .help("The most macOS lets models hold on the GPU at once, however much memory is free. \(GPULimitText.detail(memory))")
-                Button("Change in Settings") { openSettings() }.buttonStyle(.link)
+                Button("Change in Settings") { app.settingsPane = .memory; openSettings() }.buttonStyle(.link)
             }
             .font(.caption)
         }
@@ -42,8 +43,7 @@ struct GPULimitSettings: View {
             if let m = app.state?.system, let limit = m.gpuLimitBytes {
                 let now = Double(limit) / 1_073_741_824
                 LabeledContent("Now", value: "\(GPULimitText.gb(limit)) of \(GPULimitText.gb(m.totalBytes))")
-                Text("The most macOS lets models hold on the GPU at once, however much memory is free. \(GPULimitText.detail(m))")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .help("The most macOS lets models hold on the GPU at once, however much memory is free. \(GPULimitText.detail(m))")
                 if let range = GPUMemory.range(totalBytes: m.totalBytes) {
                     let value = min(max((wanted ?? now).rounded(), Double(range.lowerBound)), Double(range.upperBound))
                     let left = m.totalBytes - UInt64(value) << 30
@@ -60,7 +60,7 @@ struct GPULimitSettings: View {
                         Spacer()
                         CopyPill(text: GPUMemory.command(gigabytes: Int(value)), title: "Copy Command").help(GPUMemory.command(gigabytes: Int(value)))
                     }
-                    Text("macOS asks for your password in its own window; Ghost State never sees it. The limit goes back to macOS's own when the Mac restarts. Models started after the change use it.")
+                    Text("The most memory models can use at once. macOS asks for your password in its own window. The limit goes back to macOS's own when the Mac restarts.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("This Mac has too little memory to raise it safely.").font(.caption).foregroundStyle(.secondary)

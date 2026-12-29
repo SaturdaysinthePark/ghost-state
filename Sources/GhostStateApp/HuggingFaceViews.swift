@@ -91,12 +91,13 @@ struct HuggingFaceSignIn: View {
 
 /// Settings › Hugging Face: who is signed in, and signing in or out.
 struct HuggingFaceSettings: View {
-    @State private var status: HubAccount.Status?
+    /// Asked for by Settings, whose sidebar shows it too.
+    @Binding var status: HubAccount.Status?
     @State private var signingIn = false
     @State private var confirmOut = false
 
     var body: some View {
-        Section("Hugging Face") {
+        Section("Account") {
             LabeledContent {
                 switch status {
                 case nil: ProgressView().controlSize(.small)
@@ -105,10 +106,10 @@ struct HuggingFaceSettings: View {
                 case .refused?, .signedOut?: Button("Sign In…") { signingIn = true }
                 }
             } label: {
-                Text(title).help("Only needed for models whose publisher asks you to accept terms first.")
+                Text(title)
+                Text("Only needed for models whose publisher asks you to accept terms, and to see your likes in Discover.")
             }
         }
-        .task { status = await HubAccount.status() }
         .sheet(isPresented: $signingIn, onDismiss: refresh) { HuggingFaceSignIn() }
         .confirmationDialog("Sign out of Hugging Face on this Mac?", isPresented: $confirmOut) {
             Button("Sign Out", role: .destructive) { try? HubAccount.signOut(); refresh() }

@@ -62,6 +62,13 @@ final class UnseenWindow: NSWindow {
                 NSApp.terminate(nil)
             }
             if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_ICON"] != nil { await menuBarIcons(to: "\(dir)/menubar-icon.png"); NSApp.terminate(nil) }
+            if ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_SETTINGS"] != nil {
+                for pane in SettingsPane.allCases {
+                    app.settingsPane = pane
+                    for light in [true, false] { await render(SettingsView().environment(app), size: settingsSize, to: "\(dir)/settings-\(pane.rawValue)\(light ? "-light" : "").png", light: light, settle: 0.6) }
+                }
+                NSApp.terminate(nil)
+            }
             // GHOSTSTATE_SNAPSHOT_COMPARE=engine,engine,requests,seconds,WxH: Compare as it looks that long after the smallest model both run was started on each.
             if let a = ProcessInfo.processInfo.environment["GHOSTSTATE_SNAPSHOT_COMPARE"]?.split(separator: ",").map(String.init), a.count == 5 {
                 let wh = a[4].split(separator: "x").compactMap { Double($0) }
@@ -189,7 +196,10 @@ final class UnseenWindow: NSWindow {
             }
             await menuBarIcons(to: "\(dir)/menubar-icon.png")
             await render(MenuBarView().environment(app), size: NSSize(width: 320, height: 420), to: "\(dir)/menubar.png")
-            await render(SettingsView().environment(app), size: NSSize(width: 560, height: 680), to: "\(dir)/settings.png")
+            for pane in SettingsPane.allCases {
+                app.settingsPane = pane
+                await render(SettingsView().environment(app), size: settingsSize, to: "\(dir)/settings-\(pane.rawValue).png")
+            }
             await render(WelcomeView().environment(app), size: NSSize(width: 620, height: 700), to: "\(dir)/welcome.png")
             for item in [SidebarItem.overview, .activity, .discover] {
                 await render(MainView(initial: item).environment(app), size: NSSize(width: 1180, height: 760),
@@ -297,6 +307,8 @@ final class UnseenWindow: NSWindow {
             failures += await chartClicks()
             now("clicking inside a comparison")
             failures += await inspectClicks()
+            now("clicking the Settings pages")
+            failures += await settingsClicks(app)
             now("opening every screen")
             if ProcessInfo.processInfo.environment["GHOSTSTATE_CHECK_CLICKS_ONLY"] != nil {
                 failures.forEach { print("  ✗ " + $0) }
@@ -307,12 +319,14 @@ final class UnseenWindow: NSWindow {
                 ($0.rawValue, AnyView(MainView(initial: $0).environment(app)), NSSize(width: 1180, height: 760))
             }
             screens += [("menubar", AnyView(MenuBarView().environment(app)), NSSize(width: 320, height: 420)),
-                        ("settings", AnyView(SettingsView().environment(app)), NSSize(width: 560, height: 680)),
                         ("welcome", AnyView(WelcomeView().environment(app)), NSSize(width: 620, height: 700))]
+            screens += SettingsPane.allCases.map { ("settings-\($0.rawValue)", AnyView(SettingsView().environment(app)), settingsSize) }
             for (name, view, size) in screens {
+                let pane = SettingsPane.allCases.first { name == "settings-\($0.rawValue)" }
+                if let pane { app.settingsPane = pane }
                 for light in [false, true] {
                     let path = "\(dir)/\(name)\(light ? "-light" : "").png"
-                    let result = await render(view, size: size, to: path, light: light, settle: 1.5)
+                    let result = await render(view, size: size, to: path, light: light, settle: pane == nil ? 1.5 : 0.6)
                     guard let r = result else { failures.append("\(name): did not render"); continue }
                     if r.distinctColours < 8 { failures.append("\(name)\(light ? " (light)" : ""): blank (\(r.distinctColours) colours)") }
                     controlsSeen += r.controls
@@ -376,6 +390,38 @@ final class UnseenWindow: NSWindow {
             print("sidebar at \(Int(size.height)): clicked \(drawn.count) rows, the first drawn at \(Int(drawn.first?.1 ?? -1)); window \(Int(w.frame.height)), view \(Int(w.contentView?.bounds.height ?? 0))")
             w.close()
         }
+        return failures
+    }
+
+    private static let settingsSize = NSSize(width: 780, height: 600)
+
+    /// Clicks each page of Settings where its row is drawn, in a window like the real one, whose title bar lies over the rows.
+    private static func settingsClicks(_ app: AppModel) async -> [String] {
+        var failures: [String] = [], drawn: [CGFloat] = []
+        let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: settingsSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: SettingsView().environment(app))
+        w.orderFrontRegardless()
+        defer { w.close(); app.settingsPane = .general }
+        for pane in SettingsPane.allCases {
+            app.settingsPane = pane
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let y = selectedRow(w) else { return ["settings: \(pane.title) is not drawn as selected"] }
+            if let last = drawn.last, y <= last { failures.append("settings: \(pane.title) is drawn above the page before it") }
+            drawn.append(y)
+        }
+        for (pane, y) in zip(SettingsPane.allCases, drawn).reversed() {
+            guard let v = w.contentView else { break }
+            app.settingsPane = pane == .general ? .memory : .general
+            let at = v.convert(NSPoint(x: 100, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            if app.settingsPane != pane { failures.append("settings: clicking \(pane.title) opened \(app.settingsPane.title)") }
+        }
+        print("settings: clicked \(drawn.count) rows, the first drawn at \(Int(drawn.first ?? -1)); view \(Int(w.contentView?.bounds.height ?? 0))")
         return failures
     }
 

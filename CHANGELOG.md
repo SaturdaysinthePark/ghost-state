@@ -4,6 +4,9 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+- **Settings** has a sidebar: General, Memory, Model Folders, Notifications, Hugging Face, Updates and Command Line, each
+  showing how it is set now. **GPU Memory Limit…** buttons elsewhere open straight on Memory.
+
 ## 0.3.5-beta.3
 
 - **Updates**: Ghost State looks for a new version every day while it is open, not only when it starts, and keeps offering
