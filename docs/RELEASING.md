@@ -1,11 +1,19 @@
 # Releasing Ghost State
 
+There are two tracks:
+
+| | Version | On GitHub | Who is offered it |
+|---|---|---|---|
+| **Preview** | `0.4.0-beta.1` | **Set as a pre-release** ticked | Those with **Include preview versions** on in Settings › Updates; it starts on for anyone who installs a preview |
+| **Main** | `0.4.0` | **Set as the latest release** ticked | Everyone |
+
+Publish previews until one holds up, then the same code as the main release. Preview users are offered main releases too.
+
 1. Set the version in `Sources/GhostCore/GhostService.swift` (`ghostStateVersion`, for example `0.2.0`) and commit.
 2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The **Release** workflow builds `GhostState-0.2.0.dmg`, its `.sha256`, and creates a **draft** release.
-4. Review the draft on GitHub (notes, files), then publish it, betas too, with **Set as a pre-release** unticked: GitHub
-   leaves pre-releases out of what the update check asks for. The app's update check picks it up
-   from there.
+4. Review the draft on GitHub (notes, files), then publish it. The workflow marks it as a preview or a main release from its
+   version; check that the box is right. The app's update check picks it up from there.
 5. Update the README: replace the **Download** block's status note with a link to the release's DMG and
    one line on first launch (if the DMG isn't notarized, macOS needs System Settings › Privacy & Security ›
    Open Anyway the first time; Right-click › Open does it only on macOS 14).

@@ -35,23 +35,39 @@ public enum UpdateCheck {
         }
     }
 
-    /// The latest published release, or nil when there is none yet.
-    public static func latest(repository: String = repository, current: String = ghostStateVersion,
+    /// "0.3.5-beta.4" is a preview; "0.3.5" is a main release.
+    public static func isPreview(_ version: String) -> Bool { version.contains("-") }
+
+    /// The newest published release, or nil when there is none yet. Without `previews`, only main releases count.
+    public static func latest(previews: Bool, repository: String = repository, current: String = ghostStateVersion,
                               base: URL = URL(string: "https://api.github.com")!) async throws -> Release? {
-        var req = URLRequest(url: base.appendingPathComponent("repos/\(repository)/releases/latest"), timeoutInterval: 15)
+        let page = base.appendingPathComponent("repos/\(repository)/releases")
+        // GitHub's "latest" leaves pre-releases out; the list has everything, newest first.
+        let url = previews ? page.appending(queryItems: [URLQueryItem(name: "per_page", value: "30")]) : page.appendingPathComponent("latest")
+        var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("GhostState/\(current)", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 404 { return nil }
-        guard status == 200, let json = try? JSONDecoder().decode(JSONValue.self, from: data),
-              let tag = json["tag_name"]?.stringValue else { throw EngineError.requestFailed("GitHub answered HTTP \(status)") }
-        var dmg: String?
-        if case .array(let assets)? = json["assets"] {
-            dmg = assets.first { $0["name"]?.stringValue?.hasSuffix(".dmg") == true }?["browser_download_url"]?.stringValue
+        guard status == 200, let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { throw EngineError.requestFailed("GitHub answered HTTP \(status)") }
+        return newest(in: json, previews: previews, current: current)
+    }
+
+    /// The highest version in what GitHub sent: one release, or a list of them.
+    public static func newest(in json: JSONValue, previews: Bool, current: String) -> Release? {
+        var all = [json]
+        if case .array(let list) = json { all = list }
+        let releases = all.compactMap { r -> Release? in
+            guard let tag = r["tag_name"]?.stringValue, r["draft"]?.boolValue != true, previews || !isPreview(tag) else { return nil }
+            var dmg: String?
+            if case .array(let assets)? = r["assets"] {
+                dmg = assets.first { $0["name"]?.stringValue?.hasSuffix(".dmg") == true }?["browser_download_url"]?.stringValue
+            }
+            return Release(version: tag, pageURL: r["html_url"]?.stringValue ?? "https://github.com/\(repository)/releases",
+                           downloadURL: dmg, isNewer: isNewer(tag, than: current))
         }
-        return Release(version: tag, pageURL: json["html_url"]?.stringValue ?? "https://github.com/\(repository)/releases",
-                       downloadURL: dmg, isNewer: isNewer(tag, than: current))
+        return releases.max { isNewer($1.version, than: $0.version) }
     }
 
     /// What earlier checks found, kept between launches: a newer version stays on offer until it is
@@ -75,9 +91,9 @@ public enum UpdateCheck {
             return !within(86_400, of: answered) && !within(3_600, of: asked)
         }
 
-        /// The release to offer: only one newer than the version running now.
-        public func offer(current: String = ghostStateVersion) -> Release? {
-            guard var r = release, UpdateCheck.isNewer(r.version, than: current) else { return nil }
+        /// The release to offer: only one newer than the version running now, and a preview only to those who want them.
+        public func offer(previews: Bool, current: String = ghostStateVersion) -> Release? {
+            guard var r = release, previews || !UpdateCheck.isPreview(r.version), UpdateCheck.isNewer(r.version, than: current) else { return nil }
             r.isNewer = true
             return r
         }

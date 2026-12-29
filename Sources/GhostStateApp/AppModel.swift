@@ -558,6 +558,15 @@ final class AppModel {
     }
 
     var autoCheckUpdates: Bool { UserDefaults.standard.object(forKey: "autoCheckUpdates") as? Bool ?? true }
+    /// Previews are for whoever chose them, or first installed one: a tester stays one after a main release.
+    static let previewKey = "previewUpdates"
+    var previewUpdates: Bool {
+        let store = UserDefaults.standard
+        if let chosen = store.object(forKey: Self.previewKey) as? Bool { return chosen }
+        guard UpdateCheck.isPreview(ghostStateVersion) else { return false }
+        store.set(true, forKey: Self.previewKey)
+        return true
+    }
     var lastUpdateCheck: String?
 
     /// Checks GitHub Releases at most once a day unless asked; called every few minutes while the app is open.
@@ -567,17 +576,18 @@ final class AppModel {
         let key = "updateMemory", store = UserDefaults.standard
         var memory = store.data(forKey: key).flatMap { try? JSONDecoder().decode(UpdateCheck.Memory.self, from: $0) } ?? UpdateCheck.Memory()
         func keep() { if let data = try? JSONEncoder().encode(memory) { store.set(data, forKey: key) } }
-        let known = memory.offer()
+        let previews = previewUpdates
+        let known = memory.offer(previews: previews)
         if update != known { update = known }
         guard force || (autoCheckUpdates && memory.isDue()) else { return .success(memory.release) }
         memory.asked = Date()
         keep()
         do {
-            let r = try await UpdateCheck.latest()
+            let r = try await UpdateCheck.latest(previews: previews)
             memory.answered = Date()
             memory.release = r
             keep()
-            update = memory.offer()
+            update = memory.offer(previews: previews)
             lastUpdateCheck = r == nil ? "No releases published yet." : r!.isNewer ? "Version \(r!.version) is available." : "Ghost State is up to date."
             return .success(r)
         } catch {

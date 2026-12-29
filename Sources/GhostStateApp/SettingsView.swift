@@ -20,6 +20,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @AppStorage("showInDock") private var showInDock = true
     @AppStorage("autoCheckUpdates") private var autoCheckUpdates = true
+    @AppStorage(AppModel.previewKey) private var previewUpdates = UpdateCheck.isPreview(ghostStateVersion)
     @State private var folders: [String] = []
     @State private var loginItem = false
     @AppStorage("idleReminderMinutes") private var reminderMinutes = 30
@@ -219,6 +220,9 @@ struct SettingsView: View {
         }
         Section("Checking") {
             Toggle("Check for updates automatically", isOn: $autoCheckUpdates).accessibilityLabel("Check for updates automatically")
+            Toggle("Include preview versions", isOn: $previewUpdates).accessibilityLabel("Include preview versions")
+                .help("Newer versions of Ghost State that testers try before everyone gets them.")
+                .onChange(of: previewUpdates) { Task { await app.checkForUpdates(force: true) } }
             Text("Once a day for Ghost State and every 6 hours for engines. Nothing about you or your models is sent.")
                 .font(.caption).foregroundStyle(.secondary)
                 .help("Asks GitHub about Ghost State, and Homebrew, PyPI and GitHub about engines, for version numbers only. Off, nothing is checked until you ask.")

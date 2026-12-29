@@ -767,6 +767,25 @@ func makeHubChecks() -> [Check] { [
         expect(UpdateCheck.isNewer("0.3.5-beta.1", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.4.0", than: "0.3.5"), "0.3.5 sits between 0.3.0 and 0.4")
         expect(UpdateCheck.isNewer("0.4.0", than: "0.3.0-beta.1") && UpdateCheck.isNewer("0.3.0", than: "0.3.0-beta.2"), "a release after a beta")
     }),
+    ("updates: previews go only to those who want them", {
+        func r(_ tag: String, draft: Bool = false) -> String {
+            #"{"tag_name":"\#(tag)","draft":\#(draft),"html_url":"https://example.com/\#(tag)","assets":[{"name":"a.dmg.sha256","browser_download_url":"no"},{"name":"a.dmg","browser_download_url":"https://example.com/\#(tag).dmg"}]}"#
+        }
+        func newest(_ json: String, _ previews: Bool) throws -> UpdateCheck.Release? {
+            UpdateCheck.newest(in: try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)), previews: previews, current: "0.3.5-beta.4")
+        }
+        // A fix to an older main release can be published after a newer preview.
+        let list = "[" + [r("v0.5.0", draft: true), r("v0.3.6"), r("v0.4.0-beta.2"), r("v0.4.0-beta.10"), r("v0.3.5")].joined(separator: ",") + "]"
+        let preview = try newest(list, true)
+        expectEqual(preview?.version, "v0.4.0-beta.10"); expectEqual(preview?.downloadURL, "https://example.com/v0.4.0-beta.10.dmg"); expectEqual(preview?.isNewer, true)
+        expectEqual(try newest(list, false)?.version, "v0.3.6")
+        expectEqual(try newest("[" + r("v0.4.0-beta.1") + "," + r("v0.4.0") + "]", true)?.version, "v0.4.0")
+        expectEqual(try newest(r("v0.3.5"), false)?.version, "v0.3.5")
+        let mistaken = try newest(r("v0.4.0-beta.1"), false), none = try newest("[]", true)
+        expect(mistaken == nil && none == nil, "a preview marked as the latest by mistake, and nothing yet")
+        let found = UpdateCheck.Memory(release: preview)
+        expect(found.offer(previews: false, current: "0.3.5") == nil && found.offer(previews: true, current: "0.3.5") != nil, "previews turned off")
+    }),
     ("updates: a found update stays on offer, and a failed check is tried again within the day", {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         func ago(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3_600) }
@@ -779,9 +798,9 @@ func makeHubChecks() -> [Check] { [
         expect(Memory(answered: ago(-48), asked: ago(-48)).isDue(now: now), "a clock that was set back")
         let found = UpdateCheck.Release(version: "v0.3.5-beta.3", pageURL: "https://example.com", downloadURL: nil, isNewer: true)
         let kept = try JSONDecoder().decode(Memory.self, from: JSONEncoder().encode(Memory(answered: ago(1), asked: ago(1), release: found)))
-        expectEqual(kept.offer(current: "0.3.5-beta.2")?.version, "v0.3.5-beta.3")
-        expect(kept.offer(current: "0.3.5-beta.3") == nil, "installed")
-        expect(kept.offer(current: "0.3.5") == nil, "a later version is running")
+        expectEqual(kept.offer(previews: true, current: "0.3.5-beta.2")?.version, "v0.3.5-beta.3")
+        expect(kept.offer(previews: true, current: "0.3.5-beta.3") == nil, "installed")
+        expect(kept.offer(previews: true, current: "0.3.5") == nil, "a later version is running")
     }),
     ("updates: Check for Updates… says what it found and offers the way that works for this copy", {
         func release(_ v: String, dmg: String? = "https://example.com/a.dmg") -> UpdateCheck.Release {

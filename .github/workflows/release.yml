@@ -72,5 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # v0.4.0-beta.1 is a preview, v0.4.0 a main release.
+          case "$GITHUB_REF_NAME" in *-*) TRACK=--prerelease ;; *) TRACK=--latest ;; esac
           gh release create "$GITHUB_REF_NAME" dist/GhostState-*.dmg dist/GhostState-*.dmg.sha256 \
-            --draft --title "Ghost State $GITHUB_REF_NAME" --generate-notes
+            --draft "$TRACK" --title "Ghost State $GITHUB_REF_NAME" --generate-notes

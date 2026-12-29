@@ -4,6 +4,8 @@ All notable changes to Ghost State. Versions follow [Semantic Versioning](https:
 
 ## Unreleased
 
+- **Preview and main releases**: **Include preview versions** in Settings › Updates offers versions that are still being
+  tested. It is on for anyone who installed a preview, and off for everyone else.
 - **Settings** has a sidebar: General, Memory, Model Folders, Notifications, Hugging Face, Updates and Command Line, each
   showing how it is set now. **GPU Memory Limit…** buttons elsewhere open straight on Memory.
 - **Compare** says less and shows more: the result is a few words, and the charts and figures say the rest. With two
