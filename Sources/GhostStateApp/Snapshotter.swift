@@ -10,6 +10,21 @@ final class UnseenWindow: NSWindow {
         ignoresMouseEvents = true
     }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// A click where `v` draws (x, y), from its top. The release is queued before the press is sent: text that can be
+    /// selected waits for it inside the press (as on macOS 15), and would wait forever for one sent afterwards.
+    func click(_ v: NSView, x: Double, y: Double) {
+        let at = v.convert(NSPoint(x: x, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard let press = event(.leftMouseDown), let release = event(.leftMouseUp) else { return }
+        NSApp.postEvent(release, atStart: false)
+        sendEvent(press)
+        // Nothing waited for it: it is still in the queue.
+        if let left = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) { sendEvent(left) }
+    }
 }
 
 /// Development aid: `Ghost State --snapshot DIR` renders each screen, with live data, to PNG files
@@ -353,7 +368,7 @@ final class UnseenWindow: NSWindow {
         var failures: [String] = []
         for size in [NSSize(width: 1180, height: 760), NSSize(width: 1000, height: 480)]   // roomy, and so short the rows close up
         {
-            func open(_ item: SidebarItem) async -> NSWindow {
+            func open(_ item: SidebarItem) async -> UnseenWindow {
                 let w = UnseenWindow(contentRect: NSRect(origin: NSPoint(x: -10_000, y: -10_000), size: size),
                                  styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
                 w.isReleasedWhenClosed = false
@@ -375,11 +390,7 @@ final class UnseenWindow: NSWindow {
             for (item, y) in drawn.reversed() {
                 // From the view, as the toolbar makes the window taller than it was asked to be.
                 guard let v = w.contentView else { break }
-                let at = v.convert(NSPoint(x: 80, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-                }
+                w.click(v, x: 80, y: y)
                 try? await Task.sleep(for: .milliseconds(350))
                 let now = selectedRow(w)
                 if now.map({ abs($0 - y) > 3 }) ?? true {
@@ -414,11 +425,7 @@ final class UnseenWindow: NSWindow {
         for (pane, y) in zip(SettingsPane.allCases, drawn).reversed() {
             guard let v = w.contentView else { break }
             app.settingsPane = pane == .general ? .memory : .general
-            let at = v.convert(NSPoint(x: 100, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-            }
+            w.click(v, x: 100, y: y)
             try? await Task.sleep(for: .milliseconds(100))
             if app.settingsPane != pane { failures.append("settings: clicking \(pane.title) opened \(app.settingsPane.title)") }
         }
@@ -450,11 +457,7 @@ final class UnseenWindow: NSWindow {
             for y in stride(from: 30.0, to: 250.0, by: 6) {
                 guard let v = w.contentView else { break }
                 chosen.index = -1
-                let at = v.convert(NSPoint(x: 150, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-                }
+                w.click(v, x: 150, y: y)
                 try? await Task.sleep(for: .milliseconds(30))
                 if chosen.index >= 0, hit.last != chosen.index { hit.append(chosen.index) }
             }
@@ -479,15 +482,9 @@ final class UnseenWindow: NSWindow {
         w.orderFrontRegardless()
         defer { w.close() }
         try? await Task.sleep(for: .milliseconds(400))
-        func send(_ type: NSEvent.EventType, _ x: Double, _ y: Double) {
-            guard let v = w.contentView else { return }
-            let at = v.convert(NSPoint(x: x, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
-            if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                          windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-        }
         var hit: [String] = []
         for x in stride(from: 340.0, to: 790, by: 14) {
-            send(.leftMouseDown, x, 30); send(.leftMouseUp, x, 30)
+            if let v = w.contentView { w.click(v, x: x, y: 30) }
             try? await Task.sleep(for: .milliseconds(30))
             if let now = d.string(forKey: key), hit.last != now { hit.append(now) }
         }
@@ -520,11 +517,7 @@ final class UnseenWindow: NSWindow {
         var requests: [Int] = [], tests: [String] = []
         for y in stride(from: 60.0, to: 560, by: 7) {
             if let v = w.contentView {
-                let at = v.convert(NSPoint(x: 200, y: v.isFlipped ? y : v.bounds.height - y), to: nil)
-                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-                }
+                w.click(v, x: 200, y: y)
             }
             try? await Task.sleep(for: .milliseconds(20))
             if requests.last != picked.request { requests.append(picked.request) }
@@ -534,7 +527,6 @@ final class UnseenWindow: NSWindow {
         return requests == Array(0..<8) && tests == CodingSuite.tasks.map(\.id) ? [] : ["compare: clicks opened requests \(requests), tests \(tests)"]
     }
 
-    /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.
     /// Whether nothing is drawn where a solid title bar would cover it: one colour across the page's part of it.
     private static func clearUnderTitleBar(_ window: NSWindow) -> Bool {
         guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return false }
@@ -550,6 +542,7 @@ final class UnseenWindow: NSWindow {
         return seen.count <= 2
     }
 
+    /// The middle of the selected row as drawn, from the top: its blue in the strip left of the icons.
     private static func selectedRow(_ window: NSWindow) -> CGFloat? {
         guard let v = window.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
         v.cacheDisplay(in: v.bounds, to: rep)
